@@ -5,7 +5,7 @@
 //
 // RustCord changes: RustCord's source list (cloaked and desktop windows skipped), frame
 // buffers recycled from the encoder, one-frame thumbnails, a failed system-audio loopback
-// no longer ends the share, the pointer is drawn into frames instead of by Windows, whole
+// no longer ends the share, the pointer is drawn by the share instead of by Windows, whole
 // screens go through Desktop Duplication on Windows 10 (duplication_windows.rs), and a game
 // whose exclusive fullscreen froze the picture is made capturable (fullscreen_windows.rs).
 //! Windows Graphics Capture of one monitor or window (via `windows-capture`).
@@ -47,6 +47,7 @@ mod follow;
 mod fullscreen;
 
 pub(crate) use audio::{playing as playing_apps, OneApp};
+pub(crate) use cursor::Pointer;
 pub(crate) use follow::Followed;
 pub(crate) use fullscreen::Watch;
 
@@ -277,8 +278,6 @@ struct Flags {
     interval: Duration,
     /// Thumbnails stop after their first frame.
     once: bool,
-    /// Draws the mouse pointer into frames, where Windows does not.
-    pointer: Option<cursor::Pointer>,
     /// When the shared picture last changed (not for thumbnails).
     freshness: Option<Arc<fullscreen::Freshness>>,
 }
@@ -297,8 +296,7 @@ impl Flags {
         true
     }
 
-    /// Hands on a BGRA picture whose rows lie `stride` bytes apart, with the pointer drawn
-    /// in. An error ends the capture.
+    /// Hands on a BGRA picture whose rows lie `stride` bytes apart. An error ends the capture.
     fn deliver(
         &mut self,
         source: &[u8],
@@ -340,12 +338,9 @@ impl Flags {
         for row in source[..source_len].chunks_exact(stride) {
             data.extend_from_slice(&row[..row_bytes]);
         }
-        // Before the pointer: a pointer moving over a frozen game is no new picture.
+        // (The pointer isn't in it yet: one moving over a frozen game is no new picture.)
         if let Some(freshness) = &self.freshness {
             freshness.record(&data, width, height);
-        }
-        if let Some(pointer) = &mut self.pointer {
-            pointer.draw(&mut data, width, height);
         }
         if self
             .frames
@@ -526,6 +521,8 @@ pub(crate) struct Capture {
     audio: Option<audio::Audio>,
     /// Until the share takes it: what unfreezes a game in exclusive fullscreen.
     watch: Option<Watch>,
+    /// Until the share takes it: the pointer to draw into the pictures.
+    pointer: Option<Pointer>,
 }
 
 /// A running capture, through either of Windows' two ways.
@@ -535,6 +532,14 @@ enum Started {
 }
 
 impl Started {
+    /// Whether Windows draws the pointer into the pictures. RustCord asks it not to: it is
+    /// missing from games that present through independent flip. Windows versions before that
+    /// setting always draw it, and a second pointer would cancel out the inverting text cursor.
+    fn has_pointer(&self) -> bool {
+        matches!(self, Started::Graphics(_))
+            && !GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false)
+    }
+
     fn stop(self) {
         match self {
             Started::Graphics(control) => {
@@ -591,7 +596,6 @@ impl Capture {
             next_frame: Instant::now(),
             interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
             once: false,
-            pointer: None,
             freshness: Some(freshness.clone()),
         };
         let mut app = None;
@@ -599,13 +603,13 @@ impl Capture {
             SourceId::Display(id) => {
                 let monitor = find_monitor(id)?;
                 let target = monitor.pointer_target();
-                (start_display(monitor, settings.cursor, flags, &cancel)?, target)
+                (start_display(monitor, flags, &cancel)?, target)
             }
             SourceId::Window(id) => {
                 let window = find_window(id)?;
                 let target = window.pointer_target();
                 app = audio::app_of(HWND(window.as_raw_hwnd()));
-                let started = start_item(window, settings.cursor, flags, &cancel)?;
+                let started = start_item(window, flags, &cancel)?;
                 (Started::Graphics(started), target)
             }
             SourceId::Camera(_) => return Err("A camera is not a screen source"),
@@ -620,16 +624,24 @@ impl Capture {
                 .inspect_err(|error| log::warn!("Go Live: sharing without system audio ({error})"))
                 .ok()
         });
+        let pointer = (settings.cursor && !started.has_pointer()).then(|| Pointer::new(target));
         Ok(Capture {
             started: Some(started),
             audio,
             watch: Some(Watch::new(target, freshness)),
+            pointer,
         })
     }
 
     /// What unfreezes a game in exclusive fullscreen, for the share to run (once).
     pub(crate) fn take_watch(&mut self) -> Option<Watch> {
         self.watch.take()
+    }
+
+    /// The pointer, for the share to draw into the pictures; `None` if it is in them already or
+    /// not wanted.
+    pub(crate) fn take_pointer(&mut self) -> Option<Pointer> {
+        self.pointer.take()
     }
 }
 
@@ -675,7 +687,6 @@ impl Item for Window {
 /// takes over where Desktop Duplication can't be used.
 fn start_display(
     monitor: Monitor,
-    cursor: bool,
     mut flags: Flags,
     cancel: &AtomicBool,
 ) -> Result<Started, &'static str> {
@@ -686,7 +697,6 @@ fn start_display(
         if width == 0 || height == 0 || width > MAX_SOURCE_WIDTH || height > MAX_SOURCE_HEIGHT {
             return Err("Selected source exceeds the capture limit");
         }
-        flags.pointer = cursor.then(|| cursor::Pointer::new(monitor.pointer_target()));
         let screen = windows::Win32::Graphics::Gdi::HMONITOR(monitor.as_raw_hmonitor());
         match duplication::start(screen, flags) {
             Ok(duplication) => return Ok(Started::Duplication(duplication)),
@@ -696,17 +706,15 @@ fn start_display(
                     "Go Live: Desktop Duplication unavailable ({reason}), using Windows Graphics Capture"
                 );
                 flags = returned;
-                flags.pointer = None;
             }
         }
     }
-    start_item(monitor, cursor, flags, cancel).map(Started::Graphics)
+    start_item(monitor, flags, cancel).map(Started::Graphics)
 }
 
 fn start_item<T: Item>(
     item: T,
-    cursor: bool,
-    mut flags: Flags,
+    flags: Flags,
     cancel: &AtomicBool,
 ) -> Result<CaptureControl<Handler, &'static str>, &'static str> {
     let Some((width, height)) = item.dimensions() else {
@@ -720,14 +728,11 @@ fn start_item<T: Item>(
     request_access(cancel)?;
     // The item conversion can still refuse the source (a protected window, for example).
     item.probe()?;
-    // Windows' own pointer is missing from games that present through independent flip, so
-    // the pointer is drawn into frames instead. Windows before the cursor setting always draw
-    // it themselves, and a second pointer would cancel out the inverting text cursor.
-    let cursor = if !GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
-        CursorCaptureSettings::Default
-    } else {
-        flags.pointer = cursor.then(|| cursor::Pointer::new(item.pointer_target()));
+    // (See `Started::has_pointer`.)
+    let cursor = if GraphicsCaptureApi::is_cursor_settings_supported().unwrap_or(false) {
         CursorCaptureSettings::WithoutCursor
+    } else {
+        CursorCaptureSettings::Default
     };
     // An unset interval lets Windows batch pointer-only updates away from the frame rate.
     let minimum_update =
@@ -766,14 +771,13 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         next_frame: Instant::now(),
         interval: Duration::from_millis(1),
         once: true,
-        pointer: None,
         freshness: None,
     };
     let cancel = AtomicBool::new(false);
     let started = match id {
-        SourceId::Display(id) => start_display(find_monitor(id).ok()?, false, flags, &cancel),
+        SourceId::Display(id) => start_display(find_monitor(id).ok()?, flags, &cancel),
         SourceId::Window(id) => {
-            start_item(find_window(id).ok()?, false, flags, &cancel).map(Started::Graphics)
+            start_item(find_window(id).ok()?, flags, &cancel).map(Started::Graphics)
         }
         SourceId::Camera(_) | SourceId::Portal | SourceId::X11Desktop => return None,
     }
@@ -894,7 +898,6 @@ mod tests {
             next_frame: Instant::now(),
             interval: Duration::from_secs(1) / fps,
             once,
-            pointer: None,
             freshness: None,
         };
         (flags, received, stop)
@@ -925,7 +928,7 @@ mod tests {
         let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
         let (flags, captured, _) = test_flags(false, 10);
         let captured_pending = flags.pending.clone();
-        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
+        let control = start_item(monitor, flags, &AtomicBool::new(false)).unwrap();
         let mut last_duplicated: Option<RawFrame> = None;
         let mut last_captured: Option<RawFrame> = None;
         let mut closest = f64::MAX;
@@ -982,14 +985,13 @@ mod tests {
         };
         let (reason, flags) = *refused;
         assert_eq!(reason, "the screen is gone");
-        let control = start_item(monitor, false, flags, &AtomicBool::new(false)).unwrap();
+        let control = start_item(monitor, flags, &AtomicBool::new(false)).unwrap();
         assert!(received.recv_timeout(Duration::from_secs(1)).is_ok());
         let _ = control.stop();
 
         // A running share: pictures keep coming at the frame rate while the screen changes,
-        // the pointer is drawn in, and stopping is quick.
-        let (mut flags, received, stop) = test_flags(false, 30);
-        flags.pointer = Some(cursor::Pointer::new(monitor.pointer_target()));
+        // and stopping is quick.
+        let (flags, received, stop) = test_flags(false, 30);
         let pending = flags.pending.clone();
         let duplication = duplication::start(screen, flags).map_err(|refused| refused.0).unwrap();
         let mut count = 0;

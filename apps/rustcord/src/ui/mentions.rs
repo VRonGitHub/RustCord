@@ -119,7 +119,7 @@ fn whole_word(name: &str, query: &str) -> bool {
 }
 
 /// Discord's weeks start on Sunday in these languages, Monday in the rest.
-fn sunday_first() -> bool {
+pub(super) fn sunday_first() -> bool {
     matches!(crate::i18n::locale(), "en-US" | "hi" | "ja" | "ko" | "pt-BR" | "th")
 }
 
@@ -854,7 +854,7 @@ impl RustCord {
         if let Some(g) = guild.filter(|_| m.sigil == '@' && !m.query.is_empty()) {
             let key = (g, m.query.clone());
             if self.compose.mention_searched.as_ref() != Some(&key) {
-                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: m.query.clone() });
+                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: m.query.clone(), limit: 10 });
                 self.compose.mention_searched = Some(key);
             }
         }

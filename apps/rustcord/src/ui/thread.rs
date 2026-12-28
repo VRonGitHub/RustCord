@@ -260,7 +260,7 @@ impl RustCord {
                 } else {
                     return;
                 }
-                self.api(&tag, Method::PATCH, path, Some(json!({"applied_tags": tags})));
+                self.api_in(c.id, &tag, Method::PATCH, path, Some(json!({"applied_tags": tags})));
             }
             ThreadAct::Edit if edit => {
                 let draft = Fields::new(c, c.parent_id.and_then(|p| self.store.channels.get(&p)));

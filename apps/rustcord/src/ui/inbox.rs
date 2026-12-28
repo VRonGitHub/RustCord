@@ -507,7 +507,7 @@ impl RustCord {
             card.loaded = true;
             match result {
                 Ok(v) => {
-                    let mut msgs: Vec<Message> = serde_json::from_value(v).unwrap_or_default();
+                    let mut msgs: Vec<Message> = discord::model::read_list(&v).unwrap_or_default();
                     msgs.retain(|m| m.id > card.oldest_read && m.id <= card.newest);
                     msgs.sort_by_key(|m| m.id);
                     card.messages = msgs;
@@ -666,7 +666,7 @@ impl RustCord {
     fn unread_mark_read(&mut self, index: usize) {
         let Some(card) = self.inbox.as_mut().and_then(|ib| ib.unreads.as_mut()).filter(|c| index < c.len()).map(|c| c.remove(index)) else { return };
         let ch = card.channel;
-        self.mark_channel_read(ch);
+        self.mark_read_from_menu(ch);
         if let Some(ib) = self.inbox.as_mut() {
             ib.undo.push((card, index));
         }
@@ -716,7 +716,7 @@ impl RustCord {
             } else {
                 let cards = self.unread_cards();
                 if let Some(c) = cards.first() {
-                    self.mark_channel_read(c.channel);
+                    self.mark_read_from_menu(c.channel);
                 }
             }
         }
@@ -920,13 +920,15 @@ impl RustCord {
                     }
                 }
                 Do::SaveScheduled(id, text) => {
-                    let flags = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map_or(0, |s| s.flags);
+                    let before = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| (s.channel, s.flags));
                     if let Some(ib) = self.inbox.as_mut() {
                         ib.editing = None;
                     }
-                    let ch = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.channel);
-                    let content = ch.map(|ch| self.outgoing_text(&text, ch));
-                    self.api(&format!("{SCHEDULED_EDIT}{id}"), Method::PATCH, format!("/users/@me/scheduled-messages/{id}"), Some(json!({ "content": content.unwrap_or(text), "flags": flags })));
+                    let content = before.map_or(text.clone(), |(ch, _)| self.outgoing_text(&text, ch));
+                    // (Whether it's silent is what the new text says.)
+                    let (content, silent) = discord::model::message_text(&content);
+                    let flags = before.map_or(0, |(_, flags)| flags) & !discord::model::SILENT_MESSAGE | silent;
+                    self.api(&format!("{SCHEDULED_EDIT}{id}"), Method::PATCH, format!("/users/@me/scheduled-messages/{id}"), Some(json!({ "content": content, "flags": flags })));
                 }
                 Do::CancelEdit => {
                     if let Some(ib) = self.inbox.as_mut() {

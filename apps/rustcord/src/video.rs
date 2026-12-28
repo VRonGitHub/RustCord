@@ -944,6 +944,50 @@ fn tick_at(t: u64, due: u64) -> u64 {
     if tick < t + TICK_MS / 3 { tick + TICK_MS } else { tick }
 }
 
+/// Whether RustCord can play video clips here: always on Windows, not yet on
+/// macOS, and on Linux when GStreamer has what they take. That is found out
+/// in the background the first time it matters (until then: yes).
+pub fn clips_play() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+        const ASKED: u8 = 1;
+        const NO: u8 = 2;
+        static ANSWER: AtomicU8 = AtomicU8::new(0);
+        if ANSWER.compare_exchange(0, ASKED, Relaxed, Relaxed).is_ok() {
+            let _ = std::thread::Builder::new().name("rustcord-decoders".into()).spawn(|| {
+                if !has_decoders() {
+                    log::info!("video: GStreamer can't play H.264 clips here (no Good plugins or no decoder); GIFs play as pictures");
+                    ANSWER.store(NO, Relaxed);
+                    if let Some(ctx) = CTX.get() {
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        ANSWER.load(Relaxed) != NO
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cfg!(windows)
+    }
+}
+
+/// GStreamer has the parts an H.264 clip takes: its MP4 reader (one of the
+/// Good plugins) and a decoder (Libav's, OpenH264, the graphics card's).
+#[cfg(target_os = "linux")]
+pub fn has_decoders() -> bool {
+    use gstreamer::{Caps, ElementFactory, ElementFactoryType, Rank};
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| {
+        if gst_init().is_err() || ElementFactory::find("qtdemux").is_none() {
+            return false;
+        }
+        let h264 = Caps::new_empty_simple("video/x-h264");
+        ElementFactory::factories_with_type(ElementFactoryType::DECODER, Rank::MARGINAL).iter().any(|f| f.can_sink_any_caps(&h264))
+    })
+}
+
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
 pub fn failed(url: &str) -> bool {
     let Some(loader) = LOADER.get() else { return false };
@@ -1767,6 +1811,34 @@ pub fn mp4_frames_ctl<Picture>(
     }
 }
 
+/// Starts the error of a video this PC has no decoder for; its format's name follows.
+pub const NO_DECODER: &str = "no decoder for ";
+
+/// `error` from the reader when it was asked for pictures: [`NO_DECODER`] and
+/// the video's format, or Windows' own words.
+#[cfg(windows)]
+unsafe fn why_no_pictures(reader: &windows::Win32::Media::MediaFoundation::IMFSourceReader, stream: u32, error: windows::core::Error) -> String {
+    use windows::Win32::Media::MediaFoundation::{MF_E_TOPO_CODEC_NOT_FOUND, MF_MT_SUBTYPE};
+    if error.code() != MF_E_TOPO_CODEC_NOT_FOUND {
+        return error.message().to_string();
+    }
+    let format = reader.GetNativeMediaType(stream, 0).and_then(|t| t.GetGUID(&MF_MT_SUBTYPE)).map_or(0, |id| id.data1);
+    format!("{NO_DECODER}{}", format_name(format.to_le_bytes()))
+}
+
+/// The name of the video format with this four-letter code.
+#[cfg(windows)]
+fn format_name(code: [u8; 4]) -> String {
+    match &code.map(|c| c.to_ascii_uppercase()) {
+        b"HEVC" | b"HVC1" | b"HEV1" | b"H265" => "HEVC (H.265)".into(),
+        b"AV01" => "AV1".into(),
+        b"VP90" | b"VP09" => "VP9".into(),
+        b"VP80" => "VP8".into(),
+        code if code.iter().all(u8::is_ascii_alphanumeric) => String::from_utf8_lossy(code).into(),
+        _ => "?".into(),
+    }
+}
+
 /// What decodes a video.
 #[cfg(windows)]
 #[derive(Clone, Copy, PartialEq)]
@@ -1895,7 +1967,7 @@ fn read_frames<Picture>(
                     // (Its converter's colours needn't be Windows' own.)
                     return Err("colours only Windows' converter has right".into());
                 }
-                ask(&MFVideoFormat_RGB32).map_err(e)?;
+                ask(&MFVideoFormat_RGB32).map_err(|error| why_no_pictures(&reader, stream_ix, error))?;
                 layout = format(&reader, false)?;
             }
             // (Should the colours change on the way, they are converted
@@ -2030,7 +2102,7 @@ fn read_frames<Picture>(
 
 /// A video's sound, decoded by Media Foundation (every AAC flavour, MP3,
 /// AC-3…) as it is needed: `on_format` gets (channels, sample rate) once,
-/// then `on_chunk` each block of interleaved samples, with the time it
+/// before the first block, then `on_chunk` each block of interleaved samples, with the time it
 /// starts at (100 ns), until it returns false. `seek` is asked before
 /// every block for a position to jump to (100 ns); at the end it is polled
 /// until it gives one (a replay) or `on_chunk` (called with an empty block)
@@ -2064,13 +2136,19 @@ pub fn mp4_audio_stream(
             if reader.SetCurrentMediaType(ix, None, &want).is_err() {
                 return Ok(false);
             }
-            let got = reader.GetCurrentMediaType(ix).map_err(e)?;
-            let channels = got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(e)?;
-            let rate = got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(e)?;
-            if got.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16) != 16 || channels == 0 || rate == 0 {
-                return Err("unexpected audio format".into());
-            }
-            on_format(channels as u16, rate);
+            let format = || -> Result<(u16, u32), String> {
+                let got = reader.GetCurrentMediaType(ix).map_err(e)?;
+                let channels = got.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).map_err(e)?;
+                let rate = got.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).map_err(e)?;
+                if got.GetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE).unwrap_or(16) != 16 || !(1..=16).contains(&channels) || rate == 0 {
+                    return Err("unexpected audio format".into());
+                }
+                Ok((channels as u16, rate))
+            };
+            // Only the first block settles it: the AAC decoder says 48000 Hz stereo for a
+            // 24000 Hz mono track, which might turn out to be HE-AAC, and corrects itself then.
+            let mut now = format()?;
+            let mut told = None;
             let mut ended = false;
             loop {
                 if let Some(pos) = seek() {
@@ -2090,6 +2168,9 @@ pub fn mp4_audio_stream(
                 let mut ts = 0i64;
                 let mut sample: Option<IMFSample> = None;
                 reader.ReadSample(ix, 0, None, Some(&mut flags), Some(&mut ts), Some(&mut sample)).map_err(e)?;
+                if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+                    now = format()?;
+                }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     ended = true;
                     continue;
@@ -2102,6 +2183,11 @@ pub fn mp4_audio_stream(
                 let data = std::slice::from_raw_parts(ptr, len as usize);
                 let pcm: Vec<f32> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
                 let _ = buf.Unlock();
+                let told = *told.get_or_insert_with(|| {
+                    on_format(now.0, now.1);
+                    now
+                });
+                let pcm = if now == told { pcm } else { in_format(&pcm, now, told) };
                 if !on_chunk(ts, pcm) {
                     return Ok(true);
                 }
@@ -2111,6 +2197,26 @@ pub fn mp4_audio_stream(
         drop(loan);
         result
     }
+}
+
+/// Interleaved samples of one (channels, sample rate) in another: sound that
+/// changes on the way goes on in the format it started with.
+#[cfg(windows)]
+fn in_format(pcm: &[f32], from: (u16, u32), to: (u16, u32)) -> Vec<f32> {
+    let (have, want) = (from.0 as usize, to.0 as usize);
+    let frames = pcm.len() / have;
+    let count = (frames as u64 * to.1 as u64 / from.1 as u64) as usize;
+    let mut out = Vec::with_capacity(count * want);
+    for n in 0..count {
+        let at = n as f64 * from.1 as f64 / to.1 as f64;
+        let (first, part) = (at as usize, at.fract() as f32);
+        let (a, b) = (&pcm[first * have..][..have], &pcm[(first + 1).min(frames - 1) * have..][..have]);
+        for channel in 0..want {
+            let of = |frame: &[f32]| if want == 1 { frame.iter().sum::<f32>() / have as f32 } else { frame[channel.min(have - 1)] };
+            out.push(of(a) + (of(b) - of(a)) * part);
+        }
+    }
+    out
 }
 
 /// A looping clip from decoded frames: `frames` are those stored, `times`
@@ -2982,6 +3088,55 @@ mod tests {
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-first-enabled.mp4")), 22050);
         assert_eq!(rate_played(include_bytes!("../testdata/two-audio-tracks-second-enabled.mp4")), 44100);
         assert_eq!(rate_played(include_bytes!("../testdata/video-and-four-audio-tracks-third-enabled.mp4")), 48000);
+    }
+
+    /// #feature-submissions: a video with 24000 Hz mono sound played it four
+    /// times too fast, as the 48000 Hz stereo Windows announces for it at first.
+    #[cfg(windows)]
+    #[test]
+    fn sound_plays_at_the_speed_it_was_recorded() {
+        let (mut formats, mut samples, mut waves, mut low, mut last) = (Vec::new(), 0usize, 0usize, true, 0i64);
+        let bytes = include_bytes!("../testdata/sound-24khz-mono.m4a");
+        let heard = mp4_audio_stream(MediaSrc::Bytes(bytes), &mut || None, &mut |channels, rate| formats.push((channels, rate)), &mut |ts, pcm| {
+            // (From well below to well above: the silence before the tone isn't quite one.)
+            for sample in &pcm {
+                if *sample > 0.02 && std::mem::take(&mut low) {
+                    waves += 1;
+                }
+                low |= *sample < -0.02;
+            }
+            samples += pcm.len();
+            last = last.max(ts);
+            // (The empty one asks for a replay, at the end.)
+            !pcm.is_empty()
+        });
+        assert_eq!(heard, Ok(true));
+        assert_eq!(formats, [(1, 24000)]);
+        // A second of 440 Hz, at that rate.
+        let seconds = samples as f64 / 24000.0;
+        assert!((1.0..1.1).contains(&seconds), "{seconds} s");
+        assert!((0.9..1.1).contains(&(last as f64 / 10_000_000.0)), "the last block starts at {last}");
+        assert!(waves.abs_diff(440) < 6, "{waves} waves");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_format_goes_by_its_name() {
+        assert_eq!(format_name(*b"HEVC"), "HEVC (H.265)");
+        assert_eq!(format_name(*b"hvc1"), "HEVC (H.265)");
+        assert_eq!(format_name(*b"AV01"), "AV1");
+        assert_eq!(format_name(*b"mp4v"), "MP4V");
+        assert_eq!(format_name([0, 0, 0, 1]), "?");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sound_that_changes_goes_on_as_it_started() {
+        // Twice the rate and both channels alike; the other way round, the middle of the two.
+        assert_eq!(in_format(&[0.0, 1.0], (1, 24000), (2, 48000)), [0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(in_format(&[0.0, 1.0, 0.5, 0.5, 1.0, 0.0, 0.5, 0.5], (2, 48000), (1, 24000)), [0.5, 0.5]);
+        assert_eq!(in_format(&[0.25, -0.25], (2, 48000), (6, 48000)), [0.25, -0.25, -0.25, -0.25, -0.25, -0.25]);
+        assert!(in_format(&[], (1, 24000), (2, 48000)).is_empty());
     }
 
     /// (Linux) Timestamps turn into the 100 ns units the player counts in,

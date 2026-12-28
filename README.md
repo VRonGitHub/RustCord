@@ -194,6 +194,15 @@ A copy from a package manager is updated by the package manager instead of by Ru
 - **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
   `hunspell-en_us`), found for your system language plus English; words added with "Add to
   Dictionary" are kept in RustCord's config folder (`dictionary.txt`).
+- **Videos** need GStreamer's Good plugins and a decoder for H.264, for example Libav's (GIFs also
+  play without them):
+
+  ```sh
+  sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav        # Ubuntu / Debian
+  sudo dnf install gstreamer1-plugins-good gstreamer1-plugin-openh264  # Fedora
+  sudo pacman -S gst-plugins-good gst-libav                            # Arch
+  ```
+
 - **The camera** (any Video4Linux webcam, `/dev/video*`) needs GStreamer's Good plugins:
 
   ```sh
@@ -630,9 +639,10 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   every game or for single ones)
 - Save memory in the tray (Settings → System): 15 seconds after RustCord is minimized or hidden,
   it lets go of the pictures and videos it holds (off by default)
-- High Performance Mode (Settings → Process Viewer) stops animations and moving pictures, for
-  slower PCs; Battery Saver does so while a laptop runs on its battery. The Process Viewer shows
-  what RustCord uses of the memory, the processor and the graphics card
+- High Performance Mode (Settings → Process Viewer) turns animations off, for slower PCs (GIFs and
+  stickers move only while you point at them); Battery Saver does so while a laptop runs on its
+  battery. The Process Viewer shows what RustCord uses of the memory, the processor and the
+  graphics card
 - Settings backed up to a file, without logins or keys, and restored from it (Settings → System)
 - Safe Mode: hold Shift while RustCord starts (or start it with `--safe-mode`) to leave out
   plugins, themes and see-through windows once, when something isn't working

@@ -4,7 +4,7 @@
 //! vary between API revisions and partial objects are common.
 
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fmt;
 
 /// First second of 2015, the epoch Discord snowflakes count from.
@@ -191,6 +191,16 @@ pub struct ActivityTimestamps {
 }
 
 /// `null` (as well as a missing field) reads as the type's default.
+/// A date and time as Discord writes one, in ms since 1970 (0: none).
+fn moment<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    Ok(moment_ms(&Value::deserialize(d)?))
+}
+
+/// See [`moment`].
+pub fn moment_ms(v: &Value) -> u64 {
+    v.as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()).and_then(|t| t.timestamp_millis().try_into().ok()).unwrap_or(0)
+}
+
 fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
@@ -202,11 +212,71 @@ fn readable_items<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> R
     Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
+/// `v` as a `T` (one of the records here, whose every field may be missing).
+/// What can't be read in it (null where there was always a number, a kind of
+/// value Discord added since) counts as missing: one odd field of one role
+/// cost a server all its channels before. `None` without a readable `id`.
+pub fn read<T: de::DeserializeOwned>(v: &Value) -> Option<T> {
+    if let Ok(t) = T::deserialize(v) {
+        return Some(t);
+    }
+    if !v.is_object() {
+        return None;
+    }
+    let kind = std::any::type_name::<T>().rsplit("::").next().unwrap_or_default();
+    let mut gone = Vec::new();
+    let kept = readable(v, kind, &mut gone, &|v| T::deserialize(v).is_ok());
+    log::warn!("{kind}: couldn't read {}", gone.join(", "));
+    T::deserialize(&kept.filter(|k| k.get("id").is_some() || v.get("id").is_none())?).ok()
+}
+
+/// What of `v` (called `name`) can be read: a list without the items that
+/// can't, an object without the fields that can't, however deep they sit.
+/// `gone` gets the names and kinds of what is left out, never its contents.
+fn readable(v: &Value, name: &str, gone: &mut Vec<String>, reads: &dyn Fn(&Value) -> bool) -> Option<Value> {
+    if reads(v) {
+        return Some(v.clone());
+    }
+    let (what, kept) = match v {
+        Value::Array(items) => {
+            let mut kept = Vec::new();
+            for item in items {
+                kept.extend(readable(item, name, gone, &|i| reads(&json!([i]))));
+            }
+            ("a list", Value::Array(kept))
+        }
+        Value::Object(fields) => {
+            let mut kept = serde_json::Map::new();
+            for (key, field) in fields {
+                if let Some(field) = readable(field, key, gone, &|f| reads(&json!({ key: f }))) {
+                    kept.insert(key.clone(), field);
+                }
+            }
+            ("an object", Value::Object(kept))
+        }
+        Value::Null => ("null", Value::Null),
+        Value::Bool(_) => ("true or false", Value::Null),
+        Value::Number(_) => ("a number", Value::Null),
+        Value::String(_) => ("text", Value::Null),
+    };
+    if !kept.is_null() && reads(&kept) {
+        return Some(kept);
+    }
+    gone.push(format!("{name} ({what})"));
+    None
+}
+
+/// A list of records, each read as [`read`] reads it. `None` when it's no list.
+pub fn read_list<T: de::DeserializeOwned>(v: &Value) -> Option<Vec<T>> {
+    Some(v.as_array()?.iter().filter_map(read).collect())
+}
+
 /// A list given as itself, or as its JSON text. READY's servers keep their
 /// channels, roles, emoji and stickers as the text they arrived in (see
 /// `gateway::ready_lite`) and are read from it straight into these records:
 /// as a `Value` tree first, they took ten times the memory (53 MB for 130
-/// servers, twice per start: the saved copy and the live one). Null is empty.
+/// servers, twice per start: the saved copy and the live one). Null is empty;
+/// an item goes through [`read`] when it can't be read as it is.
 fn list_or_text<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     struct ListOrText<T>(std::marker::PhantomData<T>);
     impl<'de, T: de::DeserializeOwned> de::Visitor<'de> for ListOrText<T> {
@@ -214,11 +284,23 @@ fn list_or_text<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Res
         fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
             f.write_str("a list, or its JSON text")
         }
-        fn visit_seq<A: de::SeqAccess<'de>>(self, seq: A) -> Result<Vec<T>, A::Error> {
-            Vec::<T>::deserialize(de::value::SeqAccessDeserializer::new(seq))
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+            while let Some(v) = seq.next_element::<Value>()? {
+                items.extend(read(&v));
+            }
+            Ok(items)
         }
         fn visit_str<E: de::Error>(self, text: &str) -> Result<Vec<T>, E> {
-            serde_json::from_str(text).map_err(E::custom)
+            if let Ok(items) = serde_json::from_str(text) {
+                return Ok(items);
+            }
+            let items: Vec<&serde_json::value::RawValue> = serde_json::from_str(text).map_err(E::custom)?;
+            let one = |item: &serde_json::value::RawValue| match serde_json::from_str(item.get()) {
+                Ok(t) => Some(t),
+                Err(_) => read(&serde_json::from_str(item.get()).ok()?),
+            };
+            Ok(items.into_iter().filter_map(one).collect())
         }
         fn visit_unit<E: de::Error>(self) -> Result<Vec<T>, E> {
             Ok(Vec::new())
@@ -709,8 +791,10 @@ pub struct UserProfile {
     pub badges: Vec<ProfileBadge>,
     pub guild_badges: Vec<ProfileBadge>,
     pub premium_since: Option<String>,
-    pub mutual_guilds: Vec<MutualGuild>,
-    pub mutual_friends: Vec<User>,
+    /// Servers and friends you share: None where they weren't asked for
+    /// (`http::ProfilePlace`).
+    pub mutual_guilds: Option<Vec<MutualGuild>>,
+    pub mutual_friends: Option<Vec<User>>,
     pub mutual_friends_count: Option<u32>,
     pub connected_accounts: Vec<ConnectedAccount>,
     /// Profile widgets (favourite / current / played games: "Game Collection").
@@ -813,6 +897,34 @@ impl UserProfile {
 
     pub fn accent_color(&self) -> Option<u32> {
         self.user_profile.as_ref().and_then(|p| p.accent_color).or(self.user.accent_color)
+    }
+
+    /// The servers you share, as far as they are known.
+    pub fn shared_guilds(&self) -> &[MutualGuild] {
+        self.mutual_guilds.as_deref().unwrap_or_default()
+    }
+
+    /// The friends you share, as far as they are known.
+    pub fn shared_friends(&self) -> &[User] {
+        self.mutual_friends.as_deref().unwrap_or_default()
+    }
+
+    /// How many friends you share (known without the list, for the full profile).
+    pub fn shared_friend_count(&self) -> usize {
+        self.mutual_friends_count.map_or(self.shared_friends().len(), |n| n as usize)
+    }
+
+    /// Fetched again, perhaps for a place that asks for less: what this answer
+    /// leaves out stays as it was in the one before.
+    pub fn completed_with(&mut self, before: Option<&UserProfile>) {
+        if let Some(friends) = &self.mutual_friends {
+            self.mutual_friends_count = Some(friends.len() as u32);
+        }
+        if let Some(before) = before {
+            self.mutual_guilds = self.mutual_guilds.take().or_else(|| before.mutual_guilds.clone());
+            self.mutual_friends = self.mutual_friends.take().or_else(|| before.mutual_friends.clone());
+            self.mutual_friends_count = self.mutual_friends_count.or(before.mutual_friends_count);
+        }
     }
 
     /// Nitro profile theme (primary, accent).
@@ -1329,6 +1441,9 @@ pub struct Channel {
     pub icon: Option<String>,
     pub permission_overwrites: Vec<PermissionOverwrite>,
     pub last_message_id: Option<Id>,
+    /// When a message was last pinned here, in ms (0: never).
+    #[serde(rename = "last_pin_timestamp", deserialize_with = "moment", skip_serializing)]
+    pub last_pin: u64,
     /// Threads: how many messages they hold.
     pub message_count: Option<u32>,
     pub nsfw: bool,
@@ -1564,6 +1679,11 @@ pub struct UnfurledMedia {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub content_type: Option<String>,
+    /// Discord's tiny blurred preview (a base64 ThumbHash).
+    pub placeholder: Option<String>,
+    /// 1: an animated picture.
+    #[serde(deserialize_with = "null_default")]
+    pub flags: u64,
     /// What Discord's sensitive-media scan found (flags 1 explicit, 2 gore).
     pub content_scan_metadata: Option<ScanMetadata>,
 }
@@ -1629,11 +1749,18 @@ pub struct Embed {
 }
 
 impl Embed {
-    /// An actual GIF file among the embed's media, if there is one.
+    /// A moving picture among the embed's media, if there is one: a GIF file,
+    /// or the WebP a GIF from Klipy comes with beside its clip (Discord's
+    /// proxy only sends all of its frames when asked to).
     pub fn gif_url(&self) -> Option<String> {
         [self.image.as_ref(), self.thumbnail.as_ref()].into_iter().flatten().find_map(|m| {
             let path = m.url.split(['?', '#']).next().unwrap_or(&m.url);
-            path.ends_with(".gif").then(|| m.proxy_url.clone().unwrap_or_else(|| m.url.clone()))
+            let proxied = m.proxy_url.as_ref().filter(|p| !p.is_empty());
+            if path.ends_with(".gif") {
+                return Some(proxied.unwrap_or(&m.url).clone());
+            }
+            let webp = self.kind.as_deref() == Some("gifv") && path.ends_with(".webp");
+            proxied.filter(|_| webp).map(|p| format!("{p}{}animated=true", if p.contains('?') { '&' } else { '?' }))
         })
     }
 
@@ -2265,6 +2392,25 @@ pub struct OutgoingMessage {
     /// file, sent with that file's `attachments` entry.
     #[serde(skip)]
     pub voice: Option<VoiceMessageMeta>,
+    /// Where it was written, as web's client names it ("explicit_retry", "user_profile"),
+    /// when that can't be told from the message itself (see `http::message_location`).
+    #[serde(skip)]
+    pub location: Option<&'static str>,
+}
+
+/// Discord's SUPPRESS_NOTIFICATIONS message flag: no sound and no push for it.
+pub const SILENT_MESSAGE: u64 = 1 << 12;
+
+/// "@silent see you there": a message to send without a notification, as
+/// Discord's own clients read it. What it says after that.
+pub fn silent_text(text: &str) -> Option<&str> {
+    let said = text.strip_prefix("@silent")?;
+    (said.is_empty() || said.starts_with(char::is_whitespace)).then(|| said.trim())
+}
+
+/// `text` as it goes out, and the flags it goes with (see [`silent_text`]).
+pub fn message_text(text: &str) -> (&str, u64) {
+    silent_text(text).map_or((text, 0), |said| (said, SILENT_MESSAGE))
 }
 
 /// What a voice message says about its recording, besides the file itself.
@@ -2287,6 +2433,79 @@ pub struct CaptchaAnswer {
 
 fn is_zero(v: &u64) -> bool {
     *v == 0
+}
+
+#[cfg(test)]
+mod read_tests {
+    use super::*;
+
+    /// Null, text and numbers where RustCord expects something else, in the
+    /// server itself, in each of its lists and inside one of their items.
+    fn odd_server() -> Value {
+        json!({
+            "id": "1", "name": "g", "premium_tier": "three", "member_count": 12,
+            "channels": [
+                { "id": "2", "name": "general", "type": 0, "nsfw": null, "rate_limit_per_user": null, "position": 4 },
+                { "id": "3", "name": "rules", "type": 0, "permission_overwrites": [
+                    { "id": "8", "type": 0, "allow": "1024", "deny": "0" },
+                    { "id": "9", "type": 1, "allow": "0", "deny": null },
+                    "neither a role nor a person",
+                ] },
+                { "id": {}, "name": "nobody can open this one" },
+                7,
+            ],
+            "roles": [
+                { "id": "1", "name": "@everyone", "permissions": "1024" },
+                { "id": "5", "name": "Admin", "color": null, "permissions": "8", "hoist": true },
+            ],
+            "emojis": [{ "id": "6", "name": "wave", "animated": true, "managed": null }],
+            "stickers": [{ "id": "7", "name": "hi", "tags": null, "format_type": 1 }],
+        })
+    }
+
+    #[test]
+    fn an_odd_field_costs_only_itself() {
+        let lists = odd_server();
+        let mut texts = lists.clone();
+        for key in ["channels", "roles", "emojis", "stickers"] {
+            texts[key] = Value::String(lists[key].to_string());
+        }
+        for server in [lists, texts] {
+            assert!(Guild::deserialize(&server).is_err(), "the server's own odd field");
+            let g = read::<Guild>(&server).unwrap();
+            assert_eq!((g.id, g.name.as_str(), g.premium_tier, g.member_count), (Id(1), "g", None, Some(12)));
+            let channels: Vec<_> = g.channels.iter().map(|c| (c.id.0, c.name.as_deref().unwrap_or(""), c.position)).collect();
+            assert_eq!(channels, [(2, "general", 4), (3, "rules", 0)]);
+            let overwrites: Vec<_> = g.channels[1].permission_overwrites.iter().map(|o| (o.id.0, o.allow.as_str())).collect();
+            assert_eq!(overwrites, [(8, "1024"), (9, "0")]);
+            let roles: Vec<_> = g.roles.iter().map(|r| (r.id.0, r.permissions.as_str(), r.hoist)).collect();
+            assert_eq!(roles, [(1, "1024", false), (5, "8", true)]);
+            assert_eq!((g.emojis[0].name.as_deref(), g.emojis[0].animated), (Some("wave"), true));
+            assert_eq!(g.stickers[0].name, "hi");
+        }
+    }
+
+    #[test]
+    fn an_odd_message_keeps_its_words_and_writer() {
+        let m = json!({
+            "id": "1", "channel_id": "2", "content": "hello",
+            "author": { "id": "3", "username": "ferris", "bot": "no" },
+            "mentions": [{ "id": "4", "username": "corro" }, 5],
+        });
+        let page = read_list::<Message>(&json!([m, null])).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!((page[0].content.as_str(), page[0].author.username.as_str(), page[0].mentions.len()), ("hello", "ferris", 1));
+        assert!(read_list::<Message>(&json!({ "message": "Missing Access" })).is_none());
+    }
+
+    #[test]
+    fn what_is_left_out_is_named_without_its_contents() {
+        let mut gone = Vec::new();
+        let v = json!({ "id": "3", "username": 5, "avatar": "kept", "bot": "a secret" });
+        let kept = readable(&v, "User", &mut gone, &|v| User::deserialize(v).is_ok()).unwrap();
+        assert_eq!(kept, json!({ "id": "3", "avatar": "kept" }));
+        assert_eq!(gone, ["username (a number)", "bot (text)"]);
+    }
 }
 
 #[cfg(test)]

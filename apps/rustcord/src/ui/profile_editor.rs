@@ -611,7 +611,7 @@ impl RustCord {
                 return;
             }
             None => {
-                self.want_profile(me, guild);
+                self.want_profile(me, guild, discord::http::ProfilePlace::Plain);
                 self.profile_editor.preview = None;
                 super::chat_placeholder::text_rows(ui, 2, t.text_normal, 5);
                 return;
@@ -743,7 +743,7 @@ impl RustCord {
         // earlier answer would hold the old pronouns and bio).
         if let Some(key) = self.profile_editor.key.take() {
             self.profiles.remove(&key);
-            self.profile_requested.remove(&key);
+            self.profile_asked.remove(&key);
         }
         self.profile_editor.original = self.profile_editor.draft.clone();
     }

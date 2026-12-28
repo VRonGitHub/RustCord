@@ -4,8 +4,14 @@
 //! present through independent flip or a hardware cursor plane (Minecraft, for one). Discord's
 //! and OBS's game capture draw the system cursor into each frame instead, and so does this: the
 //! pointer appears wherever Windows shows it and is gone while a game hides it.
+//!
+//! Windows sends no picture when only the pointer moves, as it isn't part of them. So the share
+//! draws it, not the capture, and moves it on in the last picture for as long as no new one
+//! comes: the pointer would stand still for viewers otherwise, or not be there at all.
 #![allow(unsafe_code)]
 
+use super::RawFrame;
+use std::ops::Range;
 use windows::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::{
@@ -20,13 +26,14 @@ use windows::Win32::{
         HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
         WindowsAndMessaging::{
             CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GA_ROOTOWNER, GetAncestor,
-            GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO, IsIconic, WindowFromPoint,
+            GetCursorInfo, GetIconInfo, HCURSOR, HICON, ICONINFO, IDC_ARROW, IsIconic, LoadCursorW,
+            WindowFromPoint,
         },
     },
 };
 
 /// Larger than any system cursor (the biggest accessibility size is 256 pixels at 100%).
-const MAX_SHAPE_SIZE: u32 = 512;
+const MAX_SHAPE_SIZE: u32 = 1024;
 
 /// What is being captured: the pointer is placed relative to it.
 #[derive(Clone, Copy)]
@@ -35,13 +42,27 @@ pub(super) enum Target {
     Window(HWND),
 }
 
-// SAFETY: both are plain handles that are only passed back to Windows, which checks them.
-unsafe impl Send for Target {}
-
-pub(super) struct Pointer {
+pub(crate) struct Pointer {
     target: Target,
-    /// The last drawn cursor, rebuilt when Windows switches to another one.
+    /// The cursor shown last, rebuilt when Windows switches to another one.
     shape: Option<Shape>,
+    /// The pointer in the last picture.
+    drawn: Option<Drawn>,
+}
+
+/// Which cursor is where in a picture: its top left corner, which can lie outside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    cursor: HCURSOR,
+    at: (i64, i64),
+}
+
+/// A pointer in a picture, and the pixels it covers there.
+struct Drawn {
+    place: Place,
+    columns: Range<usize>,
+    rows: Range<usize>,
+    covered: Vec<u8>,
 }
 
 struct Shape {
@@ -56,62 +77,86 @@ struct Shape {
     invert: Vec<bool>,
 }
 
-// SAFETY: the cursor handle is only compared, never drawn from another thread's state.
-unsafe impl Send for Shape {}
-
 impl Pointer {
     pub(super) fn new(target: Target) -> Self {
-        Self { target, shape: None }
+        Self { target, shape: None, drawn: None }
     }
 
-    /// Draws the pointer into one BGRA frame of the target, if it is showing over it.
-    pub(super) fn draw(&mut self, frame: &mut [u8], width: u32, height: u32) {
+    /// Draws the pointer into a new picture of the target, if it is showing over it.
+    pub(crate) fn draw(&mut self, frame: &mut RawFrame) {
+        self.drawn = None;
+        let place = self.look(frame.width, frame.height);
+        self.put(frame, place);
+    }
+
+    /// Moves the pointer on in the picture it was last drawn into. `false` if there it still is
+    /// as it was.
+    pub(crate) fn follow(&mut self, frame: &mut RawFrame) -> bool {
+        let place = self.look(frame.width, frame.height);
+        self.move_to(frame, place)
+    }
+
+    fn move_to(&mut self, frame: &mut RawFrame, place: Option<Place>) -> bool {
+        if place == self.drawn.as_ref().map(|drawn| drawn.place) {
+            return false;
+        }
+        if let Some(drawn) = self.drawn.take() {
+            drawn.uncover(frame);
+        }
+        self.put(frame, place);
+        true
+    }
+
+    fn put(&mut self, frame: &mut RawFrame, place: Option<Place>) {
+        if let (Some(place), Some(shape)) = (place, &self.shape) {
+            self.drawn = Some(shape.blend(frame, place));
+        }
+    }
+
+    /// Where the pointer is now in a picture of this size.
+    fn look(&mut self, width: u32, height: u32) -> Option<Place> {
         // Cursor, monitor and window positions all in physical pixels, as captured.
         // SAFETY: changes this thread's awareness only, and it is restored below.
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-        self.draw_physical(frame, width, height);
+        let place = self.look_physical(width, height);
         if !previous.is_invalid() {
             // SAFETY: as above.
             unsafe { SetThreadDpiAwarenessContext(previous) };
         }
+        place
     }
 
-    fn draw_physical(&mut self, frame: &mut [u8], width: u32, height: u32) {
+    fn look_physical(&mut self, width: u32, height: u32) -> Option<Place> {
         let mut info = CURSORINFO { cbSize: size_of::<CURSORINFO>() as u32, ..Default::default() };
         // SAFETY: `info` is a correctly sized CURSORINFO.
-        if unsafe { GetCursorInfo(&mut info) }.is_err()
-            || info.flags.0 & CURSOR_SHOWING.0 == 0
-            || info.hCursor.is_invalid()
-        {
-            return;
+        unsafe { GetCursorInfo(&mut info) }.ok()?;
+        if info.flags.0 & CURSOR_SHOWING.0 == 0 || info.hCursor.is_invalid() {
+            return None;
         }
         let point = info.ptScreenPos;
-        let Some(bounds) = self.bounds(point) else {
-            return;
-        };
+        let bounds = self.bounds(point)?;
         let (bounds_width, bounds_height) = (bounds.right - bounds.left, bounds.bottom - bounds.top);
         if bounds_width <= 0
             || bounds_height <= 0
             || !(bounds.left..bounds.right).contains(&point.x)
             || !(bounds.top..bounds.bottom).contains(&point.y)
         {
-            return;
+            return None;
         }
-        if self.shape.as_ref().is_none_or(|shape| shape.cursor != info.hCursor) {
-            self.shape = Shape::read(info.hCursor);
+        let cursor = info.hCursor;
+        if self.shape.as_ref().is_none_or(|shape| shape.cursor != cursor) {
+            // One that can't be read (an application's own can be gone again) shows as the
+            // normal arrow, so that viewers still see where it points.
+            self.shape = Shape::read(cursor)
+                .or_else(Shape::arrow)
+                .map(|shape| Shape { cursor, ..shape });
         }
-        let Some(shape) = &self.shape else {
-            return;
-        };
+        let hotspot = self.shape.as_ref()?.hotspot;
         // The frame can briefly lag a resize; place the pointer proportionally.
         let x = i64::from(point.x - bounds.left) * i64::from(width) / i64::from(bounds_width);
         let y = i64::from(point.y - bounds.top) * i64::from(height) / i64::from(bounds_height);
-        shape.blend(
-            frame,
-            (width as usize, height as usize),
-            (x - i64::from(shape.hotspot.0), y - i64::from(shape.hotspot.1)),
-        );
+        Some(Place { cursor, at: (x - i64::from(hotspot.0), y - i64::from(hotspot.1)) })
     }
 
     /// The target's screen rectangle, or `None` when the pointer is not over it.
@@ -151,7 +196,25 @@ impl Pointer {
     }
 }
 
+impl Drawn {
+    /// Puts back what the pointer covered.
+    fn uncover(self, frame: &mut RawFrame) {
+        let (from, len) = (self.columns.start * 4, self.columns.len() * 4);
+        if len == 0 {
+            return;
+        }
+        for (y, covered) in self.rows.zip(self.covered.chunks_exact(len)) {
+            frame.data[y * frame.stride + from..][..len].copy_from_slice(covered);
+        }
+    }
+}
+
 impl Shape {
+    fn arrow() -> Option<Self> {
+        // SAFETY: a shared system cursor, never destroyed.
+        Self::read(unsafe { LoadCursorW(None, IDC_ARROW) }.ok()?)
+    }
+
     /// Renders `cursor` on black and on white: the difference gives each pixel's coverage,
     /// which works the same for colour, alpha and monochrome cursors.
     fn read(cursor: HCURSOR) -> Option<Self> {
@@ -216,27 +279,22 @@ impl Shape {
         })
     }
 
-    /// Blends the pointer into `frame` with its top-left corner at `origin`, clipped.
-    fn blend(&self, frame: &mut [u8], (width, height): (usize, usize), origin: (i64, i64)) {
-        if frame.len() < width * height * 4 {
-            return;
-        }
-        for row in 0..self.height {
-            let Ok(y) = usize::try_from(origin.1 + row as i64) else {
-                continue;
-            };
-            if y >= height {
-                break;
-            }
-            for column in 0..self.width {
-                let Ok(x) = usize::try_from(origin.0 + column as i64) else {
-                    continue;
-                };
-                if x >= width {
-                    break;
-                }
-                let source = row * self.width + column;
-                let target = &mut frame[(y * width + x) * 4..][..3];
+    /// Blends the pointer into `frame`, as much of it as lies inside.
+    fn blend(&self, frame: &mut RawFrame, place: Place) -> Drawn {
+        let inside = |from: i64, len: usize, end: u32| {
+            let clip = |v: i64| v.clamp(0, i64::from(end)) as usize;
+            clip(from)..clip(from + len as i64)
+        };
+        let columns = inside(place.at.0, self.width, frame.width);
+        let rows = inside(place.at.1, self.height, frame.height);
+        let mut covered = Vec::with_capacity(columns.len() * rows.len() * 4);
+        for y in rows.clone() {
+            let line = &mut frame.data[y * frame.stride..][columns.start * 4..columns.end * 4];
+            covered.extend_from_slice(line);
+            let row = (y as i64 - place.at.1) as usize * self.width;
+            for (x, target) in columns.clone().zip(line.as_chunks_mut::<4>().0) {
+                let source = row + (x as i64 - place.at.0) as usize;
+                let target = &mut target[..3];
                 if self.invert[source] {
                     for channel in target {
                         *channel = 255 - *channel;
@@ -253,6 +311,7 @@ impl Shape {
                 }
             }
         }
+        Drawn { place, columns, rows, covered }
     }
 }
 
@@ -311,35 +370,85 @@ mod tests {
         }
     }
 
+    /// A picture whose rows are `padding` bytes longer than its pixels.
+    fn frame(width: u32, height: u32, padding: usize) -> RawFrame {
+        let stride = width as usize * 4 + padding;
+        let data = (0..stride * height as usize).map(|i| (i * 7 % 251) as u8).collect();
+        RawFrame { width, height, stride, data }
+    }
+
+    fn place(x: i64, y: i64) -> Place {
+        Place { cursor: HCURSOR::default(), at: (x, y) }
+    }
+
     #[test]
     fn blends_premultiplied_and_inverts() {
         // An opaque white pixel and an inverting one.
         let pointer = shape(vec![255, 255, 255, 255, 0, 0, 0, 0], vec![false, true]);
-        let mut frame = vec![10, 20, 30, 255, 10, 20, 30, 255];
-        pointer.blend(&mut frame, (2, 1), (0, 0));
-        assert_eq!(frame, [255, 255, 255, 255, 245, 235, 225, 255]);
+        let mut frame = RawFrame { width: 2, height: 1, stride: 8, data: vec![10, 20, 30, 255, 10, 20, 30, 255] };
+        pointer.blend(&mut frame, place(0, 0));
+        assert_eq!(frame.data, [255, 255, 255, 255, 245, 235, 225, 255]);
     }
 
     #[test]
     fn clips_at_every_edge() {
         let pointer = shape(vec![255; 8], vec![false; 2]);
-        let mut frame = vec![0; 8];
-        pointer.blend(&mut frame, (2, 1), (-1, 0));
-        assert_eq!(frame, [255, 255, 255, 0, 0, 0, 0, 0]);
-        let mut frame = vec![0; 8];
-        pointer.blend(&mut frame, (2, 1), (1, 0));
-        assert_eq!(frame, [0, 0, 0, 0, 255, 255, 255, 0]);
-        let mut frame = vec![0; 8];
-        pointer.blend(&mut frame, (2, 1), (0, 1));
-        assert_eq!(frame, [0; 8]);
+        for (at, expected) in [
+            (place(-1, 0), [255, 255, 255, 0, 0, 0, 0, 0]),
+            (place(1, 0), [0, 0, 0, 0, 255, 255, 255, 0]),
+            (place(0, 1), [0; 8]),
+            (place(0, -1), [0; 8]),
+            (place(2, 0), [0; 8]),
+            (place(-2, 0), [0; 8]),
+            (place(-90, 90), [0; 8]),
+        ] {
+            let mut frame = RawFrame { width: 2, height: 1, stride: 8, data: vec![0; 8] };
+            pointer.blend(&mut frame, at);
+            assert_eq!(frame.data, expected, "{at:?}");
+        }
+    }
+
+    #[test]
+    fn a_pointer_on_the_move_leaves_nothing_behind() {
+        for padding in [0, 12] {
+            let clean = frame(6, 5, padding);
+            let mut picture = frame(6, 5, padding);
+            let mut pointer = Pointer {
+                target: Target::Window(HWND::default()),
+                shape: Some(shape(vec![255; 8], vec![false, true])),
+                drawn: None,
+            };
+            assert!(!pointer.move_to(&mut picture, None), "nothing to show");
+            for at in [place(0, 0), place(1, 0), place(5, 4), place(-1, 2), place(3, 9), place(2, 2)] {
+                assert!(pointer.move_to(&mut picture, Some(at)));
+                assert!(!pointer.move_to(&mut picture, Some(at)), "it hasn't moved");
+                let mut expected = frame(6, 5, padding);
+                pointer.shape.as_ref().unwrap().blend(&mut expected, at);
+                assert_eq!(picture.data, expected.data, "{at:?}");
+            }
+            assert!(pointer.move_to(&mut picture, None), "it left");
+            assert_eq!(picture.data, clean.data);
+        }
+    }
+
+    /// Another cursor in the same place is something new to see, too.
+    #[test]
+    fn another_cursor_is_drawn_again() {
+        let mut picture = frame(6, 5, 0);
+        let mut pointer = Pointer {
+            target: Target::Window(HWND::default()),
+            shape: Some(shape(vec![255; 8], vec![false; 2])),
+            drawn: None,
+        };
+        assert!(pointer.move_to(&mut picture, Some(place(1, 1))));
+        let other = Place { cursor: HCURSOR(std::ptr::dangling_mut()), at: (1, 1) };
+        assert!(pointer.move_to(&mut picture, Some(other)));
+        assert!(!pointer.move_to(&mut picture, Some(other)));
     }
 
     #[test]
     fn system_arrow_has_coverage() {
-        use windows::Win32::UI::WindowsAndMessaging::{IDC_ARROW, LoadCursorW};
-        // SAFETY: a shared system cursor, never destroyed.
-        let arrow = unsafe { LoadCursorW(None, IDC_ARROW) }.expect("arrow cursor");
-        let shape = Shape::read(arrow).expect("arrow shape");
+        let shape = Shape::arrow().expect("arrow shape");
         assert!(shape.width >= 16 && shape.height >= 16);
         assert!(shape.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 255));
         assert!(shape.pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] == 0));

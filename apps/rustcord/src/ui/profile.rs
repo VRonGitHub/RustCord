@@ -11,6 +11,7 @@ use super::{paint_avatar, paint_status_dot, status_label, SizedOffScreen};
 use crate::app::RustCord;
 use crate::store::RoleRank;
 use crate::style::{bold, bold_font, icon, icon_font, overlay, rgb, POPOUT_SHADOW};
+use discord::http::ProfilePlace;
 use discord::model::{channel_kind, Id, Message, User};
 use discord::settings_proto::CustomStatus;
 use eframe::egui::{
@@ -764,6 +765,14 @@ impl RustCord {
             _ => None,
         });
         Some((emoji, cs.state.unwrap_or_default()))
+    }
+
+    /// The line under your own name: what you're doing (a song, a game, a
+    /// call), then your custom status with its `emoji`, as Discord shows it.
+    pub(crate) fn my_line(&self, emoji: Option<String>) -> Option<super::SubLine> {
+        let text = self.store.my_custom.as_ref().map_or("", |cs| cs.text.as_str());
+        let voice = self.store.me_id().and_then(|me| super::InVoice::of(&self.store, me, None));
+        super::SubLine::own(&self.store.my_activities, voice, emoji, text)
     }
 
     /// Image for your own custom status emoji (custom emoji by ID, else Unicode).
@@ -1940,12 +1949,12 @@ impl RustCord {
             // "1 Mutual Friend • 6 Mutual Servers" under the badges.
             if expandable && !is_me {
                 if let Some(p) = profile {
-                    let friends = p.mutual_friends_count.map_or(p.mutual_friends.len(), |n| n as usize);
-                    let servers = p.mutual_guilds.len();
+                    let friends = p.shared_friend_count();
+                    let servers = p.shared_guilds().len();
                     if friends > 0 || servers > 0 {
                         ui.add_space(if kind == CardKind::Panel { 8.0 } else { 12.0 });
-                        let guilds: Vec<Id> = p.mutual_guilds.iter().map(|g| g.id).collect();
-                        if let Some(tab) = self.mutuals_row(ui, &p.mutual_friends, &guilds, friends, servers, bg) {
+                        let guilds: Vec<Id> = p.shared_guilds().iter().map(|g| g.id).collect();
+                        if let Some(tab) = self.mutuals_row(ui, p.shared_friends(), &guilds, friends, servers, bg) {
                             out.mutual_tab = Some(tab);
                         }
                     }
@@ -2427,7 +2436,9 @@ impl RustCord {
 
     /// Panel on the right of a 1:1 DM, like Discord's user profile sidebar.
     pub fn dm_profile_panel(&mut self, ui: &mut Ui, user: &User) {
-        self.want_profile(user.id, None);
+        if self.dm_panel_of.replace(user.id) != Some(user.id) {
+            self.open_profile_at(user.id, None, ProfilePlace::Panel);
+        }
         let effect = self.want_profile_effect(user.id, None);
         let frame = self.want_profile_frame(user.id, None);
         if Some(user.id) != self.store.me_id() && !user.bot {
@@ -2873,7 +2884,7 @@ impl RustCord {
         let nitro = profile.and_then(|p| p.banner_url()).map(|u| u.replace("size=600", "size=1024"));
         let banner = self.banner_with_usrbg(user.id, nitro);
         // Servers you may invite people to and they aren't in already.
-        let shared: Vec<Id> = profile.map(|p| p.mutual_guilds.iter().map(|g| g.id).collect()).unwrap_or_default();
+        let shared: Vec<Id> = profile.map(|p| p.shared_guilds().iter().map(|g| g.id).collect()).unwrap_or_default();
         let servers: Vec<(Id, String)> = if is_me || user.bot {
             Vec::new()
         } else {
@@ -3029,8 +3040,8 @@ impl RustCord {
         let name = self.store.users.get(&user).map(|u| u.display_name().to_string()).unwrap_or_default();
         let content = status_quote(replied, &name, source, status) + input;
         let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
-        let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
-        self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce });
+        let nonce = crate::app::new_nonce().to_string();
+        self.backend.send(crate::backend::Command::SendInvite { user, dm, content, nonce, location: "user_profile" });
         self.toast_success(crate::i18n::tr(if replied { "Reply sent" } else { "Reaction sent" }));
     }
 
@@ -3074,12 +3085,12 @@ impl RustCord {
         names
     }
 
-    /// "Invite to Server": make an invite to `server` (Discord's defaults:
-    /// seven days, no limit) and send it to them once it exists.
+    /// "Invite to Server": make an invite to `server`, for them alone as in
+    /// Discord's client, and send it to them once it exists.
     pub(super) fn invite_from_profile(&mut self, user: Id, server: Id) {
         let Some(channel) = self.store.first_text_channel(Some(server)) else { return };
         self.profile_invites.push((channel, user));
-        self.backend.send(crate::backend::Command::CreateInvite { channel, max_age: 604_800, max_uses: 0, temporary: false });
+        self.backend.send(crate::backend::Command::CreateInvite { channel, invite: discord::http::InviteRequest::ForOne, location: "User Invite Context Menu" });
     }
 
     /// The invite asked for by [`Self::invite_from_profile`] arrived (or didn't).
@@ -3089,9 +3100,9 @@ impl RustCord {
             Err(e) => return self.toast(crate::i18n::trf("Couldn't create an invite: {error}", &[("error", &e)]), true),
         };
         let dm = self.store.channels.private().find(|c| c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.id == user)).map(|c| c.id);
-        let nonce = Id(Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64).0 | (user.0 & 0xFFF)).to_string();
+        let nonce = crate::app::new_nonce().to_string();
         // (No toast: on Discord the menu closes and the invite shows up in the DM.)
-        self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce });
+        self.backend.send(crate::backend::Command::SendInvite { user, dm, content: link, nonce, location: "context_menu" });
     }
 
     // ---- account menu (your own card + status) ------------------------------
@@ -3588,7 +3599,7 @@ impl RustCord {
 
     /// The full profile, opened on a given tab (`TAB_*`).
     pub fn open_full_profile_on(&mut self, user: User, guild: Option<Id>, tab: u8) {
-        self.want_profile(user.id, guild);
+        self.open_profile_at(user.id, guild, ProfilePlace::Full);
         self.tag_picker = None;
         // Recent Activity is asked for anew each time, as in Discord web (at
         // most once a minute): what was played since belongs in it.
@@ -3597,6 +3608,27 @@ impl RustCord {
             self.api_refresh(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
         }
         self.full_profile = Some(crate::features::FullProfile { user, guild, tab, opened_frame: self.ctx.cumulative_pass_nr() });
+    }
+
+    /// The Mutual Friends tab shows people the full profile only counted: they
+    /// are loaded as it opens, as on Discord's website.
+    fn want_shared_friends(&mut self, user: Id, guild: Option<Id>) {
+        let Some(Ok(profile)) = self.profiles.get_mut(&(user, guild)) else { return };
+        if profile.mutual_friends.is_some() {
+            return;
+        }
+        let tag = format!("mutual_friends:{user}");
+        if profile.shared_friend_count() == 0 {
+            profile.mutual_friends = Some(Vec::new());
+        } else if let Some(answer) = self.api_results.remove(&tag) {
+            let friends = answer.and_then(|v| serde_json::from_value::<Vec<User>>(v).map_err(|e| e.to_string()));
+            if let Err(e) = &friends {
+                log::warn!("profile: mutual friends: {e}");
+            }
+            profile.mutual_friends = Some(friends.unwrap_or_default());
+        } else {
+            self.api_get_once(&tag, format!("/users/{user}/relationships"));
+        }
     }
 
     /// Discord's full profile window: the card (bigger, with Member Since,
@@ -3612,6 +3644,9 @@ impl RustCord {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
         self.api_get_once(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
+        if tab == TAB_FRIENDS {
+            self.want_shared_friends(user.id, guild);
+        }
         let effect = self.want_profile_effect(user.id, guild);
         let frame = self.want_profile_frame(user.id, guild);
         let t = self.theme.clone();
@@ -3758,8 +3793,8 @@ impl RustCord {
             // Right: tabs.
             let right = Rect::from_min_max(pos2(left.right() + 32.0, left.top() + 20.0), pos2(modal.right() - pad - edge, modal.bottom() - 16.0));
             let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)));
-            let friends_n = profile.as_ref().map(|p| p.mutual_friends_count.unwrap_or(p.mutual_friends.len() as u32)).unwrap_or(0);
-            let servers_n = profile.as_ref().map(|p| p.mutual_guilds.len()).unwrap_or(0);
+            let friends_n = profile.as_ref().map_or(0, |p| p.shared_friend_count());
+            let servers_n = profile.as_ref().map_or(0, |p| p.shared_guilds().len());
             let plural = |n: usize, none: &str, one: &str, many: &str| match n {
                 0 => crate::i18n::tr(none).to_string(),
                 1 => crate::i18n::tr(one).to_string(),
@@ -3826,8 +3861,10 @@ impl RustCord {
                         }
                     }
                     TAB_FRIENDS => {
-                        let list = profile.as_ref().map(|p| p.mutual_friends.clone()).unwrap_or_default();
-                        if list.is_empty() {
+                        let (list, coming) = profile.as_ref().map_or((Vec::new(), true), |p| (p.shared_friends().to_vec(), p.mutual_friends.is_none()));
+                        if coming {
+                            super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 48.0), 4.0, friends_n.clamp(1, 10), 2.0);
+                        } else if list.is_empty() {
                             ui.add_space(60.0);
                             ui.vertical_centered(|ui| ui.label(RichText::new(crate::i18n::tr("No mutual friends")).size(15.0).color(t.text_muted)));
                         }
@@ -3866,8 +3903,8 @@ impl RustCord {
                         }
                     }
                     TAB_SERVERS => {
-                        let list = profile.as_ref().map(|p| p.mutual_guilds.clone()).unwrap_or_default();
-                        if let Some(g) = self.mutual_servers_ui(ui, &ct, &list) {
+                        let list = profile.as_ref().map(|p| p.shared_guilds()).unwrap_or_default();
+                        if let Some(g) = self.mutual_servers_ui(ui, &ct, list) {
                             open_guild = Some(g);
                         }
                     }
@@ -4331,7 +4368,7 @@ impl RustCord {
             let handle = crate::streamer::tag(&u, crate::streamer::Identifiable::Auto);
             ui.label(RichText::new(handle).size(14.0).color(t.header_primary));
             ui.add_space(14.0);
-            let servers_n = profile.as_ref().map(|p| p.mutual_guilds.len()).unwrap_or(0);
+            let servers_n = profile.as_ref().map_or(0, |p| p.shared_guilds().len());
             let servers_label = if servers_n == 1 { crate::i18n::tr("1 Mutual Server").to_string() } else { crate::i18n::trf("{n} Mutual Servers", &[("n", &servers_n)]) };
             let labels = [(TAB_BIO, crate::i18n::tr("Bio").to_string()), (TAB_SERVERS, servers_label)];
             ui.horizontal(|ui| {
@@ -4360,8 +4397,8 @@ impl RustCord {
                     return;
                 }
                 if tab == TAB_SERVERS {
-                    let list = profile.as_ref().map(|p| p.mutual_guilds.clone()).unwrap_or_default();
-                    open_guild = self.mutual_servers_ui(ui, &t, &list);
+                    let list = profile.as_ref().map(|p| p.shared_guilds()).unwrap_or_default();
+                    open_guild = self.mutual_servers_ui(ui, &t, list);
                     return;
                 }
                 if let Some(bio) = profile.as_ref().and_then(|p| p.bio()).filter(|_| !crate::streamer::hides_personal()) {

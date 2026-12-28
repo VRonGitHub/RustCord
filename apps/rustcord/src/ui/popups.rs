@@ -111,7 +111,6 @@ impl RustCord {
         }
         let Some(picker) = self.emoji_picker.as_mut() else { return };
         let mut search = std::mem::take(&mut picker.search);
-        let mut shown = picker.hovered.take();
         let mut burst = picker.burst;
         let first_frame = ctx.cumulative_pass_nr() <= opened + 1;
         let (w, h) = (expression::REACT_W, expression::REACT_H);
@@ -139,7 +138,7 @@ impl RustCord {
                             (true, false) => crate::i18n::tr("Find the perfect reaction"),
                             _ => crate::i18n::tr("Find the perfect emoji"),
                         };
-                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, reacting, &mut search, &mut shown, hint, first_frame, reacting.then_some(&mut burst));
+                        picked = self.emoji_panel(ui, &t, &rects, "react", rules, reacting, &mut search, hint, first_frame, reacting.then_some(&mut burst));
                     });
             });
         // (Enter belongs to the picker's search box while it's open: a
@@ -148,7 +147,6 @@ impl RustCord {
 
         if let Some(p) = self.emoji_picker.as_mut() {
             p.search = search;
-            p.hovered = shown;
             p.burst = burst;
         }
         let menu = super::expression_favorites::menu_open(ctx);
@@ -179,7 +177,7 @@ impl RustCord {
     pub fn forward_ui(&mut self, ctx: &egui::Context) {
         let Some(mut f) = self.forward.take() else { return };
         let t = self.theme.clone();
-        let source = self.store.message(f.channel, f.msg).cloned();
+        let source = self.any_copy(f.channel, f.msg).cloned();
         let search = f.search.to_lowercase();
 
         let mut dests: Vec<ForwardDest> = Vec::new();
@@ -313,7 +311,7 @@ impl RustCord {
                                 let (rect, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, crate::style::overlay(0.06));
                                 let url = super::chat::picture_url(a, 46.0, 46.0);
-                                super::paint_cover(ui, rect, &url, egui::Rounding::same(4.0));
+                                super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &url), egui::Rounding::same(4.0));
                             }
                             ui.vertical(|ui| {
                                 ui.set_width(ui.available_width());

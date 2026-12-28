@@ -76,8 +76,6 @@ pub struct UserSettings {
     /// "online" | "idle" | "dnd" | "invisible"
     pub status: String,
     pub custom_status: Option<CustomStatus>,
-    /// Raw field-11 body, so patches keep fields RustCord doesn't understand.
-    status_wire: Vec<u8>,
     /// Nitro client theme: a custom gradient's colours ("#0016ff", …), in order.
     pub client_theme_colors: Vec<String>,
     /// Its angle (CSS degrees) and base mix (0–100), when set.
@@ -105,7 +103,7 @@ impl UserSettings {
         let mut wire = Vec::new();
         message(14, &folders.iter().flat_map(encode_folder).collect::<Vec<u8>>(), &mut wire);
         let raw = RawSettings::from_wire(&wire).unwrap_or_default();
-        Self { version: 0, folders, favorites: Favorites::default(), status: status.to_string(), custom_status, status_wire: Vec::new(), raw, ..Default::default() }
+        Self { version: 0, folders, favorites: Favorites::default(), status: status.to_string(), custom_status, raw, ..Default::default() }
     }
 }
 
@@ -369,7 +367,6 @@ pub fn decode_wire(wire: &[u8]) -> Result<UserSettings, DecodeError> {
                 if body.len() > MAX_STATUS_BYTES {
                     return Err(DecodeError);
                 }
-                out.status_wire = body.to_vec();
                 for s in fields(body)? {
                     match s.number {
                         1 => {
@@ -462,11 +459,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Patch that replaces status and custom status, keeping other field-11
-/// subfields (game sharing etc). Send with `required_data_version`.
-pub fn encode_status_patch(current: &UserSettings, status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
+/// The patch for a new status and custom status. `current`: the section as it
+/// is, whose other settings (game sharing etc) stay.
+fn status_patch(current: &[u8], status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
     let mut body = Vec::new();
-    for f in fields(&current.status_wire)? {
+    for f in fields(current)? {
         // 1 = status, 2 = custom status, 4 = status expiry: rewritten below.
         if !matches!(f.number, 1 | 2 | 4) {
             body.extend_from_slice(f.raw);
@@ -584,7 +581,7 @@ mod tests {
     fn status_patch_keeps_unknown_fields() {
         let s = decode(&settings_with("online", "old", &[])).unwrap();
         let cs = CustomStatus { text: "new".into(), ..Default::default() };
-        let patch = STANDARD.decode(encode_status_patch(&s, "idle", Some(&cs)).unwrap()).unwrap();
+        let patch = STANDARD.decode(s.raw.status_patch("idle", Some(&cs)).unwrap()).unwrap();
         let top = fields(&patch).unwrap();
         let body = top[0].message().unwrap();
         let sub = fields(body).unwrap();
@@ -995,6 +992,11 @@ impl RawSettings {
             (5, v) => Some(f32::from_le_bytes(v.try_into().ok()?)),
             _ => None,
         }
+    }
+
+    /// The patch that changes your status and custom status.
+    pub fn status_patch(&self, status: &str, custom: Option<&CustomStatus>) -> Result<String, DecodeError> {
+        status_patch(self.sections.get(&11).map_or(&[], Vec::as_slice), status, custom)
     }
 
     /// Change one setting here and return the patch for

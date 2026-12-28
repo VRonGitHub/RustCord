@@ -66,6 +66,7 @@ pub enum ChannelAct {
     Pin(bool),
     /// Voice: show its people as avatars only, or with names again.
     HideNames,
+    HideThreads,
     /// Voice: join without playing your entrance sound.
     JoinQuiet,
     /// From the channel's title in the header: its topic to the clipboard.
@@ -204,6 +205,9 @@ impl RustCord {
                 voice_rows.push(item(None, crate::i18n::tr("Open Chat"), ChannelAct::OpenChat));
             }
             voice_rows.push(Row::Check { glyph: None, label: crate::i18n::tr("Hide Names").into(), on: self.voice_names_hidden.contains(&ch), act: ChannelAct::HideNames });
+        } else if self.lists_threads(guild, ch) {
+            let label = crate::i18n::tr(if channel_kind::is_forum(c.kind) { "Hide Posts" } else { "Hide Threads" });
+            voice_rows.push(Row::Check { glyph: None, label: label.into(), on: self.threads_hidden.contains(&ch), act: ChannelAct::HideThreads });
         }
 
         // Voice channels have no Notification Settings in Discord's menu.
@@ -432,11 +436,11 @@ impl RustCord {
             // A category: each of its channels and threads, one ack each like Discord.
             ChannelAct::MarkRead if category => {
                 for c in self.category_channels(ch) {
-                    self.mark_channel_read(c);
+                    self.mark_read_from_menu(c);
                 }
             }
-            ChannelAct::MarkRead => self.mark_channel_read(ch),
-            ChannelAct::Invite => self.open_invite(ch),
+            ChannelAct::MarkRead => self.mark_read_from_menu(ch),
+            ChannelAct::Invite => self.open_invite(ch, "Context Menu"),
             ChannelAct::CopyLink => {
                 let g = guild.map_or_else(|| "@me".to_string(), |g| g.to_string());
                 // (Copied without a toast, as on Discord; the same for IDs.)
@@ -509,6 +513,7 @@ impl RustCord {
                 }
                 self.nav_dirty.set(Some(std::time::Instant::now()));
             }
+            ChannelAct::HideThreads => self.fold_threads(ch),
             ChannelAct::Duplicate => {
                 if let Some(guild) = guild {
                     let name = self.store.channels.get(&ch).map(crate::store::Store::channel_label).unwrap_or_default();

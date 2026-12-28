@@ -1036,7 +1036,7 @@ impl RustCord {
                 }
                 Act::Invite => {
                     if let Some(c) = call_channel {
-                        self.open_invite(c);
+                        self.open_invite(c, "Voice Channel Call Menu Item");
                     }
                     close = true;
                 }

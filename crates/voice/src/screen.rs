@@ -839,6 +839,9 @@ struct Capturing {
     /// Windows: unfreezes a game whose exclusive fullscreen froze the picture.
     #[cfg(target_os = "windows")]
     fullscreen: Option<capture::Watch>,
+    /// Windows: the mouse pointer, which isn't in the pictures yet.
+    #[cfg(target_os = "windows")]
+    pointer: Option<capture::Pointer>,
     /// macOS: a picture that waits, newer than those in `frames`.
     #[cfg(target_os = "macos")]
     held: capture::Held,
@@ -868,7 +871,7 @@ impl Capturing {
         #[cfg(target_os = "windows")]
         let _ = pick;
         #[cfg(target_os = "windows")]
-        let mut fullscreen = None;
+        let (mut fullscreen, mut pointer) = (None, None);
         #[cfg(target_os = "macos")]
         let (held, refused, mut window) = (capture::Held::default(), Arc::default(), None);
         let source: Box<dyn std::any::Any> = match settings.source {
@@ -915,6 +918,7 @@ impl Capturing {
                     },
                 )?;
                 fullscreen = capture.take_watch();
+                pointer = capture.take_pointer();
                 Box::new(capture)
             }
             #[cfg(target_os = "macos")]
@@ -943,6 +947,8 @@ impl Capturing {
             pending,
             #[cfg(target_os = "windows")]
             fullscreen,
+            #[cfg(target_os = "windows")]
+            pointer,
             #[cfg(target_os = "macos")]
             held,
             #[cfg(target_os = "macos")]
@@ -968,6 +974,30 @@ impl Capturing {
             }
         }
         next
+    }
+
+    /// Whether the pointer has to be drawn into the pictures.
+    fn draws_pointer(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        return self.pointer.is_some();
+        #[cfg(not(target_os = "windows"))]
+        return false;
+    }
+
+    /// Draws the pointer into a new picture, or moves it on in the one that is still there.
+    /// Whether that made it a different picture.
+    fn point(&mut self, picture: &mut Option<Shot>, fresh: bool) -> bool {
+        #[cfg(target_os = "windows")]
+        if let (Some(pointer), Some(picture)) = (&mut self.pointer, picture) {
+            if fresh {
+                pointer.draw(picture);
+            } else {
+                return pointer.follow(picture);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = picture;
+        fresh
     }
 
     /// Whether it has ended by itself: its source closed or failed.
@@ -1120,16 +1150,50 @@ fn encode_due(
 ) -> bool {
     use std::time::Duration;
     let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
-    if fresh && !matches!(settings.source, SourceId::Camera(_)) {
+    let camera = matches!(settings.source, SourceId::Camera(_));
+    if fresh && !camera {
         *next = now + interval;
     } else {
         if now + Duration::from_millis(2) < *next {
             return false;
         }
-        *next = (*next + interval).max(now + interval / 2);
+        // (A camera's late picture is followed by one that is on time; a repeat by the next
+        // repeat, which would only crowd out the screen's own pictures.)
+        let least = if camera { interval / 2 } else { interval };
+        *next = (*next + interval).max(now + least);
     }
     true
 }
+
+/// When the picture that is already there goes out again, though no new one has come: because
+/// the pointer moved over it, or because the transport was behind when it was new. A screen that
+/// keeps changing brings its next picture, with all of that in it, within about an interval.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn repeat_due(
+    settings: Settings,
+    fresh_at: std::time::Instant,
+    next: std::time::Instant,
+) -> std::time::Instant {
+    let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+    next.max(fresh_at + interval * 3 / 2)
+}
+
+/// How long to wait for a new picture before looking after the one that is there (see
+/// [`repeat_due`]).
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+fn repeat_wait(settings: Settings, due: std::time::Instant, now: std::time::Instant) -> std::time::Duration {
+    use std::time::Duration;
+    let interval = Duration::from_secs_f64(1.0 / f64::from(settings.fps));
+    match due.checked_duration_since(now) {
+        Some(left) if left >= Duration::from_millis(1) => left,
+        _ => interval,
+    }
+    .min(IDLE_WAIT)
+}
+
+/// How long to wait for a new picture while nothing else is to be done.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
+const IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Keep the last picture (including its pointer) pending if it arrives inside the
 /// preview interval. A receive timeout can then publish it once if the desktop goes still.
@@ -1188,6 +1252,9 @@ fn encode_loop(
     let mut first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
     let mut next_frame = Instant::now();
     let mut latest_frame: Option<Shot> = None;
+    let mut fresh_at = Instant::now();
+    // Whether viewers haven't been sent the latest picture as it is now.
+    let mut unsent = false;
     let mut publisher = Publisher::new(preview.clone());
     let mut preview_pacer = PreviewPacer::default();
 
@@ -1242,11 +1309,17 @@ fn encode_loop(
             encoding = None;
             keyframe.store(true, Ordering::Release);
             latest_frame = None;
+            unsent = false;
             preview_pacer = PreviewPacer::default();
             first_frame_deadline = Some(Instant::now() + Duration::from_secs(15));
             next_frame = Instant::now();
         }
-        let frame = match capture.next(Duration::from_millis(100)) {
+        let wait = if latest_frame.is_some() && (unsent || capture.draws_pointer()) {
+            repeat_wait(settings, repeat_due(settings, fresh_at, next_frame), Instant::now())
+        } else {
+            IDLE_WAIT
+        };
+        let frame = match capture.next(wait) {
             Ok(frame) => {
                 capture.pending.store(false, Ordering::Release);
                 Some(frame)
@@ -1283,19 +1356,28 @@ fn encode_loop(
         }
         let now = Instant::now();
         let fresh = frame.is_some();
+        // (A new picture; or the last one, once it is due, with the pointer elsewhere.)
+        let mut changed = fresh;
         if fresh {
             first_frame_deadline = None;
+            fresh_at = now;
+        } else if now + Duration::from_millis(2) >= repeat_due(settings, fresh_at, next_frame) {
+            changed = capture.point(&mut latest_frame, false);
         }
+        unsent |= changed;
         let previous = latest_frame.take();
         let encode = retain_screen_frame(
             &mut latest_frame,
             previous,
             frame,
             ready.load(Ordering::Acquire),
-            keyframe.load(Ordering::Acquire),
+            keyframe.load(Ordering::Acquire) || unsent,
             &capture.recycle,
         )?;
-        if preview_pacer.due(fresh, now, preview_wanted) {
+        if fresh {
+            capture.point(&mut latest_frame, true);
+        }
+        if preview_pacer.due(changed, now, preview_wanted) {
             let frame = latest_frame.as_ref().expect("pending preview frame");
             let (width, height) = frame.size();
             let (width, height) = preview_size(width, height, PREVIEW_WIDTH);
@@ -1320,7 +1402,10 @@ fn encode_loop(
         // Drop before encoding while the transport is behind, so the encoder never references
         // a picture the receiver did not get.
         if send.capacity() == 0 {
-            preview.stats.dropped(1);
+            // (It goes out later, unless a newer one comes before.)
+            if changed {
+                preview.stats.dropped(1);
+            }
             continue;
         }
         let target = bitrate
@@ -1336,6 +1421,7 @@ fn encode_loop(
         // Retain one current source snapshot, never encoded media, for a viewer's keyframe
         // request on an unchanged desktop.
         let force_keyframe = keyframe.swap(false, Ordering::AcqRel);
+        unsent = false;
         let (data, is_keyframe) = encoder.encode(
             latest_frame.as_ref().expect("latest screen frame"),
             force_keyframe,
@@ -1368,14 +1454,15 @@ fn encode_loop(
 }
 
 /// Keep the newest captured picture (returning the replaced buffer to capture) and decide
-/// whether to encode now: fresh pictures always, the retained one for a keyframe request.
+/// whether to encode now: fresh pictures always, the retained one when it is `wanted` again
+/// (for a keyframe request, or as it changed).
 #[cfg_attr(not(any(target_os = "windows", target_os = "macos")), allow(dead_code))] // Windows and macOS capture.
 fn retain_screen_frame<P: Picture>(
     latest: &mut Option<P>,
     previous: Option<P>,
     frame: Option<P>,
     ready: bool,
-    keyframe: bool,
+    wanted: bool,
     recycle: &std::sync::mpsc::SyncSender<Vec<u8>>,
 ) -> Result<bool, &'static str> {
     let fresh = frame.is_some();
@@ -1392,7 +1479,7 @@ fn retain_screen_frame<P: Picture>(
         }
         None => *latest = previous,
     }
-    Ok(ready && latest.is_some() && (fresh || keyframe))
+    Ok(ready && latest.is_some() && (fresh || wanted))
 }
 
 /// Screen encoder preferring the system's hardware H.264 encoder (Media Foundation,
@@ -1795,6 +1882,55 @@ mod tests {
         let mut next = start;
         assert!(encode_due(camera, true, start, &mut next));
         assert!(!encode_due(camera, true, start + Duration::from_millis(10), &mut next));
+    }
+
+    /// The pictures sent of a screen, in milliseconds: new ones come at `fresh`, and the pointer
+    /// moves over it all the time.
+    fn sent_while_pointing(fps: u32, fresh: &[u64], until: u64) -> Vec<u64> {
+        use std::time::{Duration, Instant};
+        let settings = Settings::new(SourceId::Window(2), (1920, 1080), quality(720, fps), false).unwrap();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut next, mut fresh_at, mut now) = (start, start, 0);
+        let mut coming = fresh.iter().copied().peekable();
+        let mut sent = Vec::new();
+        while now < until {
+            let due = repeat_due(settings, fresh_at, next);
+            let wait = repeat_wait(settings, due, at(now));
+            assert!(wait >= Duration::from_millis(1) && wait <= IDLE_WAIT);
+            let timeout = now + wait.as_micros().div_ceil(1000) as u64;
+            let new = coming.next_if(|ms| *ms <= timeout);
+            now = new.unwrap_or(timeout).max(now);
+            if new.is_some() {
+                fresh_at = at(now);
+            } else if at(now + 2) < repeat_due(settings, fresh_at, next) {
+                continue;
+            }
+            if encode_due(settings, new.is_some(), at(now), &mut next) {
+                sent.push(now);
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn a_pointer_moves_on_over_a_still_screen() {
+        // One picture, then nothing: the pointer alone is sent at the stream's rate.
+        let sent = sent_while_pointing(30, &[0], 1000);
+        assert_eq!(sent[0], 0);
+        assert!((27..=31).contains(&sent.len()), "{sent:?}");
+        // (After the first it waits half a picture longer.)
+        assert!(sent.windows(2).all(|pair| (33..=52).contains(&(pair[1] - pair[0]))), "{sent:?}");
+        // Fewer, at five a second.
+        let slow = sent_while_pointing(5, &[0], 2000);
+        assert!((9..=11).contains(&slow.len()), "{slow:?}");
+        // A game brings its own pictures: the pointer adds none, even when they are uneven.
+        let game: Vec<u64> = (0..60).map(|i| i * 50 / 3 + [0, 4, 1, 6][i as usize % 4]).collect();
+        assert_eq!(sent_while_pointing(60, &game, 980), game);
+        // It goes on between the pictures of a slow screen, but not faster than the stream.
+        let film: Vec<u64> = (0..25).map(|i| i * 40).collect();
+        let both = sent_while_pointing(60, &film, 1000);
+        assert!((45..=62).contains(&both.len()), "{both:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Home → Friends page (Online / All / Pending / Add Friend tabs, with the
 //! Active Now column) and Home → Message Requests.
 
-use super::{over, paint_avatar, paint_status_dot, paint_tag_chip, status_label};
+use super::{over, paint_avatar, paint_status_dot, paint_tag_chip, status_label, SubLine};
 use crate::app::RustCord;
 use crate::features::FriendsTab;
 use crate::style::{bold_font, icon, icon_font, overlay, Theme};
@@ -17,14 +17,14 @@ fn paint_chat_bubble(p: &egui::Painter, bubble: Rect, color: Color32) {
     p.rect_filled(bubble, egui::Rounding { nw: r, ne: r, sw: r * 0.22, se: r }, color);
 }
 
-/// Discord's "Active Now" column: 420 px beside a 1920 px window, 360 at
-/// 1280 (both measured). shortcut: the 30% of the page in between is a
-/// guess; measure Discord at about 1600 px to upgrade.
+/// Discord's "Active Now" column: 30% of the page, 360 to 420 px (its
+/// stylesheet, read 2026-12-28); the list beside it gets what is left.
 fn active_now_width(page: f32) -> f32 {
     (page * 0.3).clamp(360.0, 420.0)
 }
-/// Below this content width the column is hidden, like Discord.
-const ACTIVE_NOW_MIN: f32 = 900.0;
+/// The column shows in windows wider than this, however wide the channel
+/// list is.
+const ACTIVE_NOW_MIN: f32 = 1200.0;
 
 /// Add Friend's note: at most this many characters (Discord's limit).
 const NOTE_MAX: usize = 120;
@@ -190,50 +190,6 @@ enum FriendAction {
     DismissNotice,
 }
 
-/// What a friend row says under the name.
-enum RowSub {
-    /// Activity icon, text, and how many more activities (+N).
-    Game(&'static str, String, usize),
-    Voice,
-    Custom(Option<String>, String),
-    Text(String),
-}
-
-impl RowSub {
-    fn paint(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, color: Color32) {
-        let font = FontId::proportional(14.0);
-        let with_icon = |glyph: &str, text: &str| {
-            painter.text(pos2(pos.x + 7.0, pos.y), Align2::CENTER_CENTER, glyph, icon_font(13.0), color);
-            super::paint_text_emoji(ui, painter, pos2(pos.x + 18.0, pos.y), text, font.clone(), color)
-        };
-        match self {
-            RowSub::Game(glyph, name, more) => {
-                let r = with_icon(glyph, name);
-                if *more > 0 {
-                    painter.text(pos2(r.right() + 4.0, pos.y), Align2::LEFT_CENTER, format!("+{more}"), font, color);
-                }
-            }
-            RowSub::Voice => {
-                with_icon(icon::SPEAK, crate::i18n::tr("In voice"));
-            }
-            RowSub::Custom(emoji, text) => {
-                let mut x = pos.x;
-                if let Some(url) = emoji {
-                    let r = Rect::from_center_size(pos2(x + 8.0, pos.y), vec2(16.0, 16.0));
-                    if painter.clip_rect().contains_rect(r) {
-                        egui::Image::new(url.as_str()).paint_at(ui, r);
-                    }
-                    x += 20.0;
-                }
-                super::paint_text_emoji(ui, painter, pos2(x, pos.y), text, font, color);
-            }
-            RowSub::Text(text) => {
-                painter.text(pos, Align2::LEFT_CENTER, text, font, color);
-            }
-        }
-    }
-}
-
 /// GET /friend-suggestions (asked for after READY when it counts some).
 pub(crate) const SUGGESTIONS_TAG: &str = "friends:suggestions";
 const IGNORE_SUGGESTION_TAG: &str = "friends:suggestion-ignore";
@@ -271,26 +227,11 @@ impl RustCord {
         self.store.users.get(&id).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| crate::i18n::tr("Unknown").into())
     }
 
-    fn row_sub(&self, id: Id, status: &str) -> RowSub {
-        if let Some(p) = self.store.presences.get(&id).filter(|_| status != "offline") {
-            let acts: Vec<&Activity> = p.activities.iter().filter(|a| a.kind != 4).collect();
-            if let Some(a) = acts.first() {
-                // Spotify & co. show the artist ("state"), games their name.
-                let (glyph, text) = match a.kind {
-                    2 => (icon::HEADPHONES, artists(a)),
-                    1 => (icon::PLAY, a.details.clone().unwrap_or_else(|| a.name.clone())),
-                    _ => (icon::GAME, a.name.clone()),
-                };
-                return RowSub::Game(glyph, text, acts.len() - 1);
-            }
-            if self.store.voice_channel_of(id).is_some() {
-                return RowSub::Voice;
-            }
-            if let Some(super::SubLine::Status { custom: Some((emoji, text)), .. }) = super::SubLine::of(p) {
-                return RowSub::Custom(emoji, text);
-            }
-        }
-        RowSub::Text(status_label(status).to_string())
+    /// What a friend's row says under their name.
+    fn row_sub(&self, user: &User, status: &str) -> SubLine {
+        let ignored = self.store.relationships.get(&user.id).is_some_and(|r| r.user_ignored);
+        let line = self.store.presences.get(&user.id).filter(|_| status != "offline").and_then(|p| SubLine::under(&self.store, user, p, None));
+        line.unwrap_or_else(|| SubLine::Text(if ignored { crate::i18n::tr("Ignored").to_string() } else { status_label(status).to_string() }))
     }
 
     pub fn friends_ui(&mut self, ui: &mut Ui) {
@@ -350,7 +291,7 @@ impl RustCord {
         // Discord keeps toasts under the Friends page's header.
         self.toasts.keep_below(header.response.rect.bottom());
 
-        if ui.available_width() >= ACTIVE_NOW_MIN {
+        if ui.ctx().screen_rect().width() > ACTIVE_NOW_MIN {
             SidePanel::right("active_now")
                 .exact_width(active_now_width(ui.available_width()))
                 .resizable(false)
@@ -410,13 +351,7 @@ impl RustCord {
         if crate::diagnostics::dev_var_os("RUSTCORD_DUMP_FRIENDS").is_some() && !rows.is_empty() && ui.ctx().input(|i| i.time) > 6.0 && !DUMPED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             for r in &rows {
                 let status = self.store.status_of(r.id).to_string();
-                let sub = match self.row_sub(r.id, &status) {
-                    RowSub::Game(_, s, more) => format!("{s}{}", if more > 0 { format!(" +{more}") } else { String::new() }),
-                    RowSub::Voice => crate::i18n::tr("In voice").into(),
-                    RowSub::Custom(e, s) => format!("{}{s}", if e.is_some() { "[emoji] " } else { "" }),
-                    RowSub::Text(s) => s,
-                };
-                log::info!("friend row: {} | {sub}", r.name);
+                log::info!("friend row: {} | {}", r.name, self.row_sub(&r.user, &status));
             }
         }
 
@@ -627,7 +562,9 @@ impl RustCord {
                 if hovered {
                     painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
                 }
-                self.row_sub(row.id, &status).paint(ui, &painter, sub_pos, t.text_muted);
+                let line = self.row_sub(&row.user, &status);
+                let doing = line.paint(ui, &painter, sub_pos, t.text_muted, super::LineSize::LARGE);
+                line.tip(ui, doing, &resp);
             }
             // A suggestion: what you call them (a contact's name), as in Discord.
             SUGGESTION => {

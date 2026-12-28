@@ -29,7 +29,7 @@ const YELLOW: Color32 = Color32::from_rgb(0xfd, 0xb8, 0x33);
 const IMAGE: u32 = 1;
 const VIDEO: u32 = 2;
 /// An attachment's or embed picture's flag for "animated".
-const ANIMATED: u64 = 32;
+pub(super) const ANIMATED: u64 = 32;
 /// The star: a 20 px icon in 6 px of padding, 6 px in from the corner.
 const SIZE: f32 = 32.0;
 const INSET: f32 = 6.0;
@@ -70,6 +70,13 @@ impl StarGif {
             return None;
         }
         Some(Self { url: a.url.clone(), src: proxied_src(proxy, animated), gif_src: None, format: IMAGE, width, height })
+    }
+
+    /// A GIF the picker found.
+    pub(super) fn of_result(g: &discord::model::Gif) -> Self {
+        let src = g.animated().to_string();
+        let format = if has_ext(&src, &["mp4", "webm"], b"?") { VIDEO } else { IMAGE };
+        Self { url: g.url.clone(), src, gif_src: g.gif_src.clone(), format, width: g.width as u32, height: g.height as u32 }
     }
 
     /// A GIF embed (`gifv`): it always has a star, keyed by the embed's link.
@@ -178,7 +185,7 @@ fn on_image_proxy(u: &Url) -> bool {
 
 /// An animated picture on Discord's image proxy or CDN, asked for as an
 /// animated WebP (modules 343552 and 373570); a GIF stays as it is.
-fn proxied_src(src: &str, animated: bool) -> String {
+pub(super) fn proxied_src(src: &str, animated: bool) -> String {
     match Url::parse(src) {
         Ok(mut u) if animated && (on_image_proxy(&u) || is_attachment(&u)) && !has_ext(u.path(), &["gif"], b"") => {
             let webp = has_ext(u.path(), &["webp"], b"");
@@ -488,6 +495,44 @@ mod tests {
         let fav = StarGif::of_gifv(&e, None).unwrap().favourite();
         assert_eq!(fav.src, "https://images-ext-2.discordapp.net/external/t/https/static.klipy.com/a/still.gif?format=webp&animated=true");
         assert_eq!(fav.format, IMAGE);
+    }
+
+    /// Issue #708: no clip plays on macOS, nor on a Linux without decoders,
+    /// and Klipy's GIFs stood still there.
+    #[test]
+    fn a_klipy_embed_has_a_moving_picture_beside_its_clip() {
+        let mut e = discord::model::Embed {
+            kind: Some("gifv".into()),
+            video: Some(media("https://static.klipy.com/a/clip.mp4", "https://images-ext-1.discordapp.net/external/v/https/static.klipy.com/a/clip.mp4", 0)),
+            thumbnail: Some(media("https://static.klipy.com/a/dance.webp", "https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.webp", 0)),
+            ..Default::default()
+        };
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.webp?animated=true"));
+        // Tenor's: a GIF file, or a still that never moves.
+        e.thumbnail = Some(media("https://media1.tenor.com/m/abcAAAAC/dance.gif", "https://images-ext-1.discordapp.net/external/t/https/media1.tenor.com/m/abcAAAAC/dance.gif", 0));
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/media1.tenor.com/m/abcAAAAC/dance.gif"));
+        e.thumbnail = Some(media("https://media.tenor.com/abcAAAAe/dance.png", "https://images-ext-1.discordapp.net/external/t/https/media.tenor.com/abcAAAAe/dance.png", 0));
+        assert_eq!(e.gif_url(), None);
+        // Another link's WebP is just a picture.
+        e.thumbnail = Some(media("https://example.com/a.webp", "https://images-ext-1.discordapp.net/external/t/https/example.com/a.webp", 0));
+        e.kind = Some("article".into());
+        assert_eq!(e.gif_url(), None);
+    }
+
+    #[test]
+    fn a_starred_search_result_is_kept_as_discord_keeps_it() {
+        let found = discord::model::Gif {
+            url: "https://klipy.com/gifs/shocked-cat-12".into(),
+            src: "https://static.klipy.com/ii/8c/clip.mp4".into(),
+            gif_src: Some("https://static.klipy.com/ii/8c/moving.webp".into()),
+            preview: None,
+            width: 250.0,
+            height: 180.0,
+        };
+        let fav = StarGif::of_result(&found).favourite();
+        assert_eq!((fav.url.as_str(), fav.src.as_str(), fav.format), ("https://klipy.com/gifs/shocked-cat-12", "https://static.klipy.com/ii/8c/moving.webp", IMAGE));
+        let fav = StarGif::of_result(&discord::model::Gif { gif_src: None, ..found }).favourite();
+        assert_eq!((fav.src.as_str(), fav.format), ("https://static.klipy.com/ii/8c/clip.mp4", VIDEO));
     }
 
     #[test]

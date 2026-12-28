@@ -328,7 +328,7 @@ impl RustCord {
             acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
                 for chunk in unknown.chunks(100) {
                     app.store.members_requested.extend(chunk.iter().map(|u| (g, *u)));
-                    app.backend.send(Command::RequestMembers { guild: g, users: chunk.to_vec() });
+                    app.backend.send(Command::RequestMembers { guild: g, users: chunk.to_vec(), presences: false });
                 }
             })));
         }
@@ -379,7 +379,7 @@ impl RustCord {
         // Discord's gateway search finds people RustCord doesn't know yet.
         if !q.is_empty() && q != f.sent {
             if now - f.edited_at >= TYPING_PAUSE {
-                self.backend.send(Command::SearchMembers { guild: f.guild, query: q.clone() });
+                self.backend.send(Command::SearchMembers { guild: f.guild, query: q.clone(), limit: 200 });
                 f.sent = q.clone();
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(TYPING_PAUSE));

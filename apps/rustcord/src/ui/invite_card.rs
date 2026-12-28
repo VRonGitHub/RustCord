@@ -557,7 +557,7 @@ impl RustCord {
         // The button.
         let b = Rect::from_min_size(pos2(x, rect.bottom() - 16.0 - 32.0), vec2(inner, 32.0));
         let busy = self.invites.joining.contains(key);
-        if button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), Look::Green, true, busy).clicked() {
+        if button(ui, t, b, ui.id().with(("invite_card_button", m.id, key)), crate::i18n::tr(label), Look::Green, true, busy).clicked() {
             actions.push(if member && !lacks { UiAction::InviteGo(key.to_string()) } else { UiAction::InviteJoin { key: key.to_string(), msg: m.id, channel: m.channel_id } });
         }
     }
@@ -633,7 +633,7 @@ impl RustCord {
             Rect::from_min_size(pos2(rect.right() - 16.0 - bw, row + 8.0), vec2(bw, 40.0))
         };
         let busy = self.invites.joining.contains(key);
-        if button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), Look::Green, true, busy).clicked() {
+        if button(ui, t, b, ui.id().with(("invite_card_button", m.id, key)), crate::i18n::tr(label), Look::Green, true, busy).clicked() {
             actions.push(if member { UiAction::InviteGo(key.to_string()) } else { UiAction::InviteJoin { key: key.to_string(), msg: m.id, channel: m.channel_id } });
         }
     }
@@ -675,7 +675,7 @@ impl RustCord {
         let b = Rect::from_min_size(pos2(x, rect.bottom() - 16.0 - 40.0), vec2(w - 32.0, 40.0));
         let (label, look) = if joined { ("Joined", Look::Grey) } else { ("Join Group DM", Look::Green) };
         let busy = self.invites.joining.contains(key);
-        if button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), look, true, busy).clicked() {
+        if button(ui, t, b, ui.id().with(("invite_card_button", m.id, key)), crate::i18n::tr(label), look, true, busy).clicked() {
             actions.push(if joined { UiAction::InviteGo(key.to_string()) } else { UiAction::InviteJoin { key: key.to_string(), msg: m.id, channel: m.channel_id } });
         }
     }
@@ -713,7 +713,7 @@ impl RustCord {
         ui.painter().galley(pos2(info_x, row + 30.0), line(ui, crate::streamer::username(u), FontId::proportional(14.0), t.interactive_normal, info_w), t.interactive_normal);
         let b = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, row + 8.0), vec2(bw, 40.0));
         let busy = self.invites.joining.contains(key);
-        if button(ui, t, b, egui::Id::new(("invite_card_button", m.id, key)), crate::i18n::tr(label), look, enabled, busy).clicked() {
+        if button(ui, t, b, ui.id().with(("invite_card_button", m.id, key)), crate::i18n::tr(label), look, enabled, busy).clicked() {
             actions.push(if friends { UiAction::InviteGo(key.to_string()) } else { UiAction::InviteJoin { key: key.to_string(), msg: m.id, channel: m.channel_id } });
         }
     }

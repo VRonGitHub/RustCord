@@ -20,12 +20,11 @@ use crate::store::Store;
 use super::chat::UploadAction;
 use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
 use discord::model::permissions::{ADMINISTRATOR, MANAGE_CHANNELS, MANAGE_THREADS, SEND_MESSAGES, VIEW_CHANNEL};
-use discord::model::{channel_kind, Channel, ForumTag, Id, Message};
+use discord::model::{channel_kind, read, Channel, ForumTag, Id, Message};
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CentralPanel, Color32, FontId, Frame, Key, Margin, Rect, Response, RichText, Sense,
     Stroke, TextEdit, Ui,
 };
-use serde::Deserialize;
 use serde_json::json;
 
 /// Posts per request (Discord's page size).
@@ -725,7 +724,7 @@ impl RustCord {
         }
         let mut firsts = Vec::new();
         for m in v["first_messages"].as_array().into_iter().flatten() {
-            if let Ok(m) = Message::deserialize(m) {
+            if let Some(m) = read::<Message>(m) {
                 firsts.push((m.channel_id, m.id));
                 self.forum.first.insert(m.channel_id, m);
             }
@@ -804,7 +803,7 @@ impl RustCord {
                 Ok(v) => {
                     for (id, post) in v["threads"].as_object().into_iter().flatten() {
                         let Ok(post_id) = id.parse::<u64>().map(Id) else { continue };
-                        if let Ok(m) = Message::deserialize(&post["first_message"]) {
+                        if let Some(m) = read::<Message>(&post["first_message"]) {
                             let first = m.id;
                             self.forum.first.insert(post_id, m);
                             self.ask_scans(post_id, &[first], std::time::Duration::ZERO, true);
@@ -1649,17 +1648,22 @@ impl RustCord {
             self.toast(crate::i18n::tr("Wait for compression to finish."), true);
         } else if submit {
             if let Some(d) = &self.forum.draft {
+                let (text, flags) = discord::model::message_text(d.message.trim());
+                let mut message = json!({ "content": text });
+                if flags != 0 {
+                    message["flags"] = flags.into();
+                }
                 let body = json!({
                     "name": self.forum.query.trim(),
                     "auto_archive_duration": channel.default_auto_archive_duration.unwrap_or(4320),
                     "applied_tags": d.tags.iter().map(|i| i.to_string()).collect::<Vec<_>>(),
-                    "message": { "content": d.message.trim() },
+                    "message": message,
                 });
                 let mut uploads: Vec<_> = self.uploads.get(&ch).into_iter().flatten().map(crate::features::PendingUpload::to_upload).collect();
                 self.rencord.name_uploads(&mut uploads);
                 self.forum.media_open = false;
                 if uploads.is_empty() {
-                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads"), Some(body));
+                    self.api("forum:create", reqwest::Method::POST, format!("/channels/{ch}/threads?use_nested_fields=true"), Some(body));
                 } else {
                     // The files are stored first, then the post names them (see
                     // `compose_tick`). They stay in the form until it's made.

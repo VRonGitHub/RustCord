@@ -1265,7 +1265,7 @@ impl RustCord {
                 if let Some(g) = guild.filter(|_| !q.is_empty()) {
                     let key = (g, q.clone());
                     if self.compose.mention_searched.as_ref() != Some(&key) {
-                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                        self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone(), limit: 10 });
                         self.compose.mention_searched = Some(key);
                     }
                 }
@@ -1305,7 +1305,7 @@ impl RustCord {
             if let Some(g) = guild.filter(|_| !q.is_empty()) {
                 let key = (g, q.clone());
                 if self.compose.mention_searched.as_ref() != Some(&key) {
-                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone() });
+                    self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.clone(), limit: 10 });
                     self.compose.mention_searched = Some(key);
                 }
             }

@@ -93,7 +93,7 @@ impl RustCord {
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(RichText::new(&*r.text).size(14.0).color(t.text_normal)).wrap());
                         });
-                        if channel.is_some() && super::members::jump_pill(ui, t, card.response.rect, id().with((r.message, r.time))) {
+                        if channel.is_some() && super::search::jump_pill(ui, t, card.response.rect, id().with((r.message, r.time))) {
                             jump = Some((r.channel, r.message));
                         }
                     }

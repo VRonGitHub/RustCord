@@ -1672,7 +1672,7 @@ impl RustCord {
                 for path in paths {
                     match prepare_image(&path, 128, 256 * 1024) {
                         Ok(img) => {
-                            let body = json!({ "name": emoji_name(&img.stem), "image": img.data_uri, "roles": [] });
+                            let body = json!({ "image": img.data_uri, "name": emoji_name(&img.stem), "roles": [] });
                             self.ss_send(st, Pending::UploadEmoji, Method::POST, format!("/guilds/{g}/emojis"), Some(body));
                         }
                         Err(e) => {
@@ -3219,7 +3219,7 @@ impl RustCord {
                             let asked: String = ui.data(|d| d.get_temp::<String>(asked_id).unwrap_or_default());
                             if !q.trim().is_empty() && q != asked {
                                 ui.data_mut(|d| d.insert_temp(asked_id, q.clone()));
-                                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.trim().to_string() });
+                                self.backend.send(crate::backend::Command::SearchMembers { guild: g, query: q.trim().to_string(), limit: 200 });
                             }
                         }
                         ui.data_mut(|d| d.insert_temp(open_id, open));

@@ -472,7 +472,7 @@ impl RustCord {
                     .filter(|c| self.store.channels.get(c).is_some_and(|c| c.guild_id == Some(g)))
                     .or_else(|| self.store.first_text_channel(Some(g)));
                 if let Some(ch) = ch {
-                    self.open_invite(ch);
+                    self.open_invite(ch, "Guild Context Menu");
                 }
             }
             GuildAct::Mute(secs) => {
@@ -657,8 +657,8 @@ impl RustCord {
             if self.new_since.is_some_and(|n| n.channel == ch) {
                 self.new_since = None;
             }
-            if let Some(msg) = self.store.mark_read(ch) {
-                states.push(json!({ "channel_id": ch.to_string(), "message_id": msg.to_string(), "read_state_type": 0 }));
+            if let Some(mark) = self.store.mark_read(ch) {
+                states.push(json!({ "channel_id": ch.to_string(), "message_id": mark.msg.to_string(), "read_state_type": 0 }));
             }
         }
         // Discord's client sends at most 100 per request, one after another.

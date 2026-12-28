@@ -168,7 +168,7 @@ impl RustCord {
         let mut tool: Option<Tool> = None;
         let mut more_button = Rect::NOTHING;
         // The message the pictures are from: its author and time at the top, Forward.
-        let source = viewer.from.and_then(|(ch, msg)| self.store.message(ch, msg)).cloned();
+        let source = viewer.from.and_then(|(ch, msg)| self.any_copy(ch, msg)).cloned();
         let pending = v.image.starts_with("bytes://upload/");
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 

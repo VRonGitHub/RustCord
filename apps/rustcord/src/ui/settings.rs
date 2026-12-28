@@ -900,7 +900,7 @@ impl RustCord {
 
     /// Change one of your Discord settings that only exists in Discord's newer
     /// settings store (`path`: its field numbers; see `settings_proto`).
-    pub(super) fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
+    pub(crate) fn set_proto(&mut self, path: &[u64], leaf: Leaf) {
         match self.account_proto.set(path, leaf) {
             Ok(patch) => {
                 self.apply_proto_settings();
@@ -911,7 +911,7 @@ impl RustCord {
     }
 
     /// Have your Discord settings arrived (so a switch shows the real value)?
-    fn proto_ready(&self) -> bool {
+    pub(crate) fn proto_ready(&self) -> bool {
         self.demo || !self.account_proto.is_empty()
     }
 
@@ -1045,7 +1045,7 @@ impl RustCord {
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some();
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some() || super::standing::window_open(ctx);
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -3215,6 +3215,7 @@ impl RustCord {
         }
 
         section(ui, t, 3, "Reduced Motion");
+        self.animations_off_notice(ui, t);
         let about = "Reduce the amount and intensity of animations, hover effects and other moving effects. Stops GIFs, animated emoji, avatars and other animations.";
         if self.prefs.reduced_motion_sync {
             // Windows decides: shown, not changeable.
@@ -3251,9 +3252,6 @@ impl RustCord {
             self.save_prefs();
         }
         if ready {
-            if super::high_performance() {
-                ui.label(RichText::new(crate::i18n::tr("High Performance Mode pauses GIFs and emoji. Stickers can only play on hover.")).color(t.text_muted));
-            }
             self.discord_toggle(ui, t, "gif_auto_play", "Play GIFs when RustCord is focused", "When off, GIFs play only on hover.", false, self.prefs.gif_auto_play);
             self.discord_toggle(ui, t, "animate_emoji", "Play animated emojis", "Applies to messages, reactions and the emoji picker.", false, self.prefs.animate_emoji);
             subheading(ui, t, "Play sticker animations");

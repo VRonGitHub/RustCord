@@ -600,7 +600,8 @@ impl RustCord {
     /// The channels the navigation keys step through in a place (a server,
     /// the Favourites server, or Home's DMs), top to bottom as its list shows
     /// them: text channels and joined threads, a folded category's only while
-    /// unread or open. The open channel counts whatever its kind.
+    /// unread or open, and no threads a channel has folded away. The open
+    /// channel counts whatever its kind.
     pub(crate) fn nav_channels(&self, place: Option<Id>) -> Vec<Id> {
         use crate::store::ChannelRow;
         let open = |id: Id| Some(id) == self.current_channel;
@@ -608,6 +609,7 @@ impl RustCord {
         let shown = |id: Id, category: Option<Id>| {
             !category.is_some_and(|p| self.collapsed.contains(&p)) || open(id) || self.store.is_unread(id) || self.store.mentions(id) > 0
         };
+        let mut folded = false;
         match place {
             None => self.dms_shown(),
             Some(FAVORITES) => self.store.favorite_channels().into_iter().filter(|f| !f.category && text(f.id)).map(|f| f.id).collect(),
@@ -616,8 +618,11 @@ impl RustCord {
                 .channel_rows(g)
                 .into_iter()
                 .filter_map(|r| match r {
-                    ChannelRow::Channel { id, parent, .. } => (text(id) && self.store.can_open_unasked(id) && shown(id, parent)).then_some(id),
-                    ChannelRow::Thread { id, category, .. } => shown(id, category).then_some(id),
+                    ChannelRow::Channel { id, parent, .. } => {
+                        folded = self.threads_hidden.contains(&id);
+                        (text(id) && self.store.can_open_unasked(id) && shown(id, parent)).then_some(id)
+                    }
+                    ChannelRow::Thread { id, category, .. } => (shown(id, category) && (!folded || open(id) || self.store.mentions(id) > 0)).then_some(id),
                     _ => None,
                 })
                 .collect(),
