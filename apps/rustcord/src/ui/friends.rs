@@ -644,29 +644,34 @@ impl RustCord {
         let painter = ui.painter_at(Rect::from_min_max(rect.min, pos2(text_right, rect.bottom())));
         let x = av.right() + 12.0;
         let name_y = rect.center().y - 9.0;
-        let name_r = super::paint_text_emoji(ui, &painter, pos2(x, name_y), &row.name, bold_font(16.0), t.header_primary);
-        let mut right = name_r.right();
+        let other = self.store.relationships.get(&row.id).filter(|r| r.is_other_request());
+        let server_tag = row.user.server_tag();
+        // Beside the name while the row is pointed at.
+        let username = (row.kind == 1 || other.is_some()).then(|| painter.layout_no_wrap(crate::streamer::username(&row.user).into_owned(), FontId::proportional(14.0), t.text_muted));
+        // What stands after the name keeps its room, the username also while it
+        // is hidden: a long name ends in "…" before it, as in Discord.
+        let after = super::bot_badge_width(&painter, &row.user).map_or(0.0, |w| w + 4.0)
+            + server_tag.as_ref().map_or(0.0, |(tag, badge)| super::tag_chip_width(&painter, tag, badge.is_some()) + 4.0)
+            + username.as_ref().map_or(0.0, |g| g.size().x + 5.0);
+        let name = super::elide_text_emoji(ui, &row.name, &bold_font(16.0), (text_right - x - after).max(24.0));
+        let mut right = super::paint_text_emoji(ui, &painter, pos2(x, name_y), &name, bold_font(16.0), t.header_primary).right();
         if let Some(r) = super::paint_bot_badge(&painter, right + 4.0, name_y, &row.user, t) {
             right = r;
         }
-        if let Some((tag, badge)) = row.user.server_tag() {
+        if let Some((tag, badge)) = server_tag {
             right += 4.0 + paint_tag_chip(ui, &painter, right + 4.0, name_y, &tag, badge.as_deref(), t);
         }
+        if let Some(username) = username.filter(|_| hovered) {
+            painter.galley(pos2(right + 5.0, name_y + 1.0 - username.size().y / 2.0), username, t.text_muted);
+        }
         let sub_pos = pos2(x, rect.center().y + 10.0);
-        let other = self.store.relationships.get(&row.id).filter(|r| r.is_other_request());
         match row.kind {
-            // Why the request is in "Other requests"; the username on hover.
+            // Why the request is in "Other requests".
             3 if other.is_some() => {
-                if hovered {
-                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
-                }
                 let why = if other.is_some_and(|r| r.user_ignored) { "Ignored" } else { "Potential spam" };
                 painter.text(sub_pos, Align2::LEFT_CENTER, crate::i18n::tr(why), FontId::proportional(14.0), t.text_muted);
             }
             1 => {
-                if hovered {
-                    painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
-                }
                 let line = self.row_sub(&row.user, &status);
                 let doing = line.paint_within(ui, &painter, sub_pos, text_right - sub_pos.x, t.text_muted, super::LineSize::LARGE);
                 line.tip(ui, doing, &resp);
@@ -1448,11 +1453,8 @@ impl RustCord {
                     let decline_r = Rect::from_min_size(pos2(accept_r.left() - 8.0 - 76.0, accept_r.top()), vec2(76.0, 32.0));
                     let p = ui.painter_at(Rect::from_min_max(rect.min, pos2(decline_r.left() - 8.0, rect.bottom())));
                     let name_y = rect.center().y - 9.0;
-                    let mut x = super::paint_text_emoji(ui, &p, pos2(av.right() + 12.0, name_y), &name, bold_font(16.0), t.header_primary).right();
-                    if let Some((tag, badge)) = user.server_tag() {
-                        x += 4.0 + paint_tag_chip(ui, &p, x + 4.0, name_y, &tag, badge.as_deref(), &t);
-                    }
-                    x = p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&user), FontId::proportional(14.0), t.text_muted).right();
+                    let mut x = av.right() + 12.0;
+                    let mut after = vec![p.layout_no_wrap(crate::streamer::username(&user).into_owned(), FontId::proportional(14.0), t.text_muted)];
                     let since = c
                         .is_message_request_timestamp
                         .as_deref()
@@ -1464,7 +1466,23 @@ impl RustCord {
                             a if a == crate::i18n::tr("just now") => a.to_string(),
                             a => crate::i18n::trf("{time} ago", &[("time", &a)]),
                         };
-                        p.text(pos2(x + 6.0, name_y + 1.0), Align2::LEFT_CENTER, ago, FontId::proportional(12.0), t.text_muted);
+                        after.push(p.layout_no_wrap(ago, FontId::proportional(12.0), t.text_muted));
+                    }
+                    // What stands after the name keeps its room, as in the friends
+                    // list; but the name keeps half the line, which is short
+                    // beside an open request.
+                    let server_tag = user.server_tag();
+                    let line = p.clip_rect().right() - x;
+                    let room = line - server_tag.as_ref().map_or(0.0, |(tag, badge)| super::tag_chip_width(&p, tag, badge.is_some()) + 4.0) - after.iter().map(|g| g.size().x + 6.0).sum::<f32>();
+                    let name = super::elide_text_emoji(ui, &name, &bold_font(16.0), room.max(line / 2.0));
+                    x = super::paint_text_emoji(ui, &p, pos2(x, name_y), &name, bold_font(16.0), t.header_primary).right();
+                    if let Some((tag, badge)) = server_tag {
+                        x += 4.0 + paint_tag_chip(ui, &p, x + 4.0, name_y, &tag, badge.as_deref(), &t);
+                    }
+                    for g in after {
+                        let size = g.size();
+                        p.galley(pos2(x + 6.0, name_y + 1.0 - size.y / 2.0), g, t.text_muted);
+                        x += 6.0 + size.x;
                     }
                     let sub = preview.as_deref().and_then(|s| s.lines().next()).unwrap_or(crate::i18n::tr("Sent you a message"));
                     super::paint_text_emoji(ui, &p, pos2(av.right() + 12.0, rect.center().y + 10.0), sub, FontId::proportional(14.0), t.text_muted);

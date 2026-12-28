@@ -1227,8 +1227,13 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
 pub fn chat_gif_plays(ui: &Ui, rect: Rect) -> bool {
     // (The pointer's place, not a response's hover: the star and the ALT tag
     // on a GIF take that from it.)
+    gif_plays_now(eframe::pointer_over(ui, rect))
+}
+
+/// Whether a GIF plays right now, by itself or as you point at it.
+pub fn gif_plays_now(pointed_at: bool) -> bool {
     let on = |v: &std::sync::atomic::AtomicBool| v.load(std::sync::atomic::Ordering::Relaxed);
-    gif_plays(on(&ANIMATE) && !crate::hibernate::active(), on(&GIF_AUTO_PLAY) && !on(&REDUCED_MOTION), eframe::pointer_over(ui, rect))
+    gif_plays(on(&ANIMATE) && !crate::hibernate::active(), on(&GIF_AUTO_PLAY) && !on(&REDUCED_MOTION), pointed_at)
 }
 
 /// `awake`: RustCord is the focused window. By itself a GIF plays with
@@ -2665,15 +2670,28 @@ fn name_shades(c: Color32) -> (Color32, Color32, Color32, Color32, Color32, Colo
     )
 }
 
+/// A name's letters, with their places in it. An emoji made of several
+/// characters (a flag, a skin tone) counts as one: it's one picture.
+fn name_letters(name: &str) -> impl Iterator<Item = (usize, &str)> {
+    let chars: Vec<char> = name.chars().collect();
+    let (mut at, mut rest) = (0, name);
+    std::iter::from_fn(move || {
+        let n = crate::emoji::emoji_len(&chars, at).unwrap_or(1);
+        let bytes = chars.get(at..at + n)?.iter().map(|c| c.len_utf8()).sum();
+        let (letter, after) = rest.split_at(bytes);
+        (at, rest) = (at + n, after);
+        Some((at - n, letter))
+    })
+}
+
 /// Lay out `text` with per-character colours from `color_at(i, n)`.
 fn name_job(text: &str, font: &FontId, spacing: f32, color_at: impl Fn(usize, usize) -> Color32) -> egui::text::LayoutJob {
     let n = text.chars().count();
     let mut job = egui::text::LayoutJob::default();
-    for (i, ch) in text.chars().enumerate() {
-        let mut buf = [0u8; 4];
+    for (i, letter) in name_letters(text) {
         let mut fmt = egui::TextFormat::simple(font.clone(), color_at(i, n));
         fmt.extra_letter_spacing = spacing;
-        job.append(ch.encode_utf8(&mut buf), 0.0, fmt);
+        job.append(letter, 0.0, fmt);
     }
     job
 }
@@ -2846,7 +2864,13 @@ pub fn elide_name<'a>(ui: &Ui, name: &'a str, font: &FontId, user: Option<&disco
         return name.into();
     }
     let cut = |end: usize| format!("{}…", name[..end].trim_end());
-    let ends: Vec<usize> = name.char_indices().map(|(at, _)| at).collect();
+    let mut end = 0;
+    let ends: Vec<usize> = name_letters(name)
+        .map(|(_, letter)| {
+            end += letter.len();
+            end - letter.len()
+        })
+        .collect();
     let fit = ends.partition_point(|&end| width(&cut(end)) <= max_w);
     cut(fit.checked_sub(1).map_or(0, |last| ends[last])).into()
 }
@@ -3697,7 +3721,7 @@ mod arabic_text_tests {
         let font = crate::style::medium(16.0);
         let dots = ctx.fonts(|f| f.glyph_width(&font, '…')).ceil();
         let someone = discord::model::User::default();
-        for name in ["Alexander the Great", "neko｜｜misaki｜🎮🎮", "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629}"] {
+        for name in ["Alexander the Great", "neko｜｜misaki｜🎮🎮", "Sam 👍🏽❤️🇬🇧", "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629}"] {
             for user in [None, Some(&someone)] {
                 let _ = ctx.run(Default::default(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
@@ -3716,6 +3740,14 @@ mod arabic_text_tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn an_emoji_in_a_name_stays_whole() {
+        let letters = |name| super::name_letters(name).collect::<Vec<_>>();
+        assert_eq!(letters("a❤️🇬🇧👍🏽1️⃣b"), [(0, "a"), (1, "❤️"), (3, "🇬🇧"), (5, "👍🏽"), (7, "1️⃣"), (10, "b")]);
+        assert_eq!(letters("é1"), [(0, "é"), (1, "1")]);
+        assert!(letters("").is_empty());
     }
 
     /// A custom emoji between two Arabic words in a topic goes between them,

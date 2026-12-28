@@ -1905,6 +1905,9 @@ pub struct LocalMeta {
     /// Optimistically inserted, waiting for the gateway echo.
     pub pending: bool,
     pub failed: bool,
+    /// Only Discord's answer to sending it has told of it, not the gateway
+    /// (yet): others may be missing before it.
+    pub answered: bool,
     /// Original send, including any uploads, until a gateway echo replaces the row.
     pub outgoing: Option<std::sync::Arc<OutgoingMessage>>,
     /// Number of files being uploaded with this (pending) message.

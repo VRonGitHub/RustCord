@@ -3,7 +3,8 @@
 //! A change sends all the roles someone will have, as Discord's web client
 //! does. Two on their way at once could undo each other, and one made from an
 //! old list what somebody else changed since. So each member's changes go one
-//! at a time, made from what Discord last said.
+//! at a time, made from what Discord last said; and where that is a while ago,
+//! RustCord looks them up first (see [`Store::sure_of_roles`]).
 
 use crate::store::{MemberInfo, Store};
 use discord::model::Id;
@@ -12,6 +13,9 @@ use std::time::{Duration, Instant};
 
 /// How long the gateway may take to tell of a change Discord has answered.
 const TOLD_WITHIN: Duration = Duration::from_secs(30);
+/// How long what Discord said of someone's roles is good for sending them all
+/// back: it tells only of changes to those on screen.
+const SURE_FOR: Duration = Duration::from_secs(60);
 
 /// A role given (true) or taken.
 pub type Change = (Id, bool);
@@ -30,7 +34,8 @@ pub struct RoleChanges {
     done: VecDeque<(Change, Instant)>,
 }
 
-/// One role given or taken, and all they'll have then (None: not known).
+/// One role given or taken, and all they'll have then (None: RustCord isn't
+/// sure of them).
 pub struct NextChange {
     pub role: Id,
     pub add: bool,
@@ -103,8 +108,8 @@ impl Store {
     pub fn next_role_change(&self, guild: Id, user: Id) -> Option<NextChange> {
         let changes = self.role_changes.get(&(guild, user))?;
         let &(role, add) = changes.asked.front()?;
-        let known = self.knows_member(guild, user);
-        let roles = changes.real.clone().filter(|_| known).map(|mut roles| {
+        let sure = self.sure_of_roles(guild, user);
+        let roles = changes.real.clone().filter(|_| sure).map(|mut roles| {
             apply(&mut roles, (role, add));
             roles
         });
@@ -124,6 +129,16 @@ impl Store {
             self.member_changed(guild, user);
         }
         self.show_roles(key);
+    }
+
+    /// Whether RustCord has someone's roles as they are now.
+    pub fn sure_of_roles(&self, guild: Id, user: Id) -> bool {
+        self.knows_member(guild, user) && Instant::now().checked_sub(SURE_FOR).is_none_or(|since| self.heard_since(guild, user, since))
+    }
+
+    /// Whether the gateway spoke of a member after `asked`, be it nothing new.
+    pub fn heard_since(&self, guild: Id, user: Id, asked: Instant) -> bool {
+        self.members.get(&(guild, user)).and_then(|m| m.heard).is_some_and(|at| at > asked)
     }
 
     /// Whether a role is being taken from someone.
@@ -146,23 +161,27 @@ impl Store {
             changes.heard(std::mem::take(&mut info.roles));
             info.roles = changes.shown().unwrap_or_default();
         }
+        info.heard = Some(Instant::now());
         self.put_member(key, info);
     }
 
     /// Keep what the answer to a request says of a member. (One that is newer
     /// than the gateway's word, see [`Self::told_since`], and so than every
-    /// change made.)
+    /// change made. But others may have changed something since it was made.)
     pub(crate) fn keep_answered_member(&mut self, guild: Id, user: Id, mut info: MemberInfo) {
         let key = (guild, user);
         if let Some(changes) = self.role_changes.get_mut(&key) {
             changes.real = Some(std::mem::take(&mut info.roles));
             info.roles = changes.shown().unwrap_or_default();
         }
+        let known = self.knows_member(guild, user);
+        info.heard = self.members.get(&key).filter(|_| known).and_then(|m| m.heard);
         self.put_member(key, info);
     }
 
     fn put_member(&mut self, key: (Id, Id), mut info: MemberInfo) {
-        info.changed = self.members.get(&key).and_then(|m| if m.same(&info) { m.changed } else { Some(Instant::now()) });
+        let now = Some(Instant::now());
+        info.changed = self.members.get(&key).and_then(|m| if m.same(&info) { m.changed } else { now });
         self.old_members.remove(&key);
         self.members.insert(key, info);
     }
@@ -377,6 +396,31 @@ mod tests {
         assert_eq!(shown(&s), [B, A]);
         says(&mut s, &[B, C]);
         assert_eq!(next(&s), Some(vec![B, C, A]));
+    }
+
+    #[test]
+    fn someone_not_heard_of_for_a_while_is_looked_up_first() {
+        let mut s = Store::default();
+        assert!(!s.sure_of_roles(GUILD, USER));
+        let asked = Instant::now();
+        says(&mut s, &[A]);
+        assert!(s.sure_of_roles(GUILD, USER) && s.heard_since(GUILD, USER, asked));
+        let Some(before) = Instant::now().checked_sub(SURE_FOR) else { return };
+        s.members.get_mut(&(GUILD, USER)).unwrap().heard = Some(before);
+        change(&mut s, B, true);
+        assert!(!s.sure_of_roles(GUILD, USER) && next(&s).is_none());
+        // Their profile may be from before that, the gateway's answer isn't.
+        let asked = Instant::now();
+        s.keep_answered_member(GUILD, USER, member(&[A, C]));
+        assert!(!s.heard_since(GUILD, USER, asked) && next(&s).is_none());
+        says(&mut s, &[A]);
+        assert!(s.heard_since(GUILD, USER, asked) && s.sure_of_roles(GUILD, USER));
+        assert_eq!(next(&s), Some(vec![A, B]));
+        // From before a new session, it doesn't, also once their profile is there.
+        s.load_ready(&serde_json::json!({}));
+        assert!(!s.sure_of_roles(GUILD, USER));
+        s.keep_answered_member(GUILD, USER, member(&[A]));
+        assert!(!s.sure_of_roles(GUILD, USER) && next(&s).is_none());
     }
 
     #[test]

@@ -3710,7 +3710,7 @@ impl RustCord {
                     ui.add_space(16.0);
                     // (With unread messages not before you see the stand-ins.)
                     let near = if new_since.is_some() { -18.0 } else { 500.0 };
-                    if !cm.loading && cm.error.is_none() && !jump_pending && viewport.top() < placeholder.height + near && older_wanted(ui, ch, cm, &|m| hidden(m) || folded(m).is_some()) {
+                    if !cm.loading() && cm.error.is_none() && !jump_pending && viewport.top() < placeholder.height + near && older_wanted(ui, ch, cm, &|m| hidden(m) || folded(m).is_some()) {
                         actions.push(UiAction::LoadOlder(ch));
                     }
                 } else if cm.loaded && channel.kind == channel_kind::DM {
@@ -3731,7 +3731,7 @@ impl RustCord {
                             actions.push(UiAction::Retry(ch));
                         }
                     });
-                } else if !cm.loaded && cm.loading {
+                } else if !cm.loaded && cm.loading() {
                     // Discord's loading look: its stand-in messages, ending at the bottom.
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), (viewport.height() - 24.0).max(0.0)), Sense::hover());
                     let painter_clip = ui.clip_rect().intersect(r);
@@ -3988,7 +3988,7 @@ impl RustCord {
                     if placeholder.paint(ui, r.min, r.width(), t.text_normal, shine) && shine.is_some() && super::animating() {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                     }
-                    if !cm.loading && cm.error.is_none() && !jump_pending && viewport.bottom() > r.top() - origin - 500.0 {
+                    if !cm.loading() && cm.error.is_none() && !jump_pending && viewport.bottom() > r.top() - origin - 500.0 {
                         actions.push(UiAction::LoadNewer(ch));
                     }
                 }
@@ -4038,7 +4038,7 @@ impl RustCord {
                         let after = listed.iter().map(|(id, _)| Id(*id)).find(|id| *id > msg);
                         self.scroll_restore.set(after.map(|m| (ch, m, 0.0, 2)));
                         ui.ctx().request_repaint();
-                    } else if cm.loaded && !cm.loading && cm.from_cache.is_none() {
+                    } else if cm.loaded && !cm.loading() && cm.from_cache.is_none() {
                         // Not loaded: the page around it, as for a jump. Not in
                         // that either (deleted): the message after it.
                         let after = cm.list.iter().find(|m| m.id > msg).map(|m| m.id);

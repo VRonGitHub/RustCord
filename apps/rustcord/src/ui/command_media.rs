@@ -10,7 +10,6 @@ use crate::style::{icon, icon_font, medium};
 use discord::model::{Gif, Id};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, Order, Rect, Sense, Ui};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 /// Discord waits this long after the last letter before it asks.
@@ -177,7 +176,6 @@ impl RustCord {
         }
 
         let t = self.theme.clone();
-        let autoplay = super::GIF_AUTO_PLAY.load(Relaxed);
         let still = !super::animating();
         let m = &mut self.compose.command_media;
         m.drawn = ui.ctx().cumulative_pass_nr();
@@ -236,7 +234,9 @@ impl RustCord {
                 let picture = r.shrink(AROUND);
                 ui.painter().rect_filled(picture, 0.0, t.bg_secondary_alt);
                 played.push(tile.still.clone());
-                let frame = if autoplay || sel == Some(i) { tile_frame(ui, picture, &tile.moving, gliding, &mut played) } else { None };
+                // (In High Performance Mode only the one under the pointer.)
+                let pointed_at = if still { resp.hovered() } else { sel == Some(i) };
+                let frame = if super::gif_plays_now(pointed_at) { tile_frame(ui, picture, &tile.moving, gliding, &mut played) } else { None };
                 egui::Image::new(frame.unwrap_or_else(|| tile.still.clone())).show_loading_spinner(false).paint_at(ui, picture);
             }
             // A button at each side that has more.

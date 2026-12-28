@@ -954,17 +954,19 @@ pub(super) fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, pla
     if scrolling && !crate::video::known(&key) {
         return None;
     }
-    let frame = playing(ui, &key);
+    let frame = crate::video::current_frame(ui.ctx(), &key, true);
     played.push(key);
     frame
 }
 
-/// Two-column masonry of GIFs. With `autoplay` (Discord's "Play GIFs when
-/// Discord is focused") every tile in view plays, as in Discord; otherwise
-/// tiles show a still and the hovered one plays once the pointer rests on
-/// it. The hovered tile gets a star (favourite) when `favs` is loaded.
+/// Two-column masonry of GIFs. With Discord's "Play GIFs when Discord is
+/// focused" every tile in view plays, as in Discord; otherwise (or in High
+/// Performance Mode) tiles show a still and the hovered one plays once the
+/// pointer rests on it. The hovered tile gets a star (favourite) when `favs`
+/// is loaded.
 #[allow(clippy::too_many_arguments)]
-fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], mut library: Option<&mut super::gif_folders::Library>, favs: Option<&Frecency>, autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], mut library: Option<&mut super::gif_folders::Library>, favs: Option<&Frecency>, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+    let autoplay = super::gif_plays_now(false);
     crate::ui::scroll::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
         let gap = 6.0;
         let col_w = ((ui.available_width() - gap) / 2.0).floor();
@@ -991,19 +993,19 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], mut library: Opti
             if tile.still.ends_with(POSTER) {
                 played.push(tile.still.clone());
             }
-            let mut play = autoplay;
+            let mut pointed_at = false;
             if hot {
                 any_hot = true;
                 if rest.0 != i || scrolling {
                     rest = (i, now);
                 }
                 if now - rest.1 >= HOVER_SETTLE {
-                    play = true;
+                    pointed_at = true;
                 } else if !autoplay {
                     ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(HOVER_SETTLE));
                 }
             }
-            let frame = if play { tile_frame(ui, rect, &tile.moving, scrolling, played) } else { None };
+            let frame = if super::gif_plays_now(pointed_at) { tile_frame(ui, rect, &tile.moving, scrolling, played) } else { None };
             let uri = frame.unwrap_or_else(|| tile.still.clone());
             egui::Image::new(uri).rounding(6.0).show_loading_spinner(false).paint_at(ui, rect);
             if !hot {
@@ -1038,11 +1040,9 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
     p.add(egui::Shape::line(vec![c + vec2(-5.0, 3.0), c + vec2(-1.5, -0.5), c + vec2(1.0, 2.0), c + vec2(5.0, -2.5)], s));
 }
 
-/// The GIF tab's first page: Favourites, Trending GIFs and category tiles.
 /// The GIF picker's first page: Favourites, Trending and Discord's categories,
 /// each over a clip (`(still, clip)`) that plays like the grid's tiles.
-#[allow(clippy::too_many_arguments)]
-fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], autoplay: bool, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], action: &mut Option<GifAction>, played: &mut Vec<String>) {
     crate::ui::scroll::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
         let gap = 8.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
@@ -1070,7 +1070,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_b
                 }
                 // (Cropped to fill the tile: decoded as wide as the tile, at least.)
                 let cover = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width().max(rect.height())));
-                let frame = if autoplay || hot { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
+                let frame = if super::gif_plays_now(hot) { tile_frame(ui, cover, &moving, scrolling, played) } else { None };
                 paint_cover(ui, rect, frame.as_deref().unwrap_or(&still), rounding);
             }
             let shade = if i == 0 {
@@ -1409,9 +1409,6 @@ impl RustCord {
             let tile = Tile::from_gif(&g);
             (tile.still, tile.moving)
         });
-        // Discord's "Play GIFs when Discord is focused" (and RustCord focused,
-        // reduced motion off: `playing` checks those).
-        let autoplay = super::GIF_AUTO_PLAY.load(Relaxed);
         let mut action = None;
         let mut played = Vec::new();
         let mut save = None;
@@ -1473,7 +1470,7 @@ impl RustCord {
                             let note = if !f.favorite_gifs.is_empty() && q.is_empty() { crate::i18n::tr("This folder is empty.") } else if q.is_empty() { crate::i18n::tr("No favourites yet: hover a GIF and click its star.") } else { crate::i18n::tr("No favourites match that search.") };
                             centred_note(ui, t, body, note);
                         } else {
-                            masonry(&mut bui, t, "favourites", &tiles, library, favs, autoplay, &mut action, &mut played);
+                            masonry(&mut bui, t, "favourites", &tiles, library, favs, &mut action, &mut played);
                         }
                     }
                 }
@@ -1485,12 +1482,12 @@ impl RustCord {
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
-                        masonry(&mut bui, t, salt, &tiles, None, favs, autoplay, &mut action, &mut played);
+                        masonry(&mut bui, t, salt, &tiles, None, favs, &mut action, &mut played);
                     }
                 }
             } else {
                 let fav_bg = favs.and_then(|f| f.favorite_gifs.first()).map(|g| (poster(&playable(&g.src)), format!("{}#anim", playable(&g.src))));
-                gif_home(&mut bui, t, fav_bg, trending_bg, &cats, autoplay, &mut action, &mut played);
+                gif_home(&mut bui, t, fav_bg, trending_bg, &cats, &mut action, &mut played);
             }
         }
 

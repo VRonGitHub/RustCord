@@ -294,7 +294,9 @@ to say which service an account is on, as Discord does.
 each folder), changed so text looks as it does in Chrome and so the window costs less CPU:
 
 - egui (`src/text_selection/text_cursor_state.rs`): the keyboard's steps by word and a
-  double-click find the words of every script, by the rule of Discord's message box.
+  double-click find the words of every script, by the rule of Discord's message box. The hint
+  of an empty text field is weak too where the style has one colour for all text
+  (`src/widgets/text_edit/builder.rs`, `src/widget_text.rs`).
 
 - eframe (`src/native`): a frame that would look the same as the one on screen is not
   tessellated, drawn or presented again (and the next frame waits for the display's refresh),

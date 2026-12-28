@@ -50,6 +50,8 @@ const BAN_HISTORY: [(u32, &str); 7] = [
     (259_200, "Previous 3 Days"),
     (604_800, "Previous 7 Days"),
 ];
+/// How long a look-up of someone's roles may take.
+const LOOK_UP: std::time::Duration = std::time::Duration::from_secs(3);
 /// Prune: members not seen for this many days.
 const PRUNE_DAYS: [u32; 3] = [1, 7, 30];
 
@@ -75,6 +77,8 @@ pub struct ModState {
     timeouts: HashMap<(Id, Id), i64>,
     /// Members already looked up this session.
     fetched: HashSet<(Id, Id)>,
+    /// Members looked up, since when, before a change of their roles goes out.
+    unsure: Vec<((Id, Id), Instant)>,
     /// When the Members page last searched.
     pub(super) searched: Option<Instant>,
     /// Mod View, when open (mod_view.rs).
@@ -684,7 +688,6 @@ impl RustCord {
 
     /// The member menu and the open dialog (called once per frame).
     pub fn moderation_ui(&mut self, ctx: &egui::Context) {
-        self.mod_poll();
         if self.moderation.menu.is_some() {
             self.member_menu_ui(ctx);
         }
@@ -733,7 +736,10 @@ impl RustCord {
         self.moderation.pending.iter().any(|(_, op)| matches!(op, Op::Transfer { .. } | Op::TransferCode { .. }))
     }
 
-    fn mod_poll(&mut self) {
+    /// Discord's answers, and role changes that wait for a look-up (called
+    /// once per frame, also in Game Mode).
+    pub(crate) fn mod_poll(&mut self) {
+        self.roles_looked_up();
         if self.moderation.pending.is_empty() {
             return;
         }
@@ -1042,8 +1048,33 @@ impl RustCord {
         self.ask_role_change(guild, user);
     }
 
-    /// Ask for the next change of `user`'s roles, if one waits.
+    /// Ask for the next change of `user`'s roles, if one waits. All their roles
+    /// go out with it: unless RustCord has just heard of them, it looks them up
+    /// first, so that nothing somebody else changed since is undone.
     fn ask_role_change(&mut self, guild: Id, user: Id) {
+        let key = (guild, user);
+        let Some(change) = self.store.next_role_change(guild, user).filter(|_| self.moderation.unsure.iter().all(|(member, _)| *member != key)) else { return };
+        if change.roles.is_some() {
+            return self.send_role_change(guild, user);
+        }
+        self.moderation.unsure.push((key, Instant::now()));
+        self.backend.send(crate::backend::Command::RequestMembers { guild, users: vec![user], presences: false });
+        self.ctx.request_repaint_after(LOOK_UP);
+    }
+
+    /// The role changes whose look-ups have been answered go out (or after
+    /// [`LOOK_UP`] without an answer, each alone).
+    pub(crate) fn roles_looked_up(&mut self) {
+        for (key, asked) in std::mem::take(&mut self.moderation.unsure) {
+            if self.store.heard_since(key.0, key.1, asked) || asked.elapsed() >= LOOK_UP {
+                self.send_role_change(key.0, key.1);
+            } else {
+                self.moderation.unsure.push((key, asked));
+            }
+        }
+    }
+
+    fn send_role_change(&mut self, guild: Id, user: Id) {
         let Some(change) = self.store.next_role_change(guild, user) else { return };
         let (method, path, body) = self.role_request(guild, user, &change);
         self.mod_send(Op::Role { guild, user, change: (change.role, change.add) }, method, path, body, "");

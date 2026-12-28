@@ -64,7 +64,8 @@ pub enum Command {
     /// Manage Accounts while not the active one).
     EndSession { token: String, done: Option<std::sync::mpsc::Sender<()>> },
     /// `size` messages of a channel's history ([`crate::store::Page::size`]).
-    FetchMessages { channel: Id, page: crate::store::Page, size: usize },
+    /// `request`: the answer's number ([`crate::store::Store::page_asked`]).
+    FetchMessages { channel: Id, page: crate::store::Page, size: usize, request: u64 },
     /// Read a channel's saved history from disk for the UI (off its thread).
     LoadCachedMessages { account: Id, channel: Id },
     /// Messages around one (paced like history), answered as `Event::Api`.
@@ -381,7 +382,7 @@ pub enum Event {
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
-    Messages { channel: Id, page: crate::store::Page, size: usize, result: Result<Vec<Message>, String> },
+    Messages { channel: Id, page: crate::store::Page, size: usize, request: u64, result: Result<Vec<Message>, String> },
     /// A channel's saved history read from disk (`None` if there is none).
     CachedMessages { channel: Id, list: Option<Vec<Message>> },
     SendFailed { channel: Id, nonce: String, error: String },
@@ -2487,7 +2488,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::Api { tag, result });
                 });
             }
-            Command::FetchMessages { channel, page, size } => {
+            Command::FetchMessages { channel, page, size, request } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     use crate::store::Page;
@@ -2498,7 +2499,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Page::After(a) => http.messages_after(channel, a, limit).await,
                         Page::Around(m) => http.messages_around(channel, m, limit).await.map(|v| discord::model::read_list(&v).unwrap_or_default()),
                     };
-                    em.emit(Event::Messages { channel, page, size, result: result.map_err(|e| format!("{e:#}")) });
+                    em.emit(Event::Messages { channel, page, size, request, result: result.map_err(|e| format!("{e:#}")) });
                 });
             }
             Command::LoadCachedMessages { account, channel } => {

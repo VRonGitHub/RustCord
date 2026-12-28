@@ -3397,7 +3397,13 @@ impl RustCord {
             };
             let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
             let name_pos = pos2(inner.left() + 52.0, name_y);
-            let shown = super::elide_name(ui, &name, &name_font, recipient, painter.clip_rect().right() - name_pos.x);
+            // (What stands after the name keeps its room, as on Discord.)
+            let after = match (recipient.filter(|u| u.system).and_then(|u| super::bot_badge_width(&painter, u)), &tag) {
+                (Some(badge), _) => 6.0 + badge,
+                (None, Some((tag, badge))) => 6.0 + super::tag_chip_width(&painter, tag, badge.is_some()),
+                (None, None) => 0.0,
+            };
+            let shown = super::elide_name(ui, &name, &name_font, recipient, (painter.clip_rect().right() - name_pos.x - after).max(24.0));
             let name_rect = match recipient {
                 Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &shown, name_font, u, fg),
                 None => painter.text(name_pos, Align2::LEFT_CENTER, &shown, name_font, fg),

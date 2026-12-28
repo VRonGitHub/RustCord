@@ -498,16 +498,30 @@ enum CardKind {
     Full,
 }
 
-/// Discord's ChatIcon (the full profile's "Message" button), in white.
 /// Discord's PaperPlusIcon and PaperIcon (the note button: no note yet, a
 /// note), in white to be tinted.
 const PAPER_PLUS_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" fill-rule="evenodd" d="M5 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h9c.1 0 .12-.11.04-.15a3 3 0 0 1-2.03-3.16c.04-.34-.2-.69-.55-.69H6a1 1 0 1 1 0-2h9.5a.5.5 0 0 0 .5-.5V15a3 3 0 0 1 .19-1.05c.15-.4-.11-.95-.54-.95H6a1 1 0 1 1 0-2h12a1 1 0 0 1 .88.52c.13.24.35.48.62.52A3 3 0 0 1 21.83 14v.02c.02.06.17.05.17-.02V5a3 3 0 0 0-3-3H5Zm1 4a1 1 0 0 0 0 2h5a1 1 0 1 0 0-2H6Z"/><path fill="#fff" d="M19 14a1 1 0 0 1 1 1v3h3a1 1 0 1 1 0 2h-3v3a1 1 0 1 1-2 0v-3h-3a1 1 0 1 1 0-2h3v-3a1 1 0 0 1 1-1Z"/></svg>"##;
 const PAPER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" fill-rule="evenodd" clip-rule="evenodd" d="M5 2a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3V5a3 3 0 0 0-3-3H5Zm1 4a1 1 0 0 0 0 2h5a1 1 0 1 0 0-2H6Zm-1 6a1 1 0 0 1 1-1h12a1 1 0 1 1 0 2H6a1 1 0 0 1-1-1Zm1 4a1 1 0 1 0 0 2h12a1 1 0 1 0 0-2H6Z"/></svg>"##;
 
+/// Discord's ChatIcon (the full profile's "Message" button), in white.
 const CHAT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12 22a10 10 0 1 0-8.45-4.64c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12Z"/></svg>"##;
 
 /// Discord's UserCheckIcon (the banner's "Friend" button), in white.
 pub(super) const USER_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM11.53 11A9.53 9.53 0 0 0 2 20.53c0 .81.66 1.47 1.47 1.47h.22c.24 0 .44-.17.5-.4.29-1.12.84-2.17 1.32-2.91.14-.21.43-.1.4.15l-.26 2.61c-.02.3.2.55.5.55h6.4a.5.5 0 0 0 .35-.85l-.02-.03a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l1.8-1.8c.17-.17.2-.43.06-.62A9.52 9.52 0 0 0 12.47 11h-.94Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 1 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
+
+/// Discord's UserClockIcon (a friend request on its way), in white.
+const USER_CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M16 6a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM2 20.53A9.53 9.53 0 0 1 11.53 11h.94c1.28 0 2.5.25 3.61.7.41.18.36.77-.05.96a7 7 0 0 0-3.65 8.6c.11.36-.13.74-.5.74H6.15a.5.5 0 0 1-.5-.55l.27-2.6c.02-.26-.27-.37-.41-.16-.48.74-1.03 1.8-1.32 2.9a.53.53 0 0 1-.5.41h-.22C2.66 22 2 21.34 2 20.53Z"/><path fill="#fff" fill-rule="evenodd" clip-rule="evenodd" d="M19 24a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm1-7a1 1 0 1 0-2 0v2c0 .27.1.52.3.7l1 1a1 1 0 0 0 1.4-1.4l-.7-.71V17Z"/></svg>"##;
+
+/// What's on a card's button: a letter of the icon font, or a picture (its
+/// address, and its SVG in white).
+#[derive(Clone, Copy)]
+enum Face<'a> {
+    Glyph(&'a str),
+    Svg(&'static str, &'static str),
+}
+
+const FRIEND: Face<'static> = Face::Svg("bytes://user-check.svg", USER_CHECK_SVG);
+const FRIEND_REQUEST: Face<'static> = Face::Svg("bytes://user-clock.svg", USER_CLOCK_SVG);
 
 /// Whether the account's language is British English (Discord's dates and
 /// spellings differ from its default, US English).
@@ -646,14 +660,14 @@ fn with_popout_shadow(card: egui::Shape, rect: Rect) -> egui::Shape {
 
 /// One of the round buttons in a card's banner (32 px, black 56% with a
 /// white-8% edge, like Discord's).
-fn banner_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: &str) -> egui::Response {
-    card_button(ui, rect, id, glyph, tip, None)
+fn banner_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: &str, tip: &str) -> egui::Response {
+    card_button(ui, rect, id, Face::Glyph(glyph), tip, None)
 }
 
 /// A 32 px icon button: round in a banner, or Discord's square secondary
 /// button (--background-mod-subtle, 8 px corners) in the full profile, where
 /// its icon has the profile's own text colour, `ink`.
-fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: &str, ink: Option<Color32>) -> egui::Response {
+fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, face: Face, tip: &str, ink: Option<Color32>) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     if ink.is_none() {
         ui.painter().circle(rect.center(), 16.0, Color32::from_black_alpha(143), Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
@@ -661,12 +675,12 @@ fn card_button(ui: &mut Ui, rect: Rect, id: egui::Id, glyph: Option<&str>, tip: 
         let fill = if resp.hovered() { overlay(0.2) } else { overlay(0.12) };
         ui.painter().rect(rect, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)));
     }
-    match glyph {
-        Some(g) => {
+    match face {
+        Face::Glyph(g) => {
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, g, icon_font(16.0), ink.unwrap_or(Color32::WHITE));
         }
-        None => {
-            egui::Image::new(egui::ImageSource::Bytes { uri: "bytes://user-check.svg".into(), bytes: egui::load::Bytes::Static(USER_CHECK_SVG.as_bytes()) })
+        Face::Svg(uri, svg) => {
+            egui::Image::new(egui::ImageSource::Bytes { uri: uri.into(), bytes: egui::load::Bytes::Static(svg.as_bytes()) })
                 .tint(ink.unwrap_or(Color32::WHITE))
                 .paint_at(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)));
         }
@@ -851,18 +865,21 @@ impl RustCord {
         egui::Shape::Vec(shapes)
     }
 
-    /// Friend (opens "Remove Friend", asked twice) / Add Friend / request
-    /// sent, as a banner circle or the full profile's square button.
+    /// Friend (opens "Remove Friend", asked twice) / Add Friend / a request
+    /// on its way (one to you opens "Accept Friend Request"), as a banner
+    /// circle or the full profile's square button.
     fn friend_button(&self, ui: &mut Ui, rect: Rect, user: Id, kind: CardKind, ink: Color32, out: &mut CardOut) {
         let t = &self.theme;
         let ink = (kind == CardKind::Full).then_some(ink);
         // (Per card: the popout and the DM panel can show the same person at once.)
         let fid = egui::Id::new(("profile_friend", user.0, kind as u8));
         match self.store.relationships.get(&user).map(|r| r.kind) {
-            Some(1) => {
-                let resp = card_button(ui, rect, fid, None, "Friend", ink);
-                // Discord's menu beside the button, 8 px away: "Remove Friend"
-                // (which asks before it does anything).
+            Some(relation @ (1 | 3)) => {
+                let accept = relation == 3;
+                let (face, tip, act) = if accept { (FRIEND_REQUEST, "Incoming Friend Request", "Accept Friend Request") } else { (FRIEND, "Friend", "Remove Friend") };
+                let resp = card_button(ui, rect, fid, face, tip, ink);
+                // Discord's menu beside the button, 8 px away. (Removing asks
+                // before it does anything.)
                 let menu = fid.with("menu");
                 if resp.clicked() {
                     ui.memory_mut(|m| m.toggle_popup(menu));
@@ -871,12 +888,13 @@ impl RustCord {
                     let mut picked = false;
                     let area = egui::Area::new(menu).order(Order::Foreground).fixed_pos(pos2(rect.right() + 8.0, rect.top())).constrain(true).show(ui.ctx(), |ui| {
                         super::ctx_menu_frame(t).show(ui, |ui| {
-                            ui.set_width(128.0);
-                            picked = super::ctx_row(ui, t, None, crate::i18n::tr("Remove Friend"), None, false, true).clicked();
+                            let label = ui.painter().layout_no_wrap(crate::i18n::tr(act).into(), crate::style::medium(14.0), t.header_primary);
+                            ui.set_width((label.size().x + 16.0).max(128.0));
+                            picked = super::ctx_row(ui, t, None, act, None, false, true).clicked();
                         });
                     });
                     if picked {
-                        out.friend = Some(false);
+                        out.friend = Some(accept);
                         ui.memory_mut(|m| m.close_popup());
                     } else if !resp.clicked() && (area.response.clicked_elsewhere() || ui.input(|i| i.key_pressed(Key::Escape))) {
                         ui.memory_mut(|m| m.close_popup());
@@ -884,11 +902,14 @@ impl RustCord {
                 }
             }
             Some(4) => {
-                card_button(ui, rect, fid, Some(icon::USER_PLUS), "Friend Request Sent", ink);
+                // (Up to them now: Discord's is switched off, at half its strength.)
+                let mut off = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                off.multiply_opacity(0.5);
+                card_button(&mut off, rect, fid, FRIEND_REQUEST, "Outgoing Friend Request", ink).on_hover_cursor(egui::CursorIcon::Default);
             }
             Some(2) => {}
             _ => {
-                if card_button(ui, rect, fid, Some(icon::USER_PLUS), "Add Friend", ink).clicked() {
+                if card_button(ui, rect, fid, Face::Glyph(icon::USER_PLUS), "Add Friend", ink).clicked() {
                     out.friend = Some(true);
                 }
             }
@@ -1359,7 +1380,7 @@ impl RustCord {
             for (offset, glyph, hint, link) in [(8.0, icon::USER_CIRCLE, "View Avatar", Some(user.real_avatar_animated(4096))), (48.0, icon::ZOOM_IN, "View Banner", banner_link)] {
                 let Some(link) = link else { continue };
                 let rect = Rect::from_min_size(banner.min + vec2(offset, 8.0), vec2(32.0, 32.0));
-                if banner_button(ui, rect, egui::Id::new((hint, user.id.0, kind as u8)), Some(glyph), hint).clicked() {
+                if banner_button(ui, rect, egui::Id::new((hint, user.id.0, kind as u8)), glyph, hint).clicked() {
                     out.view = Some(crate::features::MediaView { image: link.clone(), video: None, link, size: None, file: None });
                 }
             }
@@ -1376,7 +1397,7 @@ impl RustCord {
                 self.friend_button(ui, friend, user.id, kind, t.header_primary, &mut out);
             }
             // (Discord's menu opens beside the button, 8 px away.)
-            if banner_button(ui, more, egui::Id::new(("profile_more", user.id.0, kind as u8)), Some(icon::MORE), "More").clicked() {
+            if banner_button(ui, more, egui::Id::new(("profile_more", user.id.0, kind as u8)), icon::MORE, "More").clicked() {
                 out.more = Some(pos2(more.right() + 8.0, more.top()));
             }
         }
@@ -1910,14 +1931,14 @@ impl RustCord {
                             out.friend = Some(true);
                         }
                         let (mr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Some(icon::MESSAGE), "Message", Some(t.header_primary)).clicked();
+                        out.message |= card_button(ui, mr, egui::Id::new(("profile_message_full", user.id.0)), Face::Glyph(icon::MESSAGE), "Message", Some(t.header_primary)).clicked();
                     } else {
                         out.message |= primary(ui, icon::MESSAGE, "Message").clicked();
                         let (fr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                         self.friend_button(ui, fr, user.id, kind, t.header_primary, &mut out);
                     }
                     let (mr, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    if card_button(ui, mr, egui::Id::new(("profile_more_full", user.id.0)), Some(icon::MORE), "More", Some(t.header_primary)).clicked() {
+                    if card_button(ui, mr, egui::Id::new(("profile_more_full", user.id.0)), Face::Glyph(icon::MORE), "More", Some(t.header_primary)).clicked() {
                         out.more = Some(pos2(mr.right() + 8.0, mr.top()));
                     }
                 });

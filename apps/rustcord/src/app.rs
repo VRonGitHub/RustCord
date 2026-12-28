@@ -2435,8 +2435,8 @@ impl RustCord {
                     self.ask_loaded_scans(channel);
                 }
             }
-            Event::Messages { channel, page, .. } if self.store.page_outdated(channel, page) => {}
-            Event::Messages { channel, page, size, result } => match result {
+            Event::Messages { channel, request, .. } if !self.store.page_came(channel, request) => {}
+            Event::Messages { channel, page, size, result, .. } => match result {
                 Ok(msgs) => {
                     // History has no member objects: ask the gateway for the
                     // authors' roles and nicknames (name colours, like Discord).
@@ -2463,8 +2463,6 @@ impl RustCord {
                         if self.scans_here(channel) {
                             self.ask_scans(channel, &ids, Duration::ZERO, false);
                         }
-                    } else if let Some(cm) = self.store.messages.get_mut(&channel) {
-                        cm.loading = false;
                     }
                     if let Some((c, msg, attempt)) = self.pending_jump.filter(|(c, _, _)| *c == channel) {
                         if attempt == 0 || matches!(page, Page::Around(_)) {
@@ -2477,16 +2475,14 @@ impl RustCord {
                     // Keep the newest messages (all of today's that are loaded)
                     // on disk for the next time (not history a jump went back to).
                     if let (false, Some(account)) = (self.demo, self.account) {
-                        if let Some(cm) = self.store.messages.get(&channel).filter(|cm| !cm.loading && !cm.newer) {
+                        if let Some(cm) = self.store.messages.get(&channel).filter(|cm| !cm.loading() && !cm.newer) {
                             crate::cache::save_messages(account, channel, &cm.list);
                         }
                     }
                 }
                 Err(e) => {
                     log::warn!("messages for {channel} didn't load: {e}");
-                    let cm = self.store.messages.entry(channel).or_default();
-                    cm.loading = false;
-                    cm.error = Some(e.clone());
+                    self.store.messages.entry(channel).or_default().error = Some(e.clone());
                     // The chat shows it with Retry at the top, as Discord's
                     // does; newer messages and jumps load out of sight of it.
                     if matches!(page, Page::After(_) | Page::Around(_)) {
@@ -3242,6 +3238,7 @@ impl RustCord {
                     }
                     // (Asked for by ID, and not in the server.)
                     self.store.absent.extend(d["not_found"].as_array().into_iter().flatten().filter_map(Id::from_value).map(|u| (g, u)));
+                    self.roles_looked_up();
                 }
             }
             "TYPING_START" => self.store.typing_start(&d),
@@ -3466,7 +3463,7 @@ impl RustCord {
                 self.saved.message_updated(channel, id, &d);
                 // (The copies forum cards, pins, search and the inbox show.)
                 self.other_copies_mut(channel, id, |m| m.apply_partial(&d));
-                let Some(old) = self.store.message(channel, id).cloned() else {
+                let Some(old) = self.store.message_mut(channel, id).cloned() else {
                     self.scan_updated(channel, id);
                     return;
                 };
@@ -4943,11 +4940,10 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             self.store.compact_unviewed(|c| marks.get(&c).map(|&(m, _)| m));
         }
         let cm = self.store.messages.entry(channel).or_default();
-        if cm.loading || cm.error.is_some() {
+        if cm.loading() || cm.error.is_some() {
             return;
         }
         if !cm.loaded || cm.from_cache.is_some() || cm.stale.is_some() {
-            cm.loading = true;
             // A jump into it: only the page around that message, as on
             // Discord web, and none of the newest ones first.
             if let Some((_, msg, _)) = self.pending_jump.filter(|(c, _, _)| *c == channel) {
@@ -4969,9 +4965,10 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
 
     /// Ask for a page of a channel's messages, as many as Discord web would
     /// for a window like this one.
-    fn fetch_page(&self, channel: Id, page: Page) {
+    fn fetch_page(&mut self, channel: Id, page: Page) {
         let size = page.size(self.ctx.screen_rect().height(), self.prefs.compact_chat, self.prefs.chat_font_size);
-        self.backend.send(Command::FetchMessages { channel, page, size });
+        let request = self.store.page_asked(channel, page);
+        self.backend.send(Command::FetchMessages { channel, page, size, request });
     }
 
     /// Scroll to `msg` and flash it (a reply's original, a search hit, a pin,
@@ -4990,16 +4987,12 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
         // An in-flight history request can still contain the target. Retry
         // on completion without charging this jump for a page it didn't request.
-        if cm.loading {
+        if cm.loading() {
             self.pending_jump = Some((channel, msg, attempt));
             return;
         }
         if attempt == 0 {
             self.pending_jump = Some((channel, msg, 1));
-            if let Some(cm) = self.store.messages.get_mut(&channel) {
-                cm.loading = true;
-                cm.error = None;
-            }
             self.fetch_page(channel, Page::Around(msg));
         } else {
             self.pending_jump = None;
@@ -5010,15 +5003,14 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// The page around the message you were reading in a chat, for going back
     /// there (see `scroll_restore`) once it's no longer loaded.
     pub fn load_place(&mut self, channel: Id, msg: Id) {
-        let Some(cm) = self.store.messages.get_mut(&channel).filter(|cm| !cm.loading) else { return };
-        cm.loading = true;
-        cm.error = None;
-        self.fetch_page(channel, Page::Around(msg));
+        if self.store.messages.get(&channel).is_some_and(|cm| !cm.loading()) {
+            self.fetch_page(channel, Page::Around(msg));
+        }
     }
 
     pub fn load_older(&mut self, channel: Id) {
-        let Some(cm) = self.store.messages.get_mut(&channel) else { return };
-        if cm.loading || !cm.has_more {
+        let Some(cm) = self.store.messages.get(&channel) else { return };
+        if cm.loading() || !cm.has_more {
             return;
         }
         let page = match cm.list.first() {
@@ -5027,20 +5019,16 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             None if cm.newer => return self.scroll_to_present(channel),
             None => Page::Latest,
         };
-        cm.loading = true;
-        cm.error = None;
         self.fetch_page(channel, page);
     }
 
     /// The next page below history a jump loaded (as you scroll down to it).
     pub fn load_newer(&mut self, channel: Id) {
-        let Some(cm) = self.store.messages.get_mut(&channel) else { return };
-        if cm.loading || !cm.newer {
+        let Some(cm) = self.store.messages.get(&channel) else { return };
+        if cm.loading() || !cm.newer {
             return;
         }
         let Some(after) = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id) else { return self.scroll_to_present(channel) };
-        cm.loading = true;
-        cm.error = None;
         self.fetch_page(channel, Page::After(after));
     }
 
@@ -5062,15 +5050,10 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// sending, and Discord's Jump To Present.
     pub fn scroll_to_present(&mut self, channel: Id) {
         // History a jump went back to: the newest messages again, kept aside
-        // or loaded anew (pages still on their way for the old view are let
-        // go, see `Store::add_page`).
+        // or loaded anew.
         if self.store.messages.get(&channel).is_some_and(|cm| cm.newer) {
             self.pending_jump = self.pending_jump.filter(|(c, _, _)| *c != channel);
             if !self.store.back_to_present(channel) {
-                if let Some(cm) = self.store.messages.get_mut(&channel) {
-                    cm.loading = true;
-                    cm.error = None;
-                }
                 self.fetch_page(channel, Page::Latest);
             }
         }
@@ -7056,6 +7039,7 @@ impl eframe::App for RustCord {
             self.track_navigation();
         }
         // Before drawing, so that what changes shows in this very frame.
+        self.mod_poll();
         self.hibernation_tick(ctx);
         let hibernated = crate::hibernate::active();
         if hibernated {

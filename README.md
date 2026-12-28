@@ -194,8 +194,8 @@ A copy from a package manager is updated by the package manager instead of by Ru
 - **Spell checking** uses the system's Hunspell dictionaries (for example `hunspell-fr`,
   `hunspell-en_us`), found for your system language plus English; words added with "Add to
   Dictionary" are kept in RustCord's config folder (`dictionary.txt`).
-- **Videos** need GStreamer's Good plugins and a decoder for H.264, for example Libav's (GIFs also
-  play without them):
+- **Videos** need GStreamer's Good plugins and a decoder for H.264, for example Libav's (most GIFs
+  play without them too):
 
   ```sh
   sudo apt install gstreamer1.0-plugins-good gstreamer1.0-libav        # Ubuntu / Debian
@@ -270,9 +270,9 @@ xattr -dr com.apple.quarantine /Applications/RustCord.app
   notifications aren't on macOS yet. The camera is experimental: turn it on in **Settings →
   Experimental → Cameras on macOS** (macOS asks for camera access the first time). The game
   overlay is new on macOS: turn it on in **Settings → Game Overlay**.
-- To share your screen, allow RustCord in **System Settings → Privacy & Security → Screen
-  Recording** and restart it. An update can make macOS ask again. Without that permission,
-  macOS 14 and newer opens a window of its own to choose what to share.
+- To share your screen on macOS 14 or newer, nothing has to be allowed first: macOS itself asks what
+  to share. On macOS 12.3 and 13, allow RustCord in **System Settings → Privacy & Security → Screen
+  Recording** and restart it. An update can make macOS ask again.
 - macOS support is still new, so please [report problems](https://github.com/VRonGitHub/RustCord/issues).
 
 <a id="highlights"></a>
@@ -318,7 +318,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | RAM, idle on Linux (0.4.54, measured by a user) | ~105 MB of its own, ~245 MB resident with the libraries it maps |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
-| Download (0.4.62) | **80 MB** on Windows (stored uncompressed, so antivirus programs see what it is), about 34 MB on Linux and 61 MB on macOS |
+| Download (0.4.61) | **81 MB** on Windows (stored uncompressed, so antivirus programs see what it is), about 35 MB on Linux and 63 MB on macOS |
 
 What 0.4.59 changed, measured in demo mode with 130 servers and messages arriving all the time
 (Windows 11, i5-8400, GTX 1060; CPU in percent of one core, memory as reserved):
@@ -517,8 +517,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   a window of their own with line numbers, wrapping and a language picker
 - Images, files, embeds, stickers, forwarded messages, polls, and an audio player for attachments;
   Spotify links drawn as Spotify's player, which only loads when you press play
-- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers, also with the arrow
-  keys; `/gif` and `/sticker` search from the message box
+- Emoji (Twemoji, jumbo emoji), reactions, and emoji, GIF and sticker pickers, the emoji and sticker
+  ones also with the arrow keys; `/gif` and `/sticker` search from the message box
 - Uploads by button, drag and drop or paste (screenshots, copied pictures and files); pasted text
   too long for one message goes as message.txt. A picture editor crops, draws, writes and blurs
   before you send
@@ -593,9 +593,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   RustCord makes the game's window one pixel taller while you stream it (Voice & Video → Fix Frozen
   Fullscreen Games)
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle
-  Screen Share / Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or
-  the middle button (Windows)
+- On Windows: Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle
+  Deafen / Toggle Screen Share / Toggle Streamer Mode keybinds that work in any app, also on
+  Mouse 4, Mouse 5 or the middle button
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of RustCord's own, nothing added to the game (Windows; new on
   Linux and macOS)
@@ -611,8 +611,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   decorations, nameplates
 - Statuses, custom statuses and activities; set your own from the account menu
 - Rich Presence: games that support Discord's RPC show up as your activity
-- Registered Games: when and how long you played, kept on your PC, and shown under Recent Activity
-  on your profile if you tell RustCord to report it to Discord (off by default)
+- Registered Games: with Detect Running Games on, RustCord notes when and how long you played, on
+  your PC, and shows it under Recent Activity on your own profile. Others see your games there only
+  if you also turn on Add my games to Recent Activity, which tells Discord (both off by default)
 - Spotify: see what friends are playing, a Spotify controller and Listen Along
 - SoundCloud: the song a SoundCloud tab plays shows as your activity, with its cover and a
   Listen on SoundCloud button, like Spotify's (Windows, Linux and macOS; Settings → Activity
@@ -689,7 +690,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ReverseImageSearch | ReverseImageSearch | "Reverse Image Search" in a picture's message menu opens it in Google Lens, Yandex, TinEye, Bing, SauceNAO or IQDB. |
 | FakeMessage | FakeMessage | Fake messages, call logs and incoming-call screens drawn only on this PC: ghost/phone/incoming buttons in the message box, `/fakemessage` and `/fakecall`, and a right-click Fake Message on people. Nothing is sent to Discord. |
 | Translate | Translate | "Translate" on a message's hover bar or menu shows its text in your language, in place of the original and marked as translated, or under it (a setting). It is translated on your PC with Firefox's offline models: no message goes to a translation service. Each language is downloaded once (about 25 MB). A setting picks MyMemory and Google Translate instead, which know more slang; the texts you translate are then sent to them. |
-| SilentMessageToggle | SilentMessageToggle | While it's on, your messages go out silently, like `@silent`. |
+| SilentMessageToggle | SilentMessageToggle | A bell in the message box sends your messages silently, like `@silent`. |
 | ReadAllNotificationsButton | ReadAllNotificationsButton | "Read All" under Home marks every server as read. |
 | ShowMeYourName | ShowMeYourName | Usernames beside (or instead of) nicknames in chat. |
 | TypingIndicator | TypingIndicator | Dots after a channel's name while someone types in it; who, in the tooltip. |
@@ -738,6 +739,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NoMosaic | NoMosaic | Show multiple image and video attachments separately instead of as a mosaic. |
 | ShowAllMessageButtons | ShowAllMessageButtons | Expand the message hover toolbar without holding Shift, keeping the More menu. |
 | ViewRaw | ViewRaw | Copy locally cached message, channel and server JSON from context menus. |
+| PreviewMessage | PreviewMessage | An eye in the message box shows your message as it will look, only to you, before you send it. |
 | MessageLatency | MessageLatency | Show estimated send delays when messages have a usable timestamp nonce. |
 | IrcColors | IrcColors | Gives everyone's name in chat a colour of its own, always the same one, as IRC clients do. |
 | RoleColorEverywhere | RoleColorEverywhere | Role colours for mentions in chat and for the people in voice channels too. |
@@ -865,7 +867,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   test servers listed there (a few dozen small UDP packets), so calls start in the region that
   answers fastest. No token or account data goes with it
 - jsDelivr, for the emoji images: Discord's own (Twemoji), or those of the Emoji Style you pick in
-  Settings → Appearance (it sees your IP address and which emoji are drawn)
+  Settings → Appearance (it sees your IP address and which emoji are drawn). When it can't be
+  reached, they come from fastly.jsdelivr.net, unpkg.com or raw.githubusercontent.com, which then
+  see the same
 - Discord's list of harmful sites, a file on its CDN, when the "Leaving RustCord" window opens
   and at most once a day. The link is looked up in it on your PC
 - the hosts of images, link previews and media players in messages (YouTube, Spotify, Twitch,
@@ -910,8 +914,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   the Translate plugin, the first time you translate from or into a language: it downloads that
   language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification
   model), which RustCord checks against the SHA-256 built into it.
-  The server sees your IP address and which language; messages are translated on your PC and
-  never sent.
+  The server sees your IP address and which language; messages are translated on your PC and never
+  sent, unless you pick MyMemory and Google Translate in the plugin's settings, which then get the
+  texts you translate (api.mymemory.translated.net and translate.googleapis.com).
 - USRBG (usrbg.is-hardly.online), **only while** the USRBG plugin is on: RustCord downloads
   the public list of USRBG user banners when the plugin starts (and again if it is switched off
   and on), then loads the banners it shows from the same host. The requests carry no Discord

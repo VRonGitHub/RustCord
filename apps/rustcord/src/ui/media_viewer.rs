@@ -177,11 +177,16 @@ impl RustCord {
         let pending = v.image.starts_with("bytes://upload/");
         let http = v.link.starts_with("https://") || v.link.starts_with("http://");
 
+        // (In High Performance Mode a GIF plays while you point at it, where
+        // it was last drawn.)
+        let place_id = egui::Id::new("media_viewer_place");
+        let pointed_at = ctx.data(|d| d.get_temp::<Rect>(place_id)).zip(ctx.input(|i| i.pointer.hover_pos())).is_some_and(|(place, at)| place.contains(at));
+        let play = super::animating() || super::gif_plays_now(pointed_at);
         let uri = v
             .video
             .as_deref()
-            .and_then(|clip| crate::video::current_frame(ctx, clip, super::animating()))
-            .unwrap_or_else(|| super::anim(&v.image));
+            .and_then(|clip| crate::video::current_frame(ctx, clip, play))
+            .unwrap_or_else(|| super::anim_if(&v.image, play));
         let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
             _ => v.size.map(|(w, h)| vec2(w, h)),
@@ -214,7 +219,9 @@ impl RustCord {
                         }
                     };
                     let min = pos2(place(size.x, screen.left(), screen.right(), at.x), place(size.y, screen.top(), screen.bottom(), at.y));
-                    egui::Image::new(uri.clone()).paint_at(ui, Rect::from_min_size(min, size));
+                    let rect = Rect::from_min_size(min, size);
+                    egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    ui.data_mut(|d| d.insert_temp(place_id, rect));
                     if scrim.clicked() {
                         zoom = 0.0;
                     }
@@ -226,6 +233,7 @@ impl RustCord {
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
                     egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    ui.data_mut(|d| d.insert_temp(place_id, rect));
                     let lens = self.rencord.enabled("ImageZoom").is_some();
                     let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });
                     // The right button over text picks it straight away; a

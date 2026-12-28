@@ -85,7 +85,7 @@ fn user(id: u64) -> Value {
         // (avatars stay Discord's defaults in the demo)
         FERRIS => ("ferris", "Ferris", false, "0004"),
         CLIPPY => ("clippy", "Clippy", false, "0003"),
-        CORRO => ("corro", "Corro the Unsafe Rusturchin", false, "0005"),
+        CORRO => ("corro", "Corro ❤️ the Unsafe Rusturchin", false, "0005"),
         BOT => ("rencord-bot", "Rencord Bot", true, "0002"),
         SYSTEM => ("discord", "Discord", false, "0000"),
         SUGGESTED => ("gopher", "Gopher", false, "0002"),
@@ -198,7 +198,7 @@ const ROLES: &[(u64, u64, &str, u32, i32, Option<&str>)] = &[
 const MORE_ROLES: &[(u64, &str, u32)] = &[
     (201, "Borrow Checker", 0x5865F2),
     (202, "Lifetime Member", 0x1ABC9C),
-    (203, "Nightly", 0x9B59B6),
+    (203, "Nightly 🌙", 0x9B59B6),
     (204, "Macro Wizard", 0xE91E63),
     (205, "Async", 0x3498DB),
     (206, "no_std", 0),
@@ -224,7 +224,7 @@ fn roles_json(guild: u64) -> Value {
     Value::Array(roles)
 }
 
-fn member_roles(author: u64, guild: u64) -> Vec<String> {
+fn first_roles(author: u64, guild: u64) -> Vec<String> {
     let index = match author {
         FERRIS => 0,
         CLIPPY => 1,
@@ -238,6 +238,23 @@ fn member_roles(author: u64, guild: u64) -> Vec<String> {
         roles.extend(MORE_ROLES[..10].iter().map(|(id, ..)| id.to_string()));
     }
     roles
+}
+
+/// The roles given and taken since the demo began, by member.
+static MEMBER_ROLES: std::sync::Mutex<std::collections::BTreeMap<u64, Vec<String>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The roles a member has by now.
+fn member_roles(id: u64, guild: u64) -> Vec<String> {
+    let changed = MEMBER_ROLES.lock().unwrap_or_else(|e| e.into_inner());
+    changed.get(&id).filter(|_| guild == G_RUST).cloned().unwrap_or_else(|| first_roles(id, guild))
+}
+
+/// A member of the first server with the roles they have by now, or get.
+fn member_now(id: u64, get: Option<Vec<String>>) -> Value {
+    if let Some(roles) = get {
+        MEMBER_ROLES.lock().unwrap_or_else(|e| e.into_inner()).insert(id, roles);
+    }
+    json!({ "guild_id": G_RUST.to_string(), "user": user(id), "roles": member_roles(id, G_RUST), "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) })
 }
 
 /// Starting reactions on some scripted messages.
@@ -1158,7 +1175,7 @@ fn clippy_spotify() -> Value {
 /// Ferris' music: every line of it is too long for its card.
 fn ferris_song() -> Value {
     let start = crate::app::now_ms() - 95_000;
-    json!({ "type": 2, "name": "YouTube Music on the Kitchen Radio", "details": "The Crab Who Borrowed Everything and Gave It All Back Before the Scope Ended",
+    json!({ "type": 2, "name": "YouTube Music on the Kitchen Radio", "details": "The Crab 🦀 Who Borrowed Everything and Gave It All Back Before the Scope Ended",
         "state": "Ferris and the Lifetimes, The Borrow Checkers, Clippy", "timestamps": { "start": start, "end": start + 421_000 } })
 }
 
@@ -1676,7 +1693,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
             }
             Command::LoadCachedMessages { .. } => {}
-            Command::FetchMessages { channel, page, size } => {
+            Command::FetchMessages { channel, page, size, request } => {
                 let (em, state) = (em.clone(), state.clone());
                 // (Dev aid: RUSTCORD_DEMO_HISTORY_MS slows older pages down, to
                 // watch the stand-in messages while they load.)
@@ -1687,7 +1704,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     let found = if blank() { Vec::new() } else { history_page(channel.0, page, size) };
                     found.iter().for_each(|v| state.remember(v));
                     let msgs: Vec<Message> = found.iter().filter_map(|v| Message::deserialize(v).ok()).collect();
-                    em.emit(Event::Messages { channel, page, size, result: Ok(msgs) });
+                    em.emit(Event::Messages { channel, page, size, request, result: Ok(msgs) });
                 });
             }
             Command::FetchBytes(url) if url.starts_with("https://cdn.discordapp.com/soundboard-sounds/") => {
@@ -1899,8 +1916,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::RequestMembers { guild, users, .. } if !blank() => {
                 let (found, gone): (Vec<_>, Vec<_>) = users.iter().map(|id| (id, unseen_members().into_iter().find(|m| m["user"]["id"] == id.to_string()))).partition(|(_, m)| m.is_some());
-                let found: Vec<Value> = found.into_iter().filter_map(|(_, m)| m).collect();
-                // (The members the list shows are left out: they're known.)
+                let mut found: Vec<Value> = found.into_iter().filter_map(|(_, m)| m).collect();
+                let listed = [FERRIS, CLIPPY, CORRO, BOT].into_iter().filter(|id| guild.0 == G_RUST && users.contains(&Id(*id)));
+                found.extend(listed.map(|id| member_now(id, None)));
                 let gone: Vec<String> = gone.into_iter().map(|(id, _)| id.to_string()).filter(|id| id.len() >= 17).collect();
                 dispatch(&em, "GUILD_MEMBERS_CHUNK", json!({ "guild_id": guild.to_string(), "members": found, "not_found": gone, "chunk_index": 0, "chunk_count": 1 }));
             }
@@ -2229,12 +2247,12 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::Api { tag, path, body: None, .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/member-ids") => {
                 sleep(Duration::from_millis(400)).await;
                 let role = path.split('/').nth(4).unwrap_or_default();
-                let with: Vec<String> = [FERRIS, CLIPPY, CORRO, BOT].into_iter().filter(|u| member_roles(*u, G_RUST).iter().any(|r| r == role)).map(|u| u.to_string()).collect();
+                let with: Vec<String> = [FERRIS, CLIPPY, CORRO, BOT].into_iter().filter(|u| member_now(*u, None)["roles"].as_array().is_some_and(|roles| roles.iter().any(|r| r == role))).map(|u| u.to_string()).collect();
                 em.emit(Event::Api { tag, result: Ok(json!(with)) });
             }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/roles/member-counts") => {
                 let mut counts = serde_json::Map::new();
-                for role in [FERRIS, CLIPPY, CORRO, BOT].into_iter().flat_map(|u| member_roles(u, G_RUST)) {
+                for role in [FERRIS, CLIPPY, CORRO, BOT].into_iter().flat_map(|u| Vec::<String>::deserialize(&member_now(u, None)["roles"]).unwrap_or_default()) {
                     let n = counts.get(&role).and_then(Value::as_u64).unwrap_or(0);
                     counts.insert(role, json!(n + 1));
                 }
@@ -2246,9 +2264,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let role = path.split('/').nth(4).unwrap_or_default();
                 let members: serde_json::Map<String, Value> = body["member_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|id| {
                     let user_id = id.parse().unwrap_or_default();
-                    let mut roles = member_roles(user_id, G_RUST);
+                    let mut roles = Vec::<String>::deserialize(&member_now(user_id, None)["roles"]).unwrap_or_default();
                     roles.push(role.to_string());
-                    (id.to_string(), json!({ "guild_id": G_RUST.to_string(), "user": user(user_id), "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) }))
+                    (id.to_string(), member_now(user_id, Some(roles)))
                 }).collect();
                 sleep(Duration::from_millis(200)).await;
                 em.emit(Event::Api { tag, result: Ok(Value::Object(members.clone())) });
@@ -2258,7 +2276,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // answered, and echoed by the "gateway".
             Command::Api { tag, method, path, body: Some(body) } if method == reqwest::Method::PATCH && path.starts_with(&format!("/guilds/{G_RUST}/members/")) && body.get("roles").is_some() => {
                 let id: u64 = path.rsplit('/').next().and_then(|id| id.parse().ok()).unwrap_or_default();
-                let member = json!({ "guild_id": G_RUST.to_string(), "user": user(id), "roles": body["roles"], "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) });
+                let member = member_now(id, Vec::deserialize(&body["roles"]).ok());
                 sleep(Duration::from_millis(200)).await;
                 em.emit(Event::Api { tag, result: Ok(member.clone()) });
                 dispatch(&em, "GUILD_MEMBER_UPDATE", member);
@@ -2411,7 +2429,9 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::Relationship { user: who, add, .. } => {
                 if add {
-                    dispatch(&em, "RELATIONSHIP_ADD", json!({ "id": who.to_string(), "type": 1, "user": user(who.0) }));
+                    // (Who asked first is a friend now; anyone else has to answer.)
+                    let asked = [CORRO, 900000000000000601, 900000000000000602].contains(&who.0);
+                    dispatch(&em, "RELATIONSHIP_ADD", json!({ "id": who.to_string(), "type": if asked { 1 } else { 4 }, "user": user(who.0) }));
                 } else {
                     dispatch(&em, "RELATIONSHIP_REMOVE", json!({ "id": who.to_string(), "type": 1 }));
                 }
