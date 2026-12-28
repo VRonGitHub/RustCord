@@ -1115,6 +1115,8 @@ fn load_client_identity() {
 /// worth nothing afterwards. `done` hears when Discord has answered (or
 /// couldn't be reached).
 async fn end_session(http: Http, done: Option<std::sync::mpsc::Sender<()>>) {
+    // (No READY comes any more for what still waits for one.)
+    http.stop_waiting();
     match tokio::time::timeout(std::time::Duration::from_secs(8), http.logout()).await {
         _ if http.login_refused() => log::info!("logout: Discord had already ended this login"),
         Ok(Ok(())) => log::info!("logout: the session was ended at Discord"),
@@ -1353,7 +1355,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     h.abort();
                 }
                 em = base.for_session(session);
-                http = Http::new(Some(token.clone()));
+                http = Http::for_session(token.clone());
                 new_ack_session(&mut ack_queue, &mut ack_token);
                 status_saves = Default::default();
                 // The last account's Spotify token and track aren't this one's,
@@ -1422,22 +1424,41 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     presence.lock().map(|mut p| p.start(gtx.clone(), move || em.emit(Event::CustomStatusExpired))).unwrap_or_default()
                 };
                 let (em2, http2, presence2, regions2) = (em.clone(), http.clone(), presence.clone(), regions.clone());
+                let spotify2 = spotify_token.clone();
                 tokio::spawn(async move {
                     log::info!("gateway: connecting");
-                    let emit = move |e: GatewayEvent| {
+                    let emit = move |mut e: GatewayEvent| {
                         // Discord retires the old login as it hands over the new
                         // one: every request from here on sends the new one, not
                         // only those after the app has heard of it.
                         match &e {
                             GatewayEvent::TokenRefreshed(token) => http2.set_token(token.clone()),
                             GatewayEvent::Connected => http2.set_session_live(true),
-                            GatewayEvent::Connecting | GatewayEvent::Disconnected { .. } | GatewayEvent::AuthFailed | GatewayEvent::Fatal(_) => http2.set_session_live(false),
+                            GatewayEvent::Connecting | GatewayEvent::Disconnected { .. } | GatewayEvent::Fatal(_) => http2.set_session_live(false),
+                            GatewayEvent::AuthFailed => {
+                                http2.set_session_live(false);
+                                http2.login_over();
+                            }
                             GatewayEvent::Dispatch { .. } => {}
                         }
-                        if let GatewayEvent::Dispatch { name, data } = &e {
-                            if name == "READY" {
-                                settings_from_ready(data, &presence2, &http2, &em2);
-                                regions2.on_connection_open(http2.plain_client().clone());
+                        if let GatewayEvent::Dispatch { name, data } = &mut e {
+                            match name.as_str() {
+                                "READY" => {
+                                    // (Taken out: they hold tokens, and the app
+                                    // keeps READY on disk for the next start.)
+                                    http2.know_connections(data.as_object_mut().and_then(|d| d.remove("connected_accounts")));
+                                    settings_from_ready(data, &presence2, &http2, &em2);
+                                    regions2.on_connection_open(http2.plain_client().clone());
+                                }
+                                // An account was linked, unlinked or changed
+                                // (such as "Display Spotify as your status").
+                                "USER_CONNECTIONS_UPDATE" => {
+                                    http2.know_connections(None);
+                                    if let Ok(mut c) = spotify2.lock() {
+                                        *c = None;
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         em2.emit(Event::Gateway(e));

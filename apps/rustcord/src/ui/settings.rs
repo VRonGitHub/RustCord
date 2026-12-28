@@ -872,12 +872,29 @@ pub(super) fn nav_icon(ui: &Ui, name: &str, c: egui::Pos2, color: Color32) {
     }
 }
 
+/// What `key` of the older settings (`/users/@me/settings`) is in the newer
+/// ones, which READY brings: Discord's website reads them there and never asks
+/// for the older, so RustCord doesn't either until a page of Settings changes
+/// one. `None`: they aren't here yet, or don't hold it.
+fn newer_setting(settings: &discord::settings_proto::RawSettings, key: &str) -> Option<bool> {
+    let path: &[u64] = match key {
+        "gif_auto_play" => &[6, 11],
+        "render_embeds" => &[6, 12],
+        "render_reactions" => &[6, 13],
+        "animate_emoji" => &[6, 14],
+        "show_current_game" => &[11, 3],
+        _ => return None,
+    };
+    // (One that was never changed isn't in them: all of these start as on.)
+    (!settings.is_empty()).then(|| settings.bool(path).unwrap_or(true))
+}
+
 impl RustCord {
     /// A boolean from your Discord settings (`default` until they've loaded).
     pub fn discord_setting(&self, key: &str, default: bool) -> bool {
         match self.api_results.get("us:settings") {
             Some(Ok(v)) => v.get(key).and_then(Value::as_bool).unwrap_or(default),
-            _ => default,
+            _ => newer_setting(&self.account_proto, key).unwrap_or(default),
         }
     }
 
@@ -5125,5 +5142,27 @@ fn plan_name(plan: &str) -> &'static str {
         "590665532894740483" => "Server Boost Monthly",
         "590665538238152709" => "Server Boost Yearly",
         _ => "Subscription",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::newer_setting;
+    use discord::settings_proto::{Leaf, RawSettings};
+
+    /// The older settings' switches, read from the newer ones as Discord's
+    /// website does: on until changed, unknown until they have arrived.
+    #[test]
+    fn switches_are_read_from_the_newer_settings() {
+        let mut settings = RawSettings::default();
+        assert_eq!(newer_setting(&settings, "render_embeds"), None);
+        settings.set(&[6, 12], Leaf::BoolValue(false)).unwrap();
+        settings.set(&[11, 3], Leaf::BoolValue(false)).unwrap();
+        assert_eq!(newer_setting(&settings, "render_embeds"), Some(false));
+        assert_eq!(newer_setting(&settings, "show_current_game"), Some(false));
+        for key in ["render_reactions", "gif_auto_play", "animate_emoji"] {
+            assert_eq!(newer_setting(&settings, key), Some(true), "{key}");
+        }
+        assert_eq!(newer_setting(&settings, "locale"), None);
     }
 }

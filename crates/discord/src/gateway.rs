@@ -558,6 +558,9 @@ mod ready_lite {
             "resume_gateway_url", "auth_token",
             // The account's experiment variants (what the Nitro Home shows).
             "apex_experiments",
+            // Your linked accounts (is Spotify among them?). They hold tokens:
+            // the app takes them out before READY is kept for the next start.
+            "connected_accounts",
         ],
         nested: &[("guilds", &GUILD)],
         as_text: &[],

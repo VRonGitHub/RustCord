@@ -1366,11 +1366,12 @@ impl RustCord {
         self.backend.send(Command::MusicRichPresence { config: wanted });
     }
 
-    /// Discord's "Share my activity" is on, as far as is known: not until the
-    /// account's settings have arrived (READY doesn't carry them), so a game
-    /// already running at start-up isn't shown while the answer is on its way.
+    /// Discord's "Share my activity" is on, as far as is known: not until this
+    /// session's settings have arrived (READY brings them), so a game already
+    /// running at start-up isn't shown on the strength of last time's.
     pub fn sharing_activity(&self) -> bool {
-        !self.do_not_track() && matches!(self.api_results.get("us:settings"), Some(Ok(_))) && self.discord_setting("show_current_game", true)
+        let known = self.demo || (self.gateway_session.is_some() && !self.account_proto.is_empty());
+        known && !self.do_not_track() && self.discord_setting("show_current_game", true)
     }
 
     /// Rencord's DoNotTrack is on: nothing about your activity is looked up or shared.
@@ -1495,11 +1496,6 @@ impl RustCord {
         }
         if self.rpc_due.is_some_and(|due| due <= Instant::now()) {
             self.sync_rpc_presence();
-        }
-        // Your settings didn't load (see `sharing_activity`): ask again. (The
-        // answer sets the next try, or clears it.)
-        if self.conn == crate::app::ConnState::Online && self.settings_retry.is_some_and(|(at, _)| at <= Instant::now()) && !self.api_busy("us:settings") {
-            self.api("us:settings", reqwest::Method::GET, "/users/@me/settings", None);
         }
     }
 

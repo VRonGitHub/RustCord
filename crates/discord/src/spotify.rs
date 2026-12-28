@@ -6,6 +6,8 @@
 //!
 //! The token is asked of Discord once and kept for 45 minutes (it lasts an
 //! hour), so controlling Spotify adds almost nothing to Discord's traffic.
+//! Whether Spotify is connected at all is known from READY, as on Discord's
+//! website: without it nothing is asked.
 
 use crate::http::Http;
 use crate::reqlog;
@@ -19,9 +21,18 @@ const API: &str = "https://api.spotify.com/v1";
 /// A cached token is used this long (Spotify's last an hour).
 const TOKEN_FOR: Duration = Duration::from_secs(45 * 60);
 
-/// Your Spotify account ID and Discord's token for it, and when it came.
+/// What is kept of your Spotify connection, in memory only.
 #[derive(Default)]
-pub(crate) struct TokenCache(Mutex<Option<(String, String, Instant)>>);
+pub(crate) struct TokenCache {
+    /// Your Spotify account ID and Discord's token for it, and when it came.
+    token: Mutex<Option<(String, String, Instant)>>,
+    /// Your linked accounts as Discord listed them last (`None`: not known,
+    /// or changed since).
+    linked: Mutex<Option<Value>>,
+    /// One look at a time: your status and the controller both want the token
+    /// at a start, and one request is enough for the two.
+    turn: tokio::sync::Mutex<()>,
+}
 
 /// Something to tell your Spotify to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -128,17 +139,43 @@ impl Command {
 }
 
 impl Http {
+    /// Your linked accounts, as READY lists them (where Discord web has them
+    /// from). `None`: they changed (USER_CONNECTIONS_UPDATE), so they are
+    /// asked for when next needed, and the token may be another account's.
+    pub fn know_connections(&self, list: Option<Value>) {
+        if list.is_none() {
+            self.forget_spotify_token();
+        }
+        if let Ok(mut linked) = self.spotify.linked.lock() {
+            *linked = list.filter(Value::is_array);
+        }
+    }
+
+    /// Your Spotify connection, if you have one. (Callers hold `turn`.)
+    async fn spotify_connection(&self) -> Result<Option<Value>> {
+        let known = self.spotify.linked.lock().ok().and_then(|l| l.clone());
+        let list = match known {
+            Some(list) => list,
+            None => {
+                let list = self.request(Method::GET, "/users/@me/connections", None).await?;
+                self.know_connections(Some(list.clone()));
+                list
+            }
+        };
+        Ok(list.as_array().and_then(|a| a.iter().find(|c| c["type"] == "spotify")).cloned())
+    }
+
     /// Your Spotify account ID and Discord's token for it (cached).
     async fn spotify_token(&self) -> Result<(String, String)> {
-        if let Some((id, token, at)) = self.spotify.0.lock().ok().and_then(|c| c.clone()) {
+        let _turn = self.spotify.turn.lock().await;
+        if let Some((id, token, at)) = self.spotify.token.lock().ok().and_then(|c| c.clone()) {
             if at.elapsed() < TOKEN_FOR {
                 return Ok((id, token));
             }
         }
-        let conns = self.request(Method::GET, "/users/@me/connections", None).await?;
-        let spotify = conns
-            .as_array()
-            .and_then(|a| a.iter().find(|c| c["type"] == "spotify"))
+        let spotify = self
+            .spotify_connection()
+            .await?
             .ok_or_else(|| anyhow!("Connect Spotify to your account first (Settings → Connections)."))?;
         let id = spotify["id"].as_str().unwrap_or_default().to_string();
         let token = match self.request(Method::GET, &format!("/users/@me/connections/spotify/{id}/access-token"), None).await {
@@ -147,14 +184,14 @@ impl Http {
         }
         .or_else(|| spotify["access_token"].as_str().map(String::from))
         .ok_or_else(|| anyhow!("Discord didn't give a Spotify token. Reconnect Spotify in Settings → Connections."))?;
-        if let Ok(mut c) = self.spotify.0.lock() {
+        if let Ok(mut c) = self.spotify.token.lock() {
             *c = Some((id.clone(), token.clone(), Instant::now()));
         }
         Ok((id, token))
     }
 
     fn forget_spotify_token(&self) {
-        if let Ok(mut c) = self.spotify.0.lock() {
+        if let Ok(mut c) = self.spotify.token.lock() {
             *c = None;
         }
     }
@@ -207,8 +244,11 @@ impl Http {
     /// The token for showing what you listen to: `None` when Spotify isn't connected or
     /// its connection has "Display Spotify as your status" switched off.
     pub async fn spotify_status_token(&self) -> Result<Option<String>> {
-        let conns = self.request(Method::GET, "/users/@me/connections", None).await?;
-        let Some(spotify) = conns.as_array().and_then(|a| a.iter().find(|c| c["type"] == "spotify")) else { return Ok(None) };
+        let found = {
+            let _turn = self.spotify.turn.lock().await;
+            self.spotify_connection().await?
+        };
+        let Some(spotify) = found else { return Ok(None) };
         if spotify["show_activity"].as_bool() == Some(false) || spotify["revoked"].as_bool() == Some(true) {
             return Ok(None);
         }
@@ -335,6 +375,27 @@ fn playlists_from(v: &Value) -> Vec<(Playlist, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// READY says whether Spotify is connected: nothing is asked for it.
+    #[tokio::test]
+    async fn linked_accounts_come_from_ready() {
+        let http = Http::new(None);
+        http.know_connections(Some(json!([{ "type": "twitch", "id": "1" }])));
+        assert!(http.spotify_connection().await.unwrap().is_none());
+        assert_eq!(http.spotify_status_token().await.unwrap(), None);
+        // "Display Spotify as your status" is off, or the link has ended: no token is wanted.
+        for off in [json!({ "type": "spotify", "id": "me", "show_activity": false }), json!({ "type": "spotify", "id": "me", "show_activity": true, "revoked": true })] {
+            http.know_connections(Some(json!([{ "type": "twitch", "id": "1" }, off])));
+            assert_eq!(http.spotify_connection().await.unwrap().unwrap()["id"], "me");
+            assert_eq!(http.spotify_status_token().await.unwrap(), None);
+        }
+        // A token that is kept serves both; it goes when the accounts change.
+        *http.spotify.token.lock().unwrap() = Some(("me".into(), "secret".into(), Instant::now()));
+        http.know_connections(Some(json!([{ "type": "spotify", "id": "me", "show_activity": true }])));
+        assert_eq!(http.spotify_status_token().await.unwrap().as_deref(), Some("secret"));
+        http.know_connections(None);
+        assert!(http.spotify.token.lock().unwrap().is_none() && http.spotify.linked.lock().unwrap().is_none());
+    }
 
     #[test]
     fn reads_spotifys_player_answer() {

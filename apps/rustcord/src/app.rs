@@ -816,9 +816,6 @@ pub struct RustCord {
     /// When settings being typed are put in the presence (CustomRPC's, MusicRichPresence's).
     pub custom_rpc_due: Option<Instant>,
     pub music_presence_due: Option<(rencord::plugins::music_rich_presence::Config, Instant)>,
-    /// Your Discord settings didn't load: when to ask again, and how many
-    /// tries failed (activity isn't shared until they're known).
-    pub settings_retry: Option<(Instant, u32)>,
     /// Detect Running Games (Settings → Experimental) and Registered Games.
     pub games: crate::games::Games,
     /// Whose Recent Activity the full profile last asked for, and when.
@@ -1419,7 +1416,6 @@ impl RustCord {
             custom_rpc_sent: None,
             custom_rpc_due: None,
             music_presence_due: None,
-            settings_retry: None,
             games: if demo { crate::demo::games() } else { Default::default() },
             outbox_asked: None,
             auto_status_seen: false,
@@ -2335,7 +2331,6 @@ impl RustCord {
         self.relationship_undo.clear();
         self.poll_undo.clear();
         self.reopening.clear();
-        self.settings_retry = None;
         // (A join Discord stopped was this account's, and so was the rest.)
         self.invites.stopped_at = None;
         self.risky = None;
@@ -2802,11 +2797,6 @@ impl RustCord {
                     self.nitro = Some(result.clone().and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())));
                 }
                 let settings = tag == "us:settings";
-                if settings {
-                    // Asked again later, waiting longer each time (30 s up to 10 min).
-                    let tries = if result.is_err() { self.settings_retry.map_or(0, |(_, n)| n) + 1 } else { 0 };
-                    self.settings_retry = (tries > 0).then(|| (Instant::now() + Duration::from_secs(30 << tries.min(5).saturating_sub(1)).min(Duration::from_secs(600)), tries));
-                }
                 if tag.starts_with("apps:") || matches!(tag.as_str(), "us:connections" | "spotify:playlists") {
                     self.compose.command_picker = None;
                 }
@@ -3019,7 +3009,6 @@ impl RustCord {
                 // Rich Presence: who games talk to, Discord's "share my activity"
                 // setting, and (after a fresh session) the games' activities again.
                 self.serve_rpc();
-                self.api_get_once("us:settings", "/users/@me/settings");
                 self.start_registry(false);
                 self.rpc_sent = None;
                 self.games.sent = None;
@@ -4857,6 +4846,11 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// does while you're looking at it, and a thread open beside it the same
     /// way.
     fn auto_ack(&mut self) {
+        // (Nothing is read before READY says what is unread: last time's
+        // picture of it is on screen until then.)
+        if !self.demo && self.gateway_session.is_none() {
+            return;
+        }
         for ch in [self.current_channel, self.split_thread()].into_iter().flatten() {
             if self.reading(ch) {
                 self.send_read_mark(ch, false);
@@ -4901,8 +4895,9 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if !self.facing(ch) {
             return false;
         }
-        // (Not while reading history a jump left short of the newest message.)
-        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
+        // (Not while reading history a jump left short of the newest message,
+        // nor while last time's page is shown and the new one is on its way.)
+        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer && !cm.from_cache && !cm.stale) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
             return false;
         }
         // Scrolled up reading history: Discord marks it read only once you're

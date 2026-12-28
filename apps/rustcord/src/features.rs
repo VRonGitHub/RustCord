@@ -2384,10 +2384,6 @@ impl RustCord {
     pub fn warm_up(&mut self) {
         // Favourite GIFs and sticker use, for the expression picker.
         self.want_frecency();
-        // Your Discord settings (embeds, reactions, animated emoji…).
-        if !self.demo {
-            self.api_get_once("us:settings", "/users/@me/settings");
-        }
     }
 
     /// Run the debounced search once typing pauses (250 ms, Discord web's

@@ -99,7 +99,14 @@ struct LoginState {
     refused: std::sync::atomic::AtomicBool,
     /// Told once, when that happens.
     on_refused: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Requests wait for the session's READY (see [`Http::for_session`]).
+    waiting: std::sync::atomic::AtomicBool,
+    /// It came, or isn't waited for any more.
+    ready: tokio::sync::Notify,
 }
+
+/// How long a new session's requests wait for the gateway's READY.
+const READY_WITHIN: Duration = Duration::from_secs(10);
 
 /// Discord's answer to a login it no longer takes: 401 with error code 0
 /// (`{"message": "401: Unauthorized", "code": 0}`). Other 401s ask for
@@ -1224,6 +1231,40 @@ impl Http {
         Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
     }
 
+    /// The client of a session whose gateway is about to connect. As on
+    /// Discord's website, nothing is asked of the API before its READY, which
+    /// may bring a new login token too: a request made sooner (the chat that
+    /// was open last time is on screen at once) goes out with it. A gateway
+    /// that can't be reached holds them up for [`READY_WITHIN`] at most.
+    pub fn for_session(token: String) -> Self {
+        let http = Self::new(Some(token));
+        http.login.waiting.store(true, std::sync::atomic::Ordering::SeqCst);
+        http
+    }
+
+    /// Wait for READY, where that is wanted (see [`Http::for_session`]).
+    async fn until_ready(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.login.waiting.load(SeqCst) {
+            return;
+        }
+        let ready = self.login.ready.notified();
+        tokio::pin!(ready);
+        // (Listening before the second look: a READY in between isn't missed.)
+        ready.as_mut().enable();
+        if self.login.waiting.load(SeqCst) && tokio::time::timeout(READY_WITHIN, ready).await.is_err() {
+            log::info!("http: no READY within {} s; requests go out without it", READY_WITHIN.as_secs());
+            self.stop_waiting();
+        }
+    }
+
+    /// Requests don't wait for READY any more (see [`Http::for_session`]).
+    pub fn stop_waiting(&self) {
+        if self.login.waiting.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.login.ready.notify_waiters();
+        }
+    }
+
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
     /// this client and every copy of it send the new one from now on.
     pub fn set_token(&self, token: String) {
@@ -1239,6 +1280,16 @@ impl Http {
     /// mean Discord has retired the token READY is bringing a new one for.
     pub fn set_session_live(&self, live: bool) {
         self.login.live.store(live, std::sync::atomic::Ordering::Relaxed);
+        if live {
+            self.stop_waiting();
+        }
+    }
+
+    /// The gateway refused the login: this client sends nothing more with it,
+    /// and what still waited for READY fails at once.
+    pub fn login_over(&self) {
+        self.login.refused.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.stop_waiting();
     }
 
     /// `f` runs once, when Discord refuses this client's login.
@@ -1305,6 +1356,9 @@ impl Http {
     /// The request behind `request_with`; `held` is how long the caller
     /// already waited before it (history pacing), for the Request Log.
     async fn send_json(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)], held: Duration) -> Result<Value> {
+        let asked = Instant::now();
+        self.until_ready().await;
+        let held = held + asked.elapsed();
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&method, path);
         let (body, place) = posted_in_chat(&method, path, body);
@@ -1410,6 +1464,7 @@ impl Http {
     /// plus one file part named `file`.
     pub async fn upload_form(&self, path: &str, fields: &[(String, String)], file: (String, Vec<u8>, String)) -> Result<Value> {
         use wreq::multipart::{Form, Part};
+        self.until_ready().await;
         let url = format!("{API_BASE}{path}");
         let route = ratelimit::route_key(&Method::POST, path);
         guard::note(&Method::POST, path, None);
@@ -1453,6 +1508,7 @@ impl Http {
     /// One request, no retries, answered whatever the status: (status, body).
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
+        self.until_ready().await;
         let (token, live) = self.authorization()?;
         let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
         if let Some(token) = &token {
@@ -2653,6 +2709,47 @@ mod tests {
         assert_eq!(held.token().as_deref(), Some("new"));
         // Another session's client keeps its own.
         assert_eq!(Http::new(Some("other".into())).token().as_deref(), Some("other"));
+    }
+
+    /// As on Discord's website, a new session's requests wait for READY, and
+    /// go out with the login token it brought.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_sessions_requests_wait_for_ready() {
+        let http = Http::for_session("old".into());
+        let early = {
+            let http = http.clone();
+            tokio::spawn(async move {
+                http.until_ready().await;
+                http.token()
+            })
+        };
+        tokio::time::sleep(READY_WITHIN / 2).await;
+        assert!(!early.is_finished());
+        http.set_token("new".into());
+        http.set_session_live(true);
+        assert_eq!(early.await.unwrap().as_deref(), Some("new"));
+
+        // Once is enough: nothing waits while the gateway reconnects, and
+        // clients without a gateway never do.
+        let start = tokio::time::Instant::now();
+        http.set_session_live(false);
+        http.until_ready().await;
+        Http::new(Some("other".into())).until_ready().await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        // A gateway that can't be reached holds them up only so long.
+        let http = Http::for_session("tok".into());
+        http.until_ready().await;
+        assert_eq!(start.elapsed(), READY_WITHIN);
+        http.until_ready().await;
+        assert_eq!(start.elapsed(), READY_WITHIN);
+
+        // A login the gateway refuses isn't used for what waited.
+        let http = Http::for_session("dead".into());
+        http.login_over();
+        http.until_ready().await;
+        assert!(http.authorization().is_err());
+        assert_eq!(start.elapsed(), READY_WITHIN);
     }
 
     /// Discord's plain 401 ends the login once the session is up, and from
