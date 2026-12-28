@@ -606,28 +606,76 @@ fn composer_atoms(text: &str, picked: &[crate::features::PickedMention]) -> Vec<
 
 /// An emoji or a mention pill is one thing to the keyboard, like Discord:
 /// Backspace / Delete beside one removes all of it (an emoji is `<:name:id>`,
-/// or several code points, underneath), not one character of it. For the
-/// focused box `id`, before it draws; returns where its caret was.
+/// or several code points, underneath), not one character of it, and Ctrl
+/// with them takes the text up to it, never a piece of it. For the focused
+/// box `id`, before it draws; returns where its caret was.
 fn delete_whole_atom(ui: &Ui, id: egui::Id, text: &mut String, picked: &[crate::features::PickedMention]) -> Option<egui::text::CCursorRange> {
     let caret = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())?;
-    if caret.primary.index != caret.secondary.index {
+    if caret.primary.index != caret.secondary.index || !ui.input(|i| i.key_pressed(Key::Backspace) || i.key_pressed(Key::Delete)) {
         return Some(caret);
     }
     let at = caret.primary.index;
     let atoms = composer_atoms(text, picked);
     for (key, back) in [(Key::Backspace, true), (Key::Delete, false)] {
-        let hit = atoms.iter().find(|(s, n)| *n > 1 && if back { *s < at && at <= s + n } else { *s <= at && at < s + n });
-        let Some(&(s, n)) = hit else { continue };
-        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
-            text.replace_range(char_to_byte(text, s)..char_to_byte(text, s + n), "");
+        let (word, part) = (atom_deletion(text, &atoms, at, back, true), atom_deletion(text, &atoms, at, back, false));
+        // (Ctrl, or ⌥ on macOS, for a word. ⌘ takes the whole line, which has no piece of an emoji.)
+        let gone = ui.input_mut(|i| match (word, part) {
+            (Some(r), _) if i.consume_key(Modifiers::CTRL, key) || i.modifiers.alt && i.consume_key(Modifiers::NONE, key) => Some(r),
+            (_, Some(r)) if i.consume_key(Modifiers::NONE, key) => Some(r),
+            _ => None,
+        });
+        if let Some(gone) = gone {
+            text.replace_range(char_to_byte(text, gone.start)..char_to_byte(text, gone.end), "");
             if let Some(mut st) = TextEdit::load_state(ui.ctx(), id) {
-                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(s))));
+                st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(gone.start))));
                 st.store(ui.ctx(), id);
             }
             break;
         }
     }
     Some(caret)
+}
+
+/// The characters Backspace (`back`) or Delete removes at `at` because of one
+/// of the `atoms`: the atom beside the caret, or, by `word`, the text up to
+/// the next atom when the word would reach into it. None where the text box's
+/// own rule is right.
+fn atom_deletion(text: &str, atoms: &[(usize, usize)], at: usize, back: bool, word: bool) -> Option<std::ops::Range<usize>> {
+    use egui::text_selection::text_cursor_state::{ccursor_next_word, ccursor_previous_word};
+    let atoms = || atoms.iter().filter(|(_, n)| *n > 1);
+    if let Some(&(s, n)) = atoms().find(|(s, n)| if back { *s < at && at <= s + n } else { *s <= at && at < s + n }) {
+        return Some(s..s + n);
+    }
+    let caret = egui::text::CCursor::new(at);
+    if !word {
+        None
+    } else if back {
+        let edge = atoms().map(|(s, n)| s + n).filter(|e| *e < at).max()?;
+        (ccursor_previous_word(text, caret).index < edge).then_some(edge..at)
+    } else {
+        let edge = atoms().map(|(s, _)| *s).filter(|s| *s > at).min()?;
+        (ccursor_next_word(text, caret).index > edge).then_some(at..edge)
+    }
+}
+
+#[test]
+fn deleting_by_word_never_cuts_an_emoji() {
+    let text = "hi <:crab:123> yes, <:crab:123>!";
+    let atoms = composer_atoms(text, &[]);
+    assert_eq!(atoms, [(3, 11), (20, 11)]);
+    let gone = |at: usize, back: bool, word: bool| atom_deletion(text, &atoms, at, back, word);
+    // Beside one: all of it, with Ctrl or without.
+    assert_eq!((gone(14, true, true), gone(14, true, false)), (Some(3..14), Some(3..14)));
+    assert_eq!((gone(3, false, true), gone(3, false, false)), (Some(3..14), Some(3..14)));
+    // Only a space, or an exclamation mark, between: that, and the emoji stays.
+    assert_eq!(gone(15, true, true), Some(14..15));
+    assert_eq!(gone(32, true, true), Some(31..32));
+    assert_eq!(gone(2, false, true), Some(2..3));
+    // A word between: the text box takes the word by itself.
+    assert_eq!(gone(18, true, true), None);
+    assert_eq!(gone(15, true, false), None);
+    assert_eq!(gone(0, false, true), None);
+    assert_eq!(gone(14, false, true), None);
 }
 
 /// The caret never rests inside an emoji or a mention pill: an arrow key

@@ -3853,7 +3853,7 @@ impl RustCord {
                 }
             }
             if secondary_button(ui, t, "Add a Theme File…").clicked() {
-                added = rfd::FileDialog::new().set_title(crate::i18n::tr("Add a Theme File")).add_filter(crate::i18n::tr("Themes"), &["css"]).pick_file();
+                added = crate::file_dialog::new().set_title(crate::i18n::tr("Add a Theme File")).add_filter(crate::i18n::tr("Themes"), &["css"]).pick_file();
             }
             if secondary_button(ui, t, "Find Themes").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab("https://betterdiscord.app/themes"));

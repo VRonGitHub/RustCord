@@ -297,7 +297,7 @@ impl RustCord {
     /// Lets you choose a file and copies it into RustCord's folder: (its name
     /// there, what it was called), or why it can't be used.
     fn pick_sound_file(&self) -> Option<Result<(String, String), String>> {
-        let path = rfd::FileDialog::new().set_title(tr("Choose a sound")).add_filter(tr("Sounds"), &AUDIO_EXTS).pick_file()?;
+        let path = crate::file_dialog::new().set_title(tr("Choose a sound")).add_filter(tr("Sounds"), &AUDIO_EXTS).pick_file()?;
         let name = path.file_name()?.to_string_lossy().into_owned();
         Some(self.keep_sound(&path, name))
     }

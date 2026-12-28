@@ -58,7 +58,7 @@ impl RustCord {
         if closed || cancel { return; }
         if save {
             let ext = format.extension();
-            if let Some(path) = rfd::FileDialog::new().set_title(tr("Export Chat"))
+            if let Some(path) = crate::file_dialog::new().set_title(tr("Export Chat"))
                 .add_filter(ext, &[ext]).set_file_name(format!("chat-{ch}.{ext}")).save_file() {
                 let result = std::fs::File::create(path).and_then(|file| {
                     let mut writer = io::BufWriter::new(file);

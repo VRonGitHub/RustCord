@@ -404,7 +404,7 @@ impl RustCord {
                 st.step = Step::Intent;
             }
             Some(Act::PickIcon) => {
-                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a Server Icon")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
+                if let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Upload a Server Icon")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1024, 8 << 20) {
                         Ok(img) => {
                             let uri = format!("bytes://add-server-icon-{}", super::server_settings::next_seq());

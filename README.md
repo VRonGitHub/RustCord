@@ -952,7 +952,7 @@ rustcord-uninstall.exe /S [--delete-data]
 | `crates/rencord` | Plugin API, built-in plugins and the theme translator |
 | `crates/nowplaying`, `crates/nowplaying-mac-helper` | What plays in other apps, for the SoundCloud status; the helper is what reads it on macOS |
 | `crates/egui-d3d11` | Draws the windows with Direct3D 11 on Windows (Linux and macOS draw them with OpenGL) |
-| `crates/vendor` | egui's window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with a fix for virtual microphones |
+| `crates/vendor` | egui with its window loop, renderer and text engine, patched so text looks as it does in Chrome and a frame that changes nothing isn't drawn, and cpal (microphone and speakers) with fixes for virtual microphones and unplugged devices |
 | `server` | The optional registry behind the RustCord badge (a Cloudflare Worker) |
 | `website` | [rustcord.app](https://rustcord.app), which deploys itself with every release |
 

@@ -127,7 +127,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Test
-        run: cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
+        run: |
+          cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
+          cargo test --locked -p egui --lib
 
   package:
     needs: build

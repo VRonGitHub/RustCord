@@ -6876,6 +6876,7 @@ impl eframe::App for RustCord {
         self.usrbg_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;
+            crate::file_dialog::belong_to(frame);
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(h) = frame.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {

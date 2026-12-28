@@ -1621,7 +1621,7 @@ impl RustCord {
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
             Act::PickIcon => {
-                let Some(path) = rfd::FileDialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+                let Some(path) = crate::file_dialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
                 match prepare_image(&path, 1024, 8 << 20) {
@@ -1678,7 +1678,7 @@ impl RustCord {
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };
-                let Some(paths) = rfd::FileDialog::new().set_title(tr("Upload Emoji")).add_filter(tr("Images"), &IMAGE_EXTS).pick_files() else {
+                let Some(paths) = crate::file_dialog::new().set_title(tr("Upload Emoji")).add_filter(tr("Images"), &IMAGE_EXTS).pick_files() else {
                     return;
                 };
                 for path in paths {
@@ -1814,7 +1814,7 @@ impl RustCord {
     /// Boost Perks: pick an image and save it as the server's `field`
     /// ("banner" or "splash") right away.
     fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = rfd::FileDialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+        let Some(path) = crate::file_dialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
             return;
         };
         match prepare_image(&path, 1920, 10 << 20) {

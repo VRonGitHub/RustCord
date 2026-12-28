@@ -33,6 +33,10 @@ hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
 # that changes nothing (see pointer.rs there), and draws with Direct3D 11 on
 # Windows (see graphics.rs there and crates/egui-d3d11).
 eframe = { path = "crates/vendor/eframe" }
+# egui 0.29.1 that knows the words of every script, not only of English, so
+# Ctrl + Backspace takes one of them (see word_step in
+# crates/vendor/egui/src/text_selection/text_cursor_state.rs).
+egui = { path = "crates/vendor/egui" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,

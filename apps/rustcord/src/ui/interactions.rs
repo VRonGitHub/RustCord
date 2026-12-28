@@ -755,7 +755,7 @@ fn files_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut FileField, busy: bool,
                     ui.painter().galley(pos2(x, r.top()), lead, t.text_muted);
                     ui.painter().galley(link_rect.min, link, t.text_link);
                     if browse.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        let mut dialog = rfd::FileDialog::new().set_title(if f.max == 1 { "Upload File" } else { "Upload Files" });
+                        let mut dialog = crate::file_dialog::new().set_title(if f.max == 1 { "Upload File" } else { "Upload Files" });
                         if !f.exts.is_empty() {
                             dialog = dialog.add_filter(f.types.as_deref().unwrap_or("Files"), &f.exts);
                         }

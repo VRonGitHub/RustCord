@@ -2910,7 +2910,7 @@ impl RustCord {
         }
         if let (Some(pick), Some(d)) = (cover_act, pop.create.as_mut()) {
             if pick {
-                if let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Upload Cover Image")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
+                if let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Upload Cover Image")).add_filter(crate::i18n::tr("Images"), &super::server_settings::IMAGE_EXTS).pick_file() {
                     match super::server_settings::prepare_image(&path, 1920, 10 << 20) {
                         Ok(img) => {
                             forget_cover(ctx, d);
@@ -3061,7 +3061,7 @@ impl RustCord {
                 enc(&location)
             ),
             _ => {
-                let Some(path) = rfd::FileDialog::new().set_title(crate::i18n::tr("Download ICS file")).set_file_name("discord-event.ics").save_file() else { return };
+                let Some(path) = crate::file_dialog::new().set_title(crate::i18n::tr("Download ICS file")).set_file_name("discord-event.ics").save_file() else { return };
                 if let Err(err) = std::fs::write(&path, event_ics(e, start, end, &location)) {
                     self.toast(crate::i18n::trf("Couldn't save the file: {error}", &[("error", &err)]), true);
                 }

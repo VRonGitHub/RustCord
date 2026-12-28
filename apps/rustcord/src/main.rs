@@ -52,6 +52,7 @@ mod discord_fonts;
 mod emoji;
 mod emoji_data;
 mod features;
+mod file_dialog;
 mod games;
 mod live_picture;
 mod login_view;

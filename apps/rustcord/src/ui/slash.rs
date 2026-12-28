@@ -1655,7 +1655,7 @@ fn clip_pick(clip: crate::clipboard::Clip) -> Option<OptionPick> {
 
 /// The file for a file option, from the system's file dialog.
 fn choose_file() -> Option<OptionPick> {
-    file_pick(rfd::FileDialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file()?)
+    file_pick(crate::file_dialog::new().set_title(crate::i18n::tr("Upload a file")).pick_file()?)
 }
 
 /// A file as a file option's pick: its path (read only when the command
