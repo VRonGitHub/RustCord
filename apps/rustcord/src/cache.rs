@@ -201,7 +201,7 @@ pub fn save_messages(account: Id, channel: Id, list: &[Message]) {
     let keep: Vec<Message> = list
         .iter()
         .rev()
-        .filter(|m| !m.meta.pending && !m.meta.failed)
+        .filter(|m| !m.meta.pending && !m.meta.failed && !m.is_ephemeral())
         .enumerate()
         .take_while(|(i, m)| *i < PER_CHANNEL || m.id >= today)
         .map(|(_, m)| m.clone())

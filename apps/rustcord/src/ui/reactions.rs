@@ -184,7 +184,7 @@ impl RustCord {
             }
         }
         let Some((channel, msg, action)) = self.message_confirm.take() else { return };
-        let Some(m) = self.store.message(channel, msg).filter(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed) else { return };
+        let Some(m) = self.store.message(channel, msg).filter(|m| m.is_live()) else { return };
         let (title, text, button) = match &action {
             MessageConfirm::EndPoll => {
                 let Some(p) = m.poll.as_ref() else { return };
@@ -247,7 +247,7 @@ impl RustCord {
         let mut selected = dialog.selected.min(dialog.tabs.len() - 1);
         let guild = m.guild_id.or_else(|| self.store.channels.get(&channel).and_then(|c| c.guild_id));
         let lurking = self.store.lurking_in(channel);
-        let manage = !votes && !m.meta.deleted && !m.meta.pending && !m.meta.failed && self.can_manage_messages(channel);
+        let manage = !votes && m.is_live() && self.can_manage_messages(channel);
         let mut remove = None;
         let mut clear = None;
         let mut scroll_more = false;

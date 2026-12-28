@@ -674,6 +674,8 @@ impl<'t> TextEdit<'t> {
         if ui.is_rect_visible(rect) {
             if text.as_str().is_empty() && !hint_text.is_empty() {
                 let hint_text_color = ui.visuals().weak_text_color();
+                // RustCord: weak too where the style has one colour for all text.
+                let hint_text = hint_text.or_color(hint_text_color);
                 let hint_text_font_id = hint_text_font.unwrap_or(font_id.into());
                 let galley = if multiline {
                     hint_text.into_galley(

@@ -6259,6 +6259,7 @@ dependencies = [
  "winit",
  "wry",
  "wuff",
+ "x11-dl",
  "x11rb",
  "xkeysym",
  "zbus 5.19.0",

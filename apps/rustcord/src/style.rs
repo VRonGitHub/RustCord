@@ -1480,6 +1480,16 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         // Thai (none of the above has it): Leelawadee UI, which Chrome
         // picks for Thai on Windows.
         ("leelawadee-ui", "LeelawUI.ttf", false),
+        // Burmese, Javanese (꧁ ꧂, around names), New Tai Lue, Phags-pa and
+        // Thaana, each in a font of its own.
+        ("myanmar-text", "mmrtext.ttf", false),
+        ("javanese-text", "javatext.ttf", false),
+        ("new-tai-lue", "ntailu.ttf", false),
+        ("phagspa", "phagspa.ttf", false),
+        ("mv-boli", "mvboli.ttf", false),
+        // The rare Chinese characters (extensions B to G).
+        ("simsun-ext-b", "simsunb.ttf", false),
+        ("simsun-ext-g", "SimsunExtG.ttf", false),
         // Windows 11's catch-all for the rest (𐙚 ᭡ ꪆ ᰔ ᯓ 𖹭); Windows 10 lacks it.
         ("sans-serif-collection", "SansSerifCollection.ttf", false),
     ]
@@ -1523,9 +1533,9 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         ("noto-bengali-fedora-vf", "/usr/share/fonts/google-noto-vf/NotoSansBengali[wght].ttf", false),
     ]
 } else if cfg!(target_os = "macos") {
-    // Symbols, Chinese and Japanese (Hiragino Sans GB has kana too) and
-    // Korean, from the fonts every Mac has; in Korean, Apple SD Gothic Neo
-    // first (see `Cjk`).
+    // The fonts every Mac has. Symbols, Chinese and Japanese (Hiragino Sans GB
+    // has kana too) and Korean; in Korean, Apple SD Gothic Neo first (see
+    // `Cjk`).
     &[
         ("apple-symbols", "/System/Library/Fonts/Apple Symbols.ttf", false),
         ("hiragino-sans-gb", "/System/Library/Fonts/Hiragino Sans GB.ttc", false),
@@ -1534,6 +1544,85 @@ const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
         // the others on some older ones.
         ("thonburi", "/System/Library/Fonts/Supplemental/Thonburi.ttc", false),
         ("thonburi-older", "/System/Library/Fonts/Thonburi.ttc", false),
+        // The rest as macOS itself falls back on them (Core Text's choice for
+        // each script, macOS 15 and 26). Stars and hearts (✦ ❥), small
+        // capitals ("ᴡᴇʟᴄᴏᴍᴇ"), Georgian.
+        ("zapf-dingbats", "/System/Library/Fonts/ZapfDingbats.ttf", false),
+        ("lucida-grande", "/System/Library/Fonts/LucidaGrande.ttc", false),
+        ("helvetica", "/System/Library/Fonts/Helvetica.ttc", false),
+        // India's scripts, Burmese, Armenian; Sinhala, Khmer, Lao, Tibetan,
+        // Ethiopic (Kefa III since macOS 26), Thaana.
+        ("kohinoor-devanagari", "/System/Library/Fonts/Kohinoor.ttc", false),
+        ("kohinoor-bangla", "/System/Library/Fonts/KohinoorBangla.ttc", false),
+        ("kohinoor-gujarati", "/System/Library/Fonts/KohinoorGujarati.ttc", false),
+        ("kohinoor-telugu", "/System/Library/Fonts/KohinoorTelugu.ttc", false),
+        ("mukta-mahee", "/System/Library/Fonts/MuktaMahee.ttc", false),
+        ("noto-oriya", "/System/Library/Fonts/NotoSansOriya.ttc", false),
+        ("noto-kannada", "/System/Library/Fonts/NotoSansKannada.ttc", false),
+        ("noto-myanmar", "/System/Library/Fonts/NotoSansMyanmar.ttc", false),
+        ("noto-armenian", "/System/Library/Fonts/NotoSansArmenian.ttc", false),
+        ("tamil-sangam", "/System/Library/Fonts/Supplemental/Tamil Sangam MN.ttc", false),
+        ("malayalam-sangam", "/System/Library/Fonts/Supplemental/Malayalam Sangam MN.ttc", false),
+        ("sinhala-sangam", "/System/Library/Fonts/Supplemental/Sinhala Sangam MN.ttc", false),
+        ("khmer-sangam", "/System/Library/Fonts/Supplemental/Khmer Sangam MN.ttf", false),
+        ("lao-sangam", "/System/Library/Fonts/Supplemental/Lao Sangam MN.ttf", false),
+        ("kailasa", "/System/Library/Fonts/Supplemental/Kailasa.ttc", false),
+        ("kefa", "/System/Library/Fonts/Supplemental/Kefa.ttc", false),
+        ("kefa-iii", "/System/Library/Fonts/Supplemental/KefaIII.ttf", false),
+        ("noto-thaana", "/System/Library/Fonts/Supplemental/NotoSansThaana-Regular.ttf", false),
+        // The other scripts servers and members decorate their names with
+        // (ᗜ ꒰ ꕤ 𓆩 𖦹 ᥴ ᡣ 𐙚 ᭡ ꪆ ᰔ ᯓ ꧁ ꩜ 𒆜).
+        ("euphemia", "/System/Library/Fonts/Supplemental/EuphemiaCAS.ttc", false),
+        ("galvji", "/System/Library/Fonts/Supplemental/Galvji.ttc", false),
+        ("noto-yi", "/System/Library/Fonts/Supplemental/NotoSansYi-Regular.ttf", false),
+        ("noto-vai", "/System/Library/Fonts/Supplemental/NotoSansVai-Regular.ttf", false),
+        ("noto-tifinagh", "/System/Library/Fonts/Supplemental/NotoSansTifinagh-Regular.otf", false),
+        ("noto-nko", "/System/Library/Fonts/Supplemental/NotoSansNKo-Regular.ttf", false),
+        ("noto-egyptian-hieroglyphs", "/System/Library/Fonts/Supplemental/NotoSansEgyptianHieroglyphs-Regular.ttf", false),
+        ("noto-inscriptional-pahlavi", "/System/Library/Fonts/Supplemental/NotoSansInscriptionalPahlavi-Regular.ttf", false),
+        ("noto-bamum", "/System/Library/Fonts/Supplemental/NotoSansBamum-Regular.ttf", false),
+        ("noto-syriac", "/System/Library/Fonts/Supplemental/NotoSansSyriac-Regular.ttf", false),
+        ("noto-tai-le", "/System/Library/Fonts/Supplemental/NotoSansTaiLe-Regular.ttf", false),
+        ("noto-new-tai-lue", "/System/Library/Fonts/Supplemental/NotoSansNewTaiLue-Regular.ttf", false),
+        ("noto-mongolian", "/System/Library/Fonts/Supplemental/NotoSansMongolian-Regular.ttf", false),
+        ("noto-balinese", "/System/Library/Fonts/Supplemental/NotoSerifBalinese-Regular.ttf", false),
+        ("noto-linear-a", "/System/Library/Fonts/Supplemental/NotoSansLinearA-Regular.ttf", false),
+        ("noto-tai-viet", "/System/Library/Fonts/Supplemental/NotoSansTaiViet-Regular.ttf", false),
+        ("noto-lepcha", "/System/Library/Fonts/Supplemental/NotoSansLepcha-Regular.ttf", false),
+        ("noto-batak", "/System/Library/Fonts/Supplemental/NotoSansBatak-Regular.ttf", false),
+        ("noto-javanese", "/System/Library/Fonts/Supplemental/NotoSansJavanese-Regular.otf", false),
+        ("noto-cham", "/System/Library/Fonts/Supplemental/NotoSansCham-Regular.ttf", false),
+        ("noto-tagbanwa", "/System/Library/Fonts/Supplemental/NotoSansTagbanwa-Regular.ttf", false),
+        ("noto-buginese", "/System/Library/Fonts/Supplemental/NotoSansBuginese-Regular.ttf", false),
+        ("noto-tai-tham", "/System/Library/Fonts/Supplemental/NotoSansTaiTham-Regular.ttf", false),
+        ("noto-elbasan", "/System/Library/Fonts/Supplemental/NotoSansElbasan-Regular.ttf", false),
+        ("noto-meroitic", "/System/Library/Fonts/Supplemental/NotoSansMeroitic-Regular.ttf", false),
+        ("noto-linear-b", "/System/Library/Fonts/Supplemental/NotoSansLinearB-Regular.ttf", false),
+        ("noto-saurashtra", "/System/Library/Fonts/Supplemental/NotoSansSaurashtra-Regular.ttf", false),
+        ("noto-meetei-mayek", "/System/Library/Fonts/Supplemental/NotoSansMeeteiMayek-Regular.ttf", false),
+        ("noto-old-italic", "/System/Library/Fonts/Supplemental/NotoSansOldItalic-Regular.ttf", false),
+        ("noto-cuneiform", "/System/Library/Fonts/Supplemental/NotoSansCuneiform-Regular.ttf", false),
+        ("noto-warang-citi", "/System/Library/Fonts/Supplemental/NotoSansWarangCiti-Regular.ttf", false),
+        ("noto-chakma", "/System/Library/Fonts/Supplemental/NotoSansChakma-Regular.ttf", false),
+        ("noto-coptic", "/System/Library/Fonts/Supplemental/NotoSansCoptic-Regular.ttf", false),
+        ("noto-lisu", "/System/Library/Fonts/Supplemental/NotoSansLisu-Regular.ttf", false),
+        ("noto-glagolitic", "/System/Library/Fonts/Supplemental/NotoSansGlagolitic-Regular.ttf", false),
+        ("noto-gothic", "/System/Library/Fonts/Supplemental/NotoSansGothic-Regular.ttf", false),
+        ("noto-old-turkic", "/System/Library/Fonts/Supplemental/NotoSansOldTurkic-Regular.ttf", false),
+        ("noto-old-hungarian", "/System/Library/Fonts/Supplemental/NotoSansOldHungarian-Regular.ttf", false),
+        ("noto-old-persian", "/System/Library/Fonts/Supplemental/NotoSansOldPersian-Regular.ttf", false),
+        ("noto-ugaritic", "/System/Library/Fonts/Supplemental/NotoSansUgaritic-Regular.ttf", false),
+        ("noto-phoenician", "/System/Library/Fonts/Supplemental/NotoSansPhoenician-Regular.ttf", false),
+        ("noto-carian", "/System/Library/Fonts/Supplemental/NotoSansCarian-Regular.ttf", false),
+        ("noto-lycian", "/System/Library/Fonts/Supplemental/NotoSansLycian-Regular.ttf", false),
+        ("noto-limbu", "/System/Library/Fonts/Supplemental/NotoSansLimbu-Regular.ttf", false),
+        ("noto-ol-chiki", "/System/Library/Fonts/Supplemental/NotoSansOlChiki-Regular.ttf", false),
+        ("noto-sundanese", "/System/Library/Fonts/Supplemental/NotoSansSundanese-Regular.ttf", false),
+        ("noto-osage", "/System/Library/Fonts/Supplemental/NotoSansOsage-Regular.ttf", false),
+        ("noto-tagalog", "/System/Library/Fonts/Supplemental/NotoSansTagalog-Regular.ttf", false),
+        ("noto-miao", "/System/Library/Fonts/Supplemental/NotoSansMiao-Regular.ttf", false),
+        ("noto-phags-pa", "/System/Library/Fonts/Supplemental/NotoSansPhagsPa-Regular.ttf", false),
+        ("noto-adlam", "/System/Library/Fonts/Supplemental/NotoSansAdlam-Regular.ttf", false),
     ]
 } else {
     &[]
@@ -1560,9 +1649,10 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     let mut primary_pos = 1;
     // Hebrew and Arabic come from Arial, as in Chrome with Discord's font list
     // ("gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial): gg sans
-    // has neither, and on Windows Arial is the first of the rest that does.
-    #[cfg(windows)]
-    if let Some(data) = font_file(windows_fonts().join("arial.ttf")) {
+    // has neither, and on Windows and macOS Arial is the first of the rest
+    // that does.
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(data) = arial("arial.ttf", "Arial.ttf") {
         fonts.font_data.insert(ARIAL_RTL.into(), data.only(hebrew_or_arabic));
         fonts.families.entry(FontFamily::Proportional).or_default().insert(primary_pos, ARIAL_RTL.into());
         fonts.families.entry(FontFamily::Monospace).or_default().push(ARIAL_RTL.into());
@@ -1576,8 +1666,9 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     for Fallback { key, path, primary, face } in fallback_fonts(language) {
         let file = if cfg!(windows) { windows_fonts().join(path) } else { std::path::PathBuf::from(path) };
         let Some(mut data) = font_file(file) else { continue };
-        if let Some(face) = face {
-            data.index = face_named(&data.font, face).unwrap_or(0);
+        data.index = face.map_or_else(|| regular_face(&data.font), |face| face_named(&data.font, face)).unwrap_or(0);
+        if !drawable(&data) {
+            continue;
         }
         if Cjk::of_font(key).is_some() || key.starts_with("noto-cjk") {
             data = centred_without_line_gap(data);
@@ -1616,8 +1707,9 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     // no Noto Sans Math or CJK (#330).
     #[cfg(target_os = "linux")]
     {
-        let added = add_last_resort_fonts(&mut fonts, fontconfig_fallbacks());
-        log::info!("fonts: {added} fallback fonts from fontconfig");
+        let files = fontconfig_fallbacks();
+        let added = add_last_resort_fonts(&mut fonts, files);
+        log::info!("fonts: {added} of fontconfig's {} fallback fonts used", files.len());
     }
 
     // A real bold face for **bold**, names and headings. Always defined (it
@@ -1633,10 +1725,11 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
             fonts.font_data.insert("leelawadee-ui-bold".into(), data.only(thai));
             bold.insert(0, "leelawadee-ui-bold".into());
         }
-        if let Some(data) = font_file(windows_fonts().join("arialbd.ttf")) {
-            fonts.font_data.insert("arial-rtl-bold".into(), data.only(hebrew_or_arabic));
-            bold.insert(0, "arial-rtl-bold".into());
-        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if let Some(data) = arial("arialbd.ttf", "Arial Bold.ttf") {
+        fonts.font_data.insert("arial-rtl-bold".into(), data.only(hebrew_or_arabic));
+        bold.insert(0, "arial-rtl-bold".into());
     }
     fonts.font_data.insert("ui-semibold".into(), semibold);
     bold.insert(0, "ui-semibold".into());
@@ -1699,18 +1792,57 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     fonts
 }
 
+/// What people dress names up with, and the scripts they write in: a
+/// character or two of each, since most stand in a font of their own.
+#[cfg(any(target_os = "linux", test))]
+const RARE: &str = concat!(
+    // Canadian syllabics, Cherokee, Yi, Vai, Tifinagh, Ethiopic.
+    "ᗜᐢᘏᏚ꒰ꉂꕤꔫⵣ፨",
+    // Hieroglyphs, Bamum, Tibetan, Tai Le, New Tai Lue, Mongolian, Linear A.
+    "𓆩𓍯𓂃ꛕ𖦹𖤐༺༒ᥴᦔᡣᠻ𐙚",
+    // Balinese, Tai Viet, Lepcha, Batak, Medefaidrin, Javanese, Cham,
+    // Tagbanwa, Buginese, Tai Tham.
+    "᭡᭄ꪆꫂᰔᯓ𖹭꧁꩜ꨄᝰᨒᨳ",
+    // Elbasan, Meroitic, Linear B, Deseret, Shavian, runes, Saurashtra,
+    // Meetei Mayek, Old Italic, cuneiform, Brahmi, Warang Citi, Chakma.
+    "𐔌𐦍𐂂𐐪𐑂ᛝ꣑ꯁ𐌔𒀱𒆜𑁍𑣲𑄝",
+    // Coptic, Lisu, Glagolitic, Gothic, Old Persian, Ugaritic, Carian,
+    // Lycian, Limbu, Ol Chiki, Sundanese, Osage, Tagalog, Miao, Phags-pa.
+    "ⲁꓮⰰ𐌰𐎠𐎀𐊠𐊀ᤁᱚᮊ𐒰ᜀ𖼀ꡌ",
+    // Stars, hearts, arrows, signs, braille, alchemy, music, math letters,
+    // phonetic and small capital letters.
+    "✦✧✩☾♡★⋆⚝❀❥➤⟡⟢⊹⫘⌗⛧⸸⸙⁂⛍⣿⌇⯎⧫⭑🜲🝮𝄞𝐀𝓐꙳┃◕ᴥᴡ˔ˬ",
+    // India, Sri Lanka and South-East Asia.
+    "कকৎகకಕೃകൃકકਕ୨කកກကၴႅก",
+    // Armenian, Georgian; Chinese, Japanese, Korean.
+    "աა中あ・가﹏",
+    // Right to left: N'Ko, Syriac, Pahlavi, Arabic, Hebrew, Thaana, Old
+    // Turkic, Old Hungarian, Phoenician, Adlam.
+    "\u{7f7}\u{741}\u{10b69}\u{633}\u{6f6}\u{8ea}\u{5d0}\u{786}\u{10c00}\u{10c80}\u{10900}\u{1e900}",
+);
+
+/// A font fontconfig falls back on: its file, the face in it, and which of
+/// [`RARE`]'s characters it draws.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FallbackFile {
+    path: std::path::PathBuf,
+    index: u32,
+    rare: Vec<char>,
+}
+
 /// The fonts fontconfig falls back on for sans-serif text, best first, each
 /// with characters the ones before it lack (without `--all`, `fc-match
 /// --sort` leaves out the fonts that add none). Asked once a run, and given
 /// up on after 2 seconds (fontconfig rebuilding its cache, say) so the
 /// window isn't held up; none where fontconfig's tools aren't installed.
 #[cfg(target_os = "linux")]
-fn fontconfig_fallbacks() -> &'static [(std::path::PathBuf, u32)] {
-    static FILES: std::sync::OnceLock<Vec<(std::path::PathBuf, u32)>> = std::sync::OnceLock::new();
+fn fontconfig_fallbacks() -> &'static [FallbackFile] {
+    static FILES: std::sync::OnceLock<Vec<FallbackFile>> = std::sync::OnceLock::new();
     FILES.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("fc-match".into()).spawn(move || {
-            let _ = tx.send(std::process::Command::new("fc-match").args(["--sort", "--format", "%{file}\t%{index}\n", "sans-serif"]).output());
+            let _ = tx.send(std::process::Command::new("fc-match").args(["--sort", "--format", "%{file}\t%{index}\t%{charset}\n", "sans-serif"]).output());
         });
         if let Err(e) = spawned {
             log::warn!("fonts: no fallback fonts from fontconfig ({e})");
@@ -1734,70 +1866,108 @@ fn fontconfig_fallbacks() -> &'static [(std::path::PathBuf, u32)] {
     })
 }
 
-/// The font files in `fc-match --format '%{file}\t%{index}\n'` lines that
-/// egui can draw (TrueType and OpenType, collections too), each with its
-/// face's index, once each. (fontconfig numbers a variable font's named
-/// instances face + 65536 × instance; egui draws the face's default.)
+/// The font files in `fc-match --format '%{file}\t%{index}\t%{charset}\n'`
+/// lines that egui can draw (TrueType and OpenType, collections too), once
+/// each. (fontconfig numbers a variable font's named instances face + 65536 ×
+/// instance; egui draws the face's default.)
 #[cfg(any(target_os = "linux", test))]
-fn fc_match_files(listing: &str) -> Vec<(std::path::PathBuf, u32)> {
-    let mut files: Vec<(std::path::PathBuf, u32)> = Vec::new();
+fn fc_match_files(listing: &str) -> Vec<FallbackFile> {
+    let mut files: Vec<FallbackFile> = Vec::new();
     for line in listing.lines() {
-        let Some((file, index)) = line.split_once('\t') else { continue };
+        let mut parts = line.splitn(3, '\t');
+        let (Some(file), Some(index)) = (parts.next(), parts.next()) else { continue };
         let Ok(index) = index.trim().parse::<u32>() else { continue };
         let lower = file.to_ascii_lowercase();
         if ![".ttf", ".otf", ".ttc", ".otc"].iter().any(|ext| lower.ends_with(ext)) {
             continue;
         }
-        let entry = (std::path::PathBuf::from(file), index & 0xFFFF);
-        if !files.contains(&entry) {
-            files.push(entry);
+        let (path, index) = (std::path::PathBuf::from(file), index & 0xFFFF);
+        if !files.iter().any(|f| f.path == path && f.index == index) {
+            files.push(FallbackFile { path, index, rare: rare_in(parts.next().unwrap_or_default()) });
         }
     }
     files
 }
 
-/// The most fontconfig fallback fonts used. egui keeps every font of a
-/// family for each text size it draws and asks them in order for a letter
-/// the ones before lack (once per letter and size: the answer, a box too, is
-/// kept), so each one more costs a little at every size. A desktop with all
-/// of Noto lists 100 and more; the first ones cover nearly everything.
+/// Those of [`RARE`]'s characters in a font's charset, as fontconfig writes
+/// it: "20-7e a0 131-17f", in hexadecimal and in order.
+#[cfg(any(target_os = "linux", test))]
+fn rare_in(charset: &str) -> Vec<char> {
+    let hex = |s: &str| u32::from_str_radix(s, 16).ok();
+    let ranges: Vec<(u32, u32)> = charset
+        .split_whitespace()
+        .filter_map(|r| {
+            let (first, last) = r.split_once('-').unwrap_or((r, r));
+            Some((hex(first)?, hex(last)?))
+        })
+        .collect();
+    RARE.chars()
+        .filter(|c| {
+            let next = ranges.partition_point(|&(_, last)| last < *c as u32);
+            ranges.get(next).is_some_and(|&(first, _)| first <= *c as u32)
+        })
+        .collect()
+}
+
+/// How many fontconfig fallback fonts are used, unless more are needed for
+/// [`RARE`]'s characters. egui keeps every font of a family for each text
+/// size it draws and asks them in order for a letter the ones before lack
+/// (once per letter and size: the answer, a box too, is kept), so each one
+/// more costs a little at every size. A desktop with all of Noto lists 100
+/// and more.
 #[cfg(any(target_os = "linux", test))]
 const MAX_LAST_RESORT_FONTS: usize = 32;
 
 /// Fonts asked after all of RustCord's own, in this order, for characters
-/// those lack. Faces already in the list, ones egui can't read (it would
-/// panic) and colour-only ones are left out: Noto Color Emoji's emoji have
-/// no outlines, so egui would draw nothing where a box at least shows
-/// something is there. At most [`MAX_LAST_RESORT_FONTS`] are added. Returns
-/// how many were.
+/// those lack. Faces already in the list and ones egui can't draw are left
+/// out. The first with each of [`RARE`]'s characters is taken
+/// wherever it stands (among all of Noto, the letters in "ᗜˬᗜ" came too late
+/// and stayed boxes, #718), then the others up to [`MAX_LAST_RESORT_FONTS`].
+/// Returns how many were added.
 #[cfg(any(target_os = "linux", test))]
-fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[(std::path::PathBuf, u32)]) -> usize {
+fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[FallbackFile]) -> usize {
+    let mut lacking: Vec<char> = RARE.chars().collect();
+    for data in fonts.font_data.values().filter(|d| d.only.is_none()) {
+        if let Ok(face) = ttf_parser::Face::parse(&data.font, data.index) {
+            lacking.retain(|c| face.glyph_index(*c).is_none());
+        }
+    }
+    let needed: Vec<bool> = files
+        .iter()
+        .map(|f| {
+            let before = lacking.len();
+            lacking.retain(|c| !f.rare.contains(c));
+            lacking.len() < before
+        })
+        .collect();
+    let mut room = MAX_LAST_RESORT_FONTS.saturating_sub(needed.iter().filter(|n| **n).count());
     // (`font_file` maps a file once, so a face already in the list has the
     // same bytes. One used for some characters alone, as Noto Sans Math is
     // for math letters, still has the rest to give.)
     let mut loaded: Vec<(*const u8, u32)> = fonts.font_data.values().filter(|d| d.only.is_none()).map(|d| (d.font.as_ptr(), d.index)).collect();
     let mut added = 0;
-    for (path, index) in files {
-        if added == MAX_LAST_RESORT_FONTS {
-            log::info!("fonts: fontconfig lists {} fallback fonts, the first {MAX_LAST_RESORT_FONTS} used", files.len());
-            break;
+    for (FallbackFile { path, index, .. }, needed) in files.iter().zip(needed) {
+        if !needed && room == 0 {
+            continue;
         }
         let Some(mut data) = font_file(path) else { continue };
         if loaded.contains(&(data.font.as_ptr(), *index)) {
             continue;
         }
-        let Ok(face) = ttf_parser::Face::parse(&data.font, *index) else { continue };
-        if ![b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag)).is_some()) {
+        data.index = *index;
+        if !drawable(&data) {
             continue;
         }
         loaded.push((data.font.as_ptr(), *index));
-        data.index = *index;
         let key = format!("fallback:{}#{index}", path.display());
         fonts.font_data.insert(key.clone(), data);
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push(key.clone());
         }
         added += 1;
+        if !needed {
+            room -= 1;
+        }
     }
     added
 }
@@ -1831,8 +2001,28 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
 }
 
 /// Arial, for Hebrew and Arabic only (see `install_fonts`).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const ARIAL_RTL: &str = "arial-rtl";
+
+/// One of Arial's files, by its name on Windows and on macOS.
+#[cfg(any(windows, target_os = "macos"))]
+fn arial(windows: &str, mac: &str) -> Option<FontData> {
+    let dir = if cfg!(windows) { windows_fonts().join(windows) } else { std::path::Path::new("/System/Library/Fonts/Supplemental").join(mac) };
+    font_file(dir).filter(drawable)
+}
+
+/// Whether egui can draw a font: it panics on one it can't read, and one
+/// with colour pictures alone (Noto Color Emoji) has no outlines, so nothing
+/// would be drawn where a box at least shows something is there.
+fn drawable(data: &FontData) -> bool {
+    ttf_parser::Face::parse(&data.font, data.index).is_ok_and(|face| [b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag)).is_some()))
+}
+
+/// The regular, upright face of a font collection, wherever it stands in it
+/// (`None`: a file with one face, or none that calls itself regular).
+fn regular_face(data: &[u8]) -> Option<u32> {
+    (0..ttf_parser::fonts_in_collection(data)?).find(|&index| ttf_parser::Face::parse(data, index).is_ok_and(|face| face.weight() == ttf_parser::Weight::Normal && !face.is_italic()))
+}
 
 /// Thai letters, vowels, tone marks and digits.
 fn thai(c: char) -> bool {
@@ -2218,7 +2408,43 @@ mod tests {
         assert!(missing.is_empty(), "no font for {missing}");
     }
 
-    /// Hinting makes letters a whole number of pixels tall, as Chrome draws
+    /// Scripts that stand in a font of their own on Windows (only those this
+    /// computer has).
+    #[cfg(windows)]
+    #[test]
+    fn scripts_with_a_font_of_their_own_are_drawn() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&Default::default(), None));
+        let _ = ctx.run(Default::default(), |_| {});
+        for (file, chr) in [
+            ("mmrtext.ttf", 'က'),
+            ("javatext.ttf", '꧁'),
+            ("ntailu.ttf", 'ᦔ'),
+            ("phagspa.ttf", 'ꡌ'),
+            ("mvboli.ttf", '\u{786}'),
+            ("simsunb.ttf", '𠀀'),
+            ("SimsunExtG.ttf", '𰀀'),
+        ] {
+            let here = super::windows_fonts().join(file).exists();
+            assert!(!here || ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), chr)), "{chr} isn't drawn though {file} is there");
+        }
+    }
+
+    /// Every script macOS has a font for has one in RustCord on a Mac, those
+    /// people only decorate their names with too: Arabic, Hebrew, Hindi and
+    /// most others were boxes there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rare_letters_have_a_font() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(super::font_definitions(&Default::default(), None));
+        let _ = ctx.run(Default::default(), |_| {});
+        // (macOS has none for these, or one that isn't for reading.)
+        let without = "\u{2e38}\u{2e19}\u{2bce}\u{16e6d}\u{a673}\u{8ea}";
+        let missing: String = super::RARE.chars().filter(|c| !without.contains(*c) && !ctx.fonts(|f| f.has_glyph(&FontId::proportional(16.0), *c))).collect();
+        assert!(missing.is_empty(), "no font for {missing} ({})", missing.escape_unicode());
+    }
+
     /// A variable font (every weight in one file) is drawn in the weight
     /// asked for, hinted too: bold came out regular.
     #[test]
@@ -2236,6 +2462,7 @@ mod tests {
         assert!(bold > regular * 1.2, "{regular} regular, {bold} bold");
     }
 
+    /// Hinting makes letters a whole number of pixels tall, as Chrome draws
     /// Discord's text: Journal's x-height at 16 px is 9 px (8.66 px unhinted).
     #[test]
     fn hinted_letters_fill_whole_pixels() {
@@ -2509,29 +2736,38 @@ mod tests {
         }
     }
 
+    /// Files as fontconfig would list them, with the characters given.
+    #[cfg(windows)]
+    fn fallback(path: std::path::PathBuf, index: u32, rare: &str) -> super::FallbackFile {
+        super::FallbackFile { path, index, rare: rare.chars().collect() }
+    }
+
     /// fontconfig's fallback list, read: the files egui can draw, each face
-    /// once (a variable font's named instances are its one face), in order.
+    /// once (a variable font's named instances are its one face), in order,
+    /// with which of the rare characters each draws.
     #[test]
     fn fontconfig_lists_the_fonts_egui_can_draw() {
-        let listing = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\t0\n\
-            /usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf\t0\n\
+        let listing = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf\t0\t20-7e a0-ff 2605 2720-27ff 1d400-1d7ff\n\
+            /usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf\t0\t\n\
             /usr/share/fonts/X11/misc/6x13-ISO8859-1.pcf.gz\t0\n\
             /usr/share/fonts/X11/Type1/c0648bt_.pfb\t0\n\
             /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc\t2\n\
             /usr/share/fonts/google-noto-vf/NotoSans[wght].ttf\t65536\n\
             /usr/share/fonts/google-noto-vf/NotoSans[wght].ttf\t131072\n\
+            /usr/share/fonts/noto/NotoSansCanadianAboriginal-Regular.ttf\t0\t20 1400-167f 18b0-18f5\n\
             /usr/share/fonts/truetype/droid/DroidSansFallbackFull.TTF\t0\n\
             \n\
             not a line fc-match writes\n";
-        let files: Vec<(String, u32)> = super::fc_match_files(listing).into_iter().map(|(path, index)| (path.display().to_string(), index)).collect();
+        let files: Vec<(String, u32, String)> = super::fc_match_files(listing).into_iter().map(|f| (f.path.display().to_string(), f.index, f.rare.into_iter().collect())).collect();
         let expected = [
-            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0),
-            ("/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf", 0),
-            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
-            ("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", 0),
-            ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.TTF", 0),
+            ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", 0, "✦✧✩★❀❥➤⟡⟢𝐀𝓐"),
+            ("/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf", 0, ""),
+            ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2, ""),
+            ("/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", 0, ""),
+            ("/usr/share/fonts/noto/NotoSansCanadianAboriginal-Regular.ttf", 0, "ᗜᐢᘏ"),
+            ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.TTF", 0, ""),
         ];
-        assert_eq!(files, expected.map(|(path, index)| (path.to_string(), index)));
+        assert_eq!(files, expected.map(|(path, index, rare)| (path.to_string(), index, rare.to_string())));
     }
 
     /// The last-resort fonts come after all of RustCord's own: a face already
@@ -2545,7 +2781,7 @@ mod tests {
         let monospace = fonts.families[&FontFamily::Monospace].clone();
         let dir = super::windows_fonts();
         let not_a_font = std::env::current_exe().unwrap();
-        let files = [(dir.join("seguisym.ttf"), 0), (dir.join("cambria.ttc"), 1), (dir.join("no-such-font.ttf"), 0), (not_a_font, 0), (dir.join("cambria.ttc"), 1), (dir.join("arial.ttf"), 0)];
+        let files = [(dir.join("seguisym.ttf"), 0), (dir.join("cambria.ttc"), 1), (dir.join("no-such-font.ttf"), 0), (not_a_font, 0), (dir.join("cambria.ttc"), 1), (dir.join("arial.ttf"), 0)].map(|(path, index)| fallback(path, index, ""));
         assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), 2);
         let added = [format!("fallback:{}#1", dir.join("cambria.ttc").display()), format!("fallback:{}#0", dir.join("arial.ttf").display())];
         for (family, before) in [(FontFamily::Proportional, proportional), (FontFamily::Monospace, monospace)] {
@@ -2563,30 +2799,41 @@ mod tests {
 
     /// However many fallback fonts fontconfig lists, at most
     /// `MAX_LAST_RESORT_FONTS` are added (each costs a little at every size).
+    /// One that alone has a rare letter is among them, last as it is (#718).
     #[cfg(windows)]
     #[test]
     fn last_resort_fonts_are_capped() {
-        let mut files: Vec<(std::path::PathBuf, u32)> = std::fs::read_dir(super::windows_fonts())
+        let mut files: Vec<super::FallbackFile> = std::fs::read_dir(super::windows_fonts())
             .unwrap()
             .filter_map(|e| Some(e.ok()?.path()))
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")))
-            .map(|p| (p, 0))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf")) && !p.ends_with("gadugi.ttf"))
+            .map(|p| fallback(p, 0, ""))
             .collect();
-        files.sort();
+        files.sort_by(|a, b| a.path.cmp(&b.path));
         assert!(files.len() > 2 * super::MAX_LAST_RESORT_FONTS, "{} fonts", files.len());
         let mut fonts = super::font_definitions(&Default::default(), None);
         let before = fonts.families[&FontFamily::Proportional].len();
         assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), super::MAX_LAST_RESORT_FONTS);
         assert_eq!(fonts.families[&FontFamily::Proportional].len(), before + super::MAX_LAST_RESORT_FONTS);
+
+        // Gadugi, which has the Canadian syllabics, after all of those.
+        let gadugi = super::windows_fonts().join("gadugi.ttf");
+        files.push(fallback(gadugi.clone(), 0, "ᗜᐢᘏ"));
+        let mut fonts = FontDefinitions::default();
+        assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), super::MAX_LAST_RESORT_FONTS);
+        assert_eq!(fonts.families[&FontFamily::Proportional].last(), Some(&format!("fallback:{}#0", gadugi.display())));
     }
 
     /// fontconfig's fallback fonts are files on this PC.
     #[cfg(target_os = "linux")]
     #[test]
     fn fontconfig_fallbacks_are_installed_fonts() {
-        for (path, _) in super::fontconfig_fallbacks() {
-            assert!(path.is_file(), "{}", path.display());
+        let files = super::fontconfig_fallbacks();
+        for file in files {
+            assert!(file.path.is_file(), "{}", file.path.display());
         }
+        // (Its charsets are read as it writes them: some font has a star.)
+        assert!(files.is_empty() || files.iter().any(|f| !f.rare.is_empty()));
     }
 
     /// Arabic letters join (issue #13: a word came out as separate letters):

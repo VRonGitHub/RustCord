@@ -238,6 +238,7 @@ fn main() -> eframe::Result<()> {
             #[cfg(target_os = "linux")]
             {
                 linux::keep_x_errors_apart(cc);
+                linux::use_desktop_pointers(cc);
                 linux::wake_on_quit_request(&cc.egui_ctx);
             }
             #[cfg(target_os = "macos")]

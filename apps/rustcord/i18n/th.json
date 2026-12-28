@@ -632,6 +632,7 @@
   "Are you sure you want to end the event?": "แน่ใจหรือว่าต้องการสิ้นสุดกิจกรรมนี้",
   "Are you sure you want to kick {name} from the server? They will be able to re-join again with a new invite.": "คุณแน่ใจหรือว่าจะเตะ {name} ออกจากเซิร์ฟเวอร์ พวกเขาจะสามารถกลับเข้ามาในเซิร์ฟเวอร์อีกครั้งถ้ามีคำเชิญใหม่",
   "Are you sure you want to leave ": "คุณแน่ใจหรือไม่ว่าต้องการออกจาก ",
+  "Are you sure you want to logout?": "คุณแน่ใจหรือว่าจะออกจากระบบ",
   "Are you sure you want to remove ": "คุณแน่ใจหรือไม่ว่าต้องการลบ ",
   "Are you sure you want to remove all of the reactions for this emoji from this message?": "คุณแน่ใจไหมว่าต้องการลบรีแอ็กชันทั้งหมดของอีโมจินี้ออกจากข้อความนี้?",
   "Are you sure you want to remove all reactions from this message?": "คุณแน่ใจไหมว่าต้องการลบรีแอ็กชันทั้งหมดออกจากข้อความนี้?",

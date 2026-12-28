@@ -1305,7 +1305,7 @@ impl RustCord {
         }
         let Some((ch, msg, id)) = self.compose.remove_attachment.take() else { return };
         let Some(m) = self.store.message(ch, msg) else { return };
-        if Some(m.author.id) != self.store.me_id() || m.meta.deleted || m.meta.failed || m.meta.pending
+        if Some(m.author.id) != self.store.me_id() || !m.is_live()
             || !self.editing.as_ref().is_some_and(|e| e.channel == ch && e.msg == msg)
             || self.compose.removing.iter().any(|(_, _, pending, _)| *pending == msg) {
             return;

@@ -269,7 +269,7 @@ impl RustCord {
             if readable {
                 tools.push(Tool::Text);
             }
-            let forwardable = source.as_ref().is_some_and(|m| !m.meta.deleted && !m.meta.pending && !m.meta.failed);
+            let forwardable = source.as_ref().is_some_and(|m| m.is_live());
             if v.file.is_some() && forwardable {
                 tools.push(Tool::Forward);
             }

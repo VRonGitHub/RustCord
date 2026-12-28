@@ -2291,6 +2291,13 @@ impl Message {
         self.flags & (1 << 6) != 0
     }
 
+    /// Whether it can be answered, reacted to, edited, forwarded or pinned:
+    /// not while it's on its way, once it failed or was deleted, nor when
+    /// only you can see it (Discord doesn't know those).
+    pub fn is_live(&self) -> bool {
+        !self.meta.deleted && !self.meta.pending && !self.meta.failed && !self.meta.fake && !self.is_ephemeral()
+    }
+
     pub fn nonce_string(&self) -> Option<String> {
         match self.nonce.as_ref()? {
             Value::String(s) => Some(s.clone()),
@@ -2717,6 +2724,16 @@ mod activity_tests {
         let other: Message = serde_json::from_value(serde_json::json!({ "flags": 8192 })).unwrap();
         assert!(!other.is_ephemeral());
         assert!(!Message::default().is_ephemeral());
+        // Only what Discord knows can be answered, reacted to or edited.
+        assert!(other.is_live() && !ephemeral.is_live());
+        let local = |change: fn(&mut LocalMeta)| {
+            let mut m = Message::default();
+            change(&mut m.meta);
+            m
+        };
+        for m in [local(|l| l.pending = true), local(|l| l.failed = true), local(|l| l.deleted = true), local(|l| l.fake = true)] {
+            assert!(!m.is_live());
+        }
     }
 
     #[test]

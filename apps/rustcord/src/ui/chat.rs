@@ -4295,9 +4295,13 @@ impl RustCord {
             More,
         }
         const HAS_THREAD: u64 = 1 << 5;
+        // (Discord has none on what only you can see.)
+        if m.is_ephemeral() && !m.meta.failed {
+            return;
+        }
         let t = &self.theme;
         let (ch, id) = (m.channel_id, m.id);
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.meta.fake;
+        let live = m.is_live();
         let mine = Some(m.author.id) == me && !m.meta.fake;
         let can_edit = live && mine && editable(m);
         let can_reply = self.can_reply(ch);
@@ -5724,14 +5728,7 @@ impl RustCord {
                 let k = i.modifiers;
                 i.pointer.primary_clicked() && k.alt && !k.ctrl && !k.shift && !k.command
             });
-            if alt_click
-                && !on_toolbar
-                && !m.meta.deleted
-                && !m.meta.pending
-                && !m.meta.failed
-                && !m.meta.fake
-                && ui.ctx().output(|o| o.cursor_icon) != CursorIcon::PointingHand
-            {
+            if alt_click && !on_toolbar && m.is_live() && ui.ctx().output(|o| o.cursor_icon) != CursorIcon::PointingHand {
                 actions.push(UiAction::MarkUnreadFrom { channel: m.channel_id, msg: m.id });
             }
         }
@@ -7977,7 +7974,7 @@ impl RustCord {
                 cm.list
                     .iter()
                     .rev()
-                    .find(|m| Some(m.author.id) == me && !m.meta.deleted && !m.meta.pending && !m.meta.failed && editable(m))
+                    .find(|m| Some(m.author.id) == me && m.is_live() && editable(m))
                     .map(|m| m.id)
             });
             if let Some(msg) = last {
@@ -8214,7 +8211,7 @@ impl RustCord {
         };
         let t = self.theme.clone();
         let mine = Some(m.author.id) == self.store.me_id() && !m.meta.fake;
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.meta.fake;
+        let live = m.is_live();
         let can_pin = self.can_pin(cm.channel);
         let can_react = self.can_add_reactions(cm.channel);
         let moderates = self.can_manage_messages(cm.channel);
@@ -8385,7 +8382,7 @@ impl RustCord {
                             choice = Some(if speaking { Choice::StopSpeaking } else { Choice::Speak });
                         }
                     }
-                    if (mine || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
+                    if ((mine && !m.is_ephemeral()) || m.meta.failed || (moderates && live)) && !m.meta.deleted && !m.meta.fake {
                         menu_separator(ui, &t);
                         if menu_row(ui, &t, icon::DELETE, "Delete Message", true, false).clicked() {
                             choice = Some(Choice::Delete);

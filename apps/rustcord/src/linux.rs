@@ -83,6 +83,86 @@ pub fn init() {
     }
 }
 
+/// The window's own connection to the X server, which winit opened.
+fn window_display(cc: &eframe::CreationContext<'_>) -> Option<std::ptr::NonNull<std::ffi::c_void>> {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    match cc.display_handle().ok()?.as_raw() {
+        RawDisplayHandle::Xlib(xlib) => xlib.display,
+        _ => None,
+    }
+}
+
+/// As the window opens: the mouse pointers of the desktop's theme. An X11
+/// program takes it from XCURSOR_THEME or the X server's resources, and a
+/// Wayland desktop may set neither (Hyprland, #718): RustCord, an X11 window
+/// there, then had libXcursor's default pointers. They're the ones chosen for
+/// GTK programs instead, as GTK does for its own windows.
+pub fn use_desktop_pointers(cc: &eframe::CreationContext<'_>) {
+    let Some(display) = window_display(cc) else { return };
+    let Ok(xcursor) = x11_dl::xcursor::Xcursor::open() else { return };
+    let display = display.as_ptr().cast();
+    // SAFETY: winit's open connection, on the thread that uses it, before it
+    // loads a pointer; libXcursor copies the name.
+    unsafe {
+        if !(xcursor.XcursorGetTheme)(display).is_null() {
+            return;
+        }
+        let Some((theme, size)) = desktop_pointers() else { return };
+        let Ok(name) = std::ffi::CString::new(theme.as_str()) else { return };
+        (xcursor.XcursorSetTheme)(display, name.as_ptr());
+        // (A size someone gave X11 programs is kept.)
+        if size > 0 && std::env::var_os("XCURSOR_SIZE").is_none() {
+            (xcursor.XcursorSetDefaultSize)(display, size);
+        }
+        log::info!("linux: mouse pointers from the desktop's theme, {theme} ({size})");
+    }
+}
+
+/// The pointer theme chosen for GTK programs and its size (0: not said): with
+/// `gsettings`, where a Wayland desktop keeps it, or in GTK's settings.ini;
+/// else Hyprland's own, if it has pointers for X11 too.
+fn desktop_pointers() -> Option<(String, i32)> {
+    use gtk::gio::prelude::SettingsExt;
+    use gtk::prelude::GtkSettingsExt;
+    const INTERFACE: &str = "org.gnome.desktop.interface";
+    if !GTK_READY.load(Ordering::Relaxed) {
+        return None;
+    }
+    // (GLib ends the whole program over settings that aren't installed.)
+    let installed = gtk::gio::SettingsSchemaSource::default().and_then(|s| s.lookup(INTERFACE, true)).is_some_and(|s| s.has_key("cursor-theme") && s.has_key("cursor-size"));
+    let chosen = installed.then(|| gtk::gio::Settings::new(INTERFACE)).and_then(|s| {
+        // (Only what someone set: the schema names a theme of its own.)
+        let theme = s.user_value("cursor-theme")?.get::<String>()?;
+        Some((theme, s.user_value("cursor-size").and_then(|v| v.get::<i32>()).unwrap_or(0)))
+    });
+    let in_file = || {
+        let gtk = gtk::Settings::default()?;
+        let theme = gtk.gtk_cursor_theme_name()?.to_string();
+        // (Adwaita is what a distribution's own file may name; libXcursor's
+        // default is that one, or the one ~/.icons/default points to.)
+        (theme != "Adwaita").then(|| (theme, gtk.gtk_cursor_theme_size()))
+    };
+    let hyprland = || {
+        let theme = std::env::var("HYPRCURSOR_THEME").ok()?;
+        let size = std::env::var("HYPRCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        has_x_pointers(&theme, &icon_folders()).then_some((theme, size))
+    };
+    chosen.or_else(in_file).or_else(hyprland).filter(|(theme, _)| !theme.is_empty())
+}
+
+/// Where libXcursor looks for pointer themes.
+fn icon_folders() -> Vec<std::path::PathBuf> {
+    let home = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf());
+    let own = home.into_iter().flat_map(|h| [h.join(".local/share/icons"), h.join(".icons")]);
+    own.chain(["/usr/share/icons".into(), "/usr/share/pixmaps".into()]).collect()
+}
+
+/// Whether a theme has pointers X11 can show (one made for Hyprland alone has
+/// none).
+fn has_x_pointers(theme: &str, folders: &[std::path::PathBuf]) -> bool {
+    !theme.is_empty() && !theme.contains('/') && folders.iter().any(|f| f.join(theme).join("cursors").is_dir())
+}
+
 /// As the window opens: X errors on any connection but the window's own are
 /// left to GTK (the embedded web pages talk to X through a connection of
 /// their own). Xlib has a single error handler for the whole process, winit's,
@@ -90,10 +170,7 @@ pub fn init() {
 /// error from WebKitGTK as the login page opened (GLXBadWindow under
 /// XWayland) made winit panic with "Failed to focus input context".
 pub fn keep_x_errors_apart(cc: &eframe::CreationContext<'_>) {
-    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-    let Ok(handle) = cc.display_handle() else { return };
-    let RawDisplayHandle::Xlib(xlib) = handle.as_raw() else { return };
-    let Some(display) = xlib.display else { return };
+    let Some(display) = window_display(cc) else { return };
     // (As a number: the hook must be Send, and only compares it.)
     let window_display = display.as_ptr() as usize;
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -359,6 +436,17 @@ fn other_rustcords(uid: u32) -> Vec<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pointer_theme_for_hyprland_alone_is_left_out() {
+        let root = std::env::temp_dir().join(format!("rustcord-pointers-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Bibata/cursors")).unwrap();
+        std::fs::create_dir_all(root.join("Rose/hyprcursors")).unwrap();
+        let folders = [root.clone()];
+        assert!(has_x_pointers("Bibata", &folders));
+        assert!(!has_x_pointers("Rose", &folders) && !has_x_pointers("", &folders) && !has_x_pointers("../Bibata", &folders));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn show_requires_the_same_user_and_preserves_a_slow_instance() {

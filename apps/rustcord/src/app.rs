@@ -420,6 +420,8 @@ pub struct RustCord {
 
     pub settings_open: bool,
     pub settings_tab: SettingsTab,
+    /// "Log Out" was pressed there: Discord's question before it happens.
+    pub asks_log_out: bool,
     pub shortcuts_open: bool,
     pub toasts: crate::ui::toast::Toasts,
     /// RustCord had the keyboard last frame.
@@ -1213,6 +1215,7 @@ impl RustCord {
             picking: false,
             settings_open: false,
             settings_tab: SettingsTab::Account,
+            asks_log_out: false,
             shortcuts_open: false,
             toasts: Default::default(),
             config_dir,
@@ -5396,7 +5399,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
 
     pub fn start_edit(&mut self, channel: Id, msg: Id) {
         let Some(m) = self.store.message(channel, msg) else { return };
-        if m.meta.failed || m.meta.pending || m.meta.deleted || Some(m.author.id) != self.store.me_id() {
+        if !m.is_live() || Some(m.author.id) != self.store.me_id() {
             return;
         }
         let content = m.content.clone();

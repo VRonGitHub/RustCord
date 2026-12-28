@@ -482,6 +482,14 @@ impl WidgetText {
         }
     }
 
+    /// RustCord: `color`, unless this has one of its own (or is laid out already).
+    pub(crate) fn or_color(self, color: Color32) -> Self {
+        match self {
+            Self::RichText(text) if text.text_color.is_none() => Self::RichText(text.color(color)),
+            other => other,
+        }
+    }
+
     /// Override the [`TextStyle`] if, and only if, this is a [`RichText`].
     ///
     /// Prefer using [`RichText`] directly!

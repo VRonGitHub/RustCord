@@ -126,6 +126,9 @@ webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 # versions eframe 0.29 uses.
 winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
 raw-window-handle = "0.6"
+# The mouse pointers' theme (src/linux.rs), through the libXcursor winit loads:
+# its own version.
+x11-dl = "2.21"
 # glibc's malloc_trim (src/diagnostics.rs), at the version already in the
 # build, and clips' frames in memory of their own (src/video.rs).
 libc = "0.2"

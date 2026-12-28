@@ -53,7 +53,7 @@ impl RustCord {
             let p = &i.pointer;
             (p.button_clicked(PointerButton::Primary), p.button_double_clicked(PointerButton::Primary), i.key_down(Key::Backspace), i.modifiers.command || i.modifiers.shift)
         });
-        if !clicked || m.meta.deleted || m.meta.pending || m.meta.failed || m.meta.fake || super::chat::is_system(m) {
+        if !clicked || !m.is_live() || super::chat::is_system(m) {
             return;
         }
         let mine = Some(m.author.id) == self.store.me_id();
@@ -150,7 +150,7 @@ impl RustCord {
             return;
         }
         let Some(cm) = self.store.messages.get(&ch) else { return };
-        let answerable = |m: &&Message| !m.meta.deleted && !m.meta.pending && !m.meta.failed && !m.is_ephemeral() && !super::chat::is_system(m);
+        let answerable = |m: &&Message| m.is_live() && !super::chat::is_system(m);
         let now = self.reply.as_ref().filter(|r| r.channel == ch).map(|r| r.msg);
         let next = match now {
             Some(now) if up => cm.list.iter().rev().filter(answerable).find(|m| m.id < now),

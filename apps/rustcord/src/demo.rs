@@ -645,18 +645,24 @@ fn scripted_message(id: u64, channel: u64, author: u64, content: &str) -> Value 
         }
         return v;
     }
-    if content.starts_with("[[attvideo]]") {
+    // ("[[attvideo:tall]]": one alone, as narrow as a phone's, for the player's bar.)
+    if content.starts_with("[[attvideo") {
+        let tall = content.starts_with("[[attvideo:tall");
+        let (width, height) = if tall { (540, 960) } else { (960, 540) };
         let mut v = message(id, channel, author, "a video attachment, and a spoilered picture");
         v["attachments"] = json!([
             { "id": "901", "filename": "flower.mp4", "size": 1_113_000,
               "url": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
               "proxy_url": "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.jpg",
-              "content_type": "video/mp4", "width": 960, "height": 540 },
+              "content_type": "video/mp4", "width": width, "height": height },
             { "id": "902", "filename": "SPOILER_rustacean.png", "size": 46286,
               "url": "https://rustacean.net/assets/rustacean-flat-happy.png",
               "proxy_url": "https://rustacean.net/assets/rustacean-flat-happy.png",
               "content_type": "image/png", "width": 1200, "height": 800 },
         ]);
+        if let Some(files) = v["attachments"].as_array_mut().filter(|_| tall) {
+            files.truncate(1);
+        }
         return v;
     }
     if content.starts_with("[[token]]") {
@@ -920,7 +926,8 @@ fn demo_ready() -> Value {
                 "features": ["COMMUNITY", "NEWS"],
                 "roles": roles_json(G_VEN),
                 "channels": [
-                    chan(C_VEN_CAT, 4, "Chat", None, 0),
+                    // (Too long for the channel list.)
+                    chan(C_VEN_CAT, 4, "Plugins, themes and everything else 🎨", None, 0),
                     chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
                     chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
                     chan(C_VEN_NEWS, 5, "announcements", Some(C_VEN_CAT), 2),
@@ -1730,7 +1737,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                             a
                         })
                         .collect();
-                    v["attachments"] = Value::Array(attachments);
+                    // (A fixture written out, "[[img]]", keeps its own.)
+                    if !attachments.is_empty() {
+                        v["attachments"] = Value::Array(attachments);
+                    }
                     state.remember(&v);
                     dispatch(&em, "MESSAGE_CREATE", v);
                     sleep(Duration::from_millis(1500)).await;

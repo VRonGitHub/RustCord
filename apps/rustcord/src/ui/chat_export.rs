@@ -20,7 +20,7 @@ impl Format {
 fn key() -> egui::Id { egui::Id::new("export_loaded_messages") }
 
 fn delivered(m: &&Message) -> bool {
-    !m.meta.deleted && !m.meta.pending && !m.meta.failed
+    m.is_live()
 }
 
 impl RustCord {

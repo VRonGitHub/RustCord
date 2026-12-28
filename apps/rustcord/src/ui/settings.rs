@@ -1032,6 +1032,7 @@ impl RustCord {
         }
         self.better_sessions_view_tick(ctx);
         if !self.settings_open {
+            self.asks_log_out = false;
             return;
         }
         if self.settings_tab != SettingsTab::System {
@@ -1048,7 +1049,7 @@ impl RustCord {
         // (And the soundboard picker Entrance Sounds opens.)
         // (And a plugin's window on Rencord Plugins.)
         let plugins = self.settings_tab == SettingsTab::Plugins;
-        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some() || super::standing::window_open(ctx);
+        let dialog = super::connections::dialog_open(ctx) || self.shortcuts_open || profile_popup || self.invites.window.is_some() || self.soundboard_open() || (plugins && self.plugin_search.window.is_some()) || self.team_desk.confirm || self.restoring.is_some() || self.asks_log_out || super::standing::window_open(ctx);
         let picker = self.soundboard_open();
         // An open drop-down or popover takes Escape first, as in Server Settings.
         let popup = ctx.memory(|m| m.any_popup_open());
@@ -1139,7 +1140,6 @@ impl RustCord {
             let active_sub = ui.data(|d| d.get_temp::<usize>(active_id)).unwrap_or(0);
             let nav = Rect::from_min_max(pos2(side.left() + 13.0, search_rect.bottom() + 4.0), pos2(side.right() - 4.0, side.bottom() - 1.0));
             let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(nav).layout(Layout::top_down(Align::Min)));
-            let mut logout = false;
             crate::ui::scroll::vertical().id_salt("settings_side").auto_shrink([false, false]).show(&mut sui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add_space(8.0);
@@ -1215,18 +1215,30 @@ impl RustCord {
                         ui.add_space(4.0);
                     }
                 }
-                ui.add_space(12.0);
-                let y = ui.cursor().top();
-                ui.painter().hline((ui.cursor().left() + 4.0)..=(ui.cursor().left() + sw - 30.0), y, Stroke::new(1.0_f32, t.border_subtle));
-                ui.add_space(12.0);
-                let (row, resp) = ui.allocate_exact_size(vec2(sw - 26.0, 36.0), Sense::click());
-                let row = Rect::from_min_size(row.min + vec2(4.0, 0.0), vec2(sw - 34.0, 36.0));
-                if resp.hovered() {
-                    ui.painter().rect_filled(row, 8.0, t.danger.gamma_multiply(0.15));
+                // (A search lists it only when it's what was searched for.)
+                let can_leave = q.is_empty() || named("Log Out");
+                if first && !can_leave {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("No results found")).size(14.0).color(t.text_muted)).truncate());
+                    });
                 }
-                nav_icon(ui, "logout", pos2(row.left() + 18.0, row.center().y), t.danger);
-                ui.painter().text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Log Out"), FontId::proportional(16.0), t.danger);
-                logout = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                if can_leave {
+                    if !first {
+                        ui.add_space(12.0);
+                        let y = ui.cursor().top();
+                        ui.painter().hline((ui.cursor().left() + 4.0)..=(ui.cursor().left() + sw - 30.0), y, Stroke::new(1.0_f32, t.border_subtle));
+                        ui.add_space(12.0);
+                    }
+                    let (row, resp) = ui.allocate_exact_size(vec2(sw - 26.0, 36.0), Sense::click());
+                    let row = Rect::from_min_size(row.min + vec2(4.0, 0.0), vec2(sw - 34.0, 36.0));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(row, 8.0, t.danger.gamma_multiply(0.15));
+                    }
+                    nav_icon(ui, "logout", pos2(row.left() + 18.0, row.center().y), t.danger);
+                    ui.painter().text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, crate::i18n::tr("Log Out"), FontId::proportional(16.0), t.danger);
+                    self.asks_log_out |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
@@ -1234,10 +1246,6 @@ impl RustCord {
                 });
                 ui.add_space(16.0);
             });
-            if logout {
-                close = true;
-                self.logout();
-            }
 
             // Header: where you are, and the close button.
             let title = NAV.iter().flat_map(|(_, pages)| pages.iter()).find(|p| p.tab == self.settings_tab).map_or("Profiles", |p| p.label);
@@ -1316,6 +1324,17 @@ impl RustCord {
         });
         if self.settings_tab != SettingsTab::Nitro {
             self.let_go_of_nitro_pictures(ctx);
+        }
+        if self.asks_log_out {
+            let answer = super::button::Alert::new("log_out", crate::i18n::tr("Log Out"), super::button::Button::critical("Log Out"))
+                .subtitle(crate::i18n::tr("Are you sure you want to logout?"))
+                .order(Order::Tooltip)
+                .show(ctx, &t, |_| {});
+            self.asks_log_out = !(answer.confirm || answer.cancel);
+            if answer.confirm {
+                close = true;
+                self.logout();
+            }
         }
         if close {
             self.close_settings(ctx);

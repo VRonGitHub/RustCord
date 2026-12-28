@@ -1029,8 +1029,9 @@ fn sidebar_slot(ui: &mut Ui, id: egui::Id, height: f32, sense: Sense) -> (Rect, 
 fn plain_header(ui: &mut Ui, id: egui::Id, t: &Theme, name: &str) {
     ui.add_space(16.0);
     let (r, _) = sidebar_slot(ui, id, 24.0, Sense::hover());
-    let painter = ui.painter_at(r.with_max_x(r.right() - 36.0));
-    super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), name, crate::style::medium(14.0), t.channel_default);
+    let font = crate::style::medium(14.0);
+    let name = super::elide_text_emoji(ui, name, &font, r.width() - 52.0);
+    super::paint_text_emoji(ui, ui.painter(), pos2(r.left() + 16.0, r.center().y), &name, font, t.channel_default);
 }
 
 #[derive(Default)]
@@ -2718,10 +2719,12 @@ impl RustCord {
                     // Discord's refresh: the category name as written (no capitals
                     // forced), the chevron after it.
                     let chevron = if collapsed { icon::CHEVRON } else { icon::CHEVRON_DOWN };
-                    let painter = ui.painter_at(r.with_max_x(r.right() - 44.0));
+                    // (Up to the "+", where there is one.)
+                    let end = r.right() - if can_manage { 44.0 } else { 28.0 };
                     let font = crate::style::medium(14.0);
-                    let drawn = super::paint_text_emoji(ui, &painter, pos2(r.left() + 16.0, r.center().y), name, font, c);
-                    ui.painter().text(pos2((drawn.right() + 10.0).min(r.right() - 36.0), r.center().y + 1.0), Align2::CENTER_CENTER, chevron, icon_font(8.0), c);
+                    let name = super::elide_text_emoji(ui, name, &font, end - r.left() - 16.0);
+                    let drawn = super::paint_text_emoji(ui, ui.painter(), pos2(r.left() + 16.0, r.center().y), &name, font, c);
+                    ui.painter().text(pos2((drawn.right() + 10.0).min(end + 8.0), r.center().y + 1.0), Align2::CENTER_CENTER, chevron, icon_font(8.0), c);
                     // "+": create a channel in this category (16 px, 16 px from the right).
                     let mut plus_clicked = false;
                     if can_manage {

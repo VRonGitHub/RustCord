@@ -175,7 +175,7 @@ impl RustCord {
         });
         let me = self.store.me_id();
         let mine = Some(m.author.id) == me;
-        let live = !m.meta.deleted && !m.meta.pending && !m.meta.failed;
+        let live = m.is_live();
         for a in acts {
             match a {
                 Act::Move(step) => self.step_message_focus(ch, id, step),
@@ -184,7 +184,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
                 Act::Delete => {
-                    if !m.meta.deleted && (mine || m.meta.failed || (live && self.can_manage_messages(ch))) {
+                    if !m.meta.deleted && ((mine && !m.is_ephemeral()) || m.meta.failed || (live && self.can_manage_messages(ch))) {
                         self.ask_delete(m.clone());
                     }
                 }
