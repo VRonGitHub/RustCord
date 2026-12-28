@@ -237,8 +237,8 @@ impl RustCord {
                     }
                 }
                 Act::Copy => {
-                    if !m.content.is_empty() {
-                        ctx.copy_text(m.content.clone());
+                    if let Some(text) = m.text_to_copy() {
+                        ctx.copy_text(text);
                     }
                 }
             }

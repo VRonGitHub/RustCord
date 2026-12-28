@@ -2206,6 +2206,28 @@ impl Message {
     pub fn is_components_v2(&self) -> bool {
         self.flags & (1 << 15) != 0
     }
+
+    /// What "Copy Text" copies, as on Discord: the text, for a forward that
+    /// of the message it holds, and for one laid out by its components that
+    /// of their text pieces. None without any, such as for a bot's embed.
+    pub fn text_to_copy(&self) -> Option<String> {
+        fn pieces<'a>(of: &'a [Component], out: &mut Vec<&'a str>) {
+            for piece in of {
+                out.extend(piece.content.as_deref().filter(|_| piece.kind == 10));
+                pieces(&piece.components, out);
+                pieces(piece.accessory.as_deref().map(std::slice::from_ref).unwrap_or_default(), out);
+            }
+        }
+        let held = self.message_snapshots.first().filter(|_| self.is_forward()).map_or(self, |held| &held.message);
+        let text = if held.is_components_v2() {
+            let mut all = Vec::new();
+            pieces(&held.components, &mut all);
+            all.join("\n")
+        } else {
+            held.content.clone()
+        };
+        (!text.is_empty()).then_some(text)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -2641,6 +2663,20 @@ mod activity_tests {
         // Written and read again, it is the same.
         let again: Message = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
         assert_eq!((again.id, again.message_snapshots[0].message.content.as_str()), (Id(7), "hi"));
+        assert_eq!(m.text_to_copy().as_deref(), Some("hi"));
+    }
+
+    #[test]
+    fn only_a_message_with_text_has_text_to_copy() {
+        let copied = |m: serde_json::Value| serde_json::from_value::<Message>(m).unwrap().text_to_copy();
+        assert_eq!(copied(serde_json::json!({ "content": "**hi**" })).as_deref(), Some("**hi**"));
+        assert_eq!(copied(serde_json::json!({ "embeds": [{ "type": "rich", "description": "a card" }] })), None);
+        let laid_out = serde_json::json!({ "flags": 1 << 15, "components": [
+            { "type": 10, "content": "# News" },
+            { "type": 17, "components": [{ "type": 9, "components": [{ "type": 10, "content": "one" }], "accessory": { "type": 2, "label": "Open" } }, { "type": 14 }] },
+        ] });
+        assert_eq!(copied(laid_out).as_deref(), Some("# News\none"));
+        assert_eq!(copied(serde_json::json!({ "flags": 1 << 15, "components": [{ "type": 14 }] })), None);
     }
 
     #[test]

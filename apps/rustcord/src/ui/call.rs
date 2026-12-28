@@ -285,7 +285,7 @@ impl RustCord {
     pub fn call_view_ui(&mut self, ui: &mut Ui, channel: Id) {
         let t = self.theme.clone();
         let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, Color32::BLACK);
+        ui.painter().rect_filled(full, 0.0, t.call_bg);
         let gid = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let name = self.store.channels.get(&channel).and_then(|c| c.name.clone()).unwrap_or_default();
         let in_call = self.voice.as_ref().is_some_and(|v| v.channel == channel);

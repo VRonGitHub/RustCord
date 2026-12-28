@@ -2349,7 +2349,7 @@ impl RustCord {
             let area = TopBottomPanel::top("dm_call_area")
                 .show_separator_line(false)
                 .exact_height(height)
-                .frame(Frame::none().fill(Color32::BLACK))
+                .frame(Frame::none().fill(self.theme.call_bg))
                 .show_inside(ui, |ui| self.dm_call_panel(ui, ch))
                 .response
                 .rect;
@@ -4399,7 +4399,7 @@ impl RustCord {
                 }
             });
             if raw && r.secondary_clicked() {
-                ui.ctx().copy_text(m.content.clone());
+                ui.ctx().copy_text(m.text_to_copy().unwrap_or_default());
             }
             if r.clicked() {
                 actions.push(action);
@@ -8212,7 +8212,7 @@ impl RustCord {
                         }
                         menu_separator(ui, &t);
                     }
-                    if menu_row(ui, &t, icon::COPY, "Copy Text", false, false).clicked() {
+                    if m.text_to_copy().is_some() && menu_row(ui, &t, icon::COPY, "Copy Text", false, false).clicked() {
                         choice = Some(Choice::CopyText);
                     }
                     if !m.reactions.is_empty() && menu_row(ui, &t, icon::EMOJI, "View Reactions", false, false).clicked() {
@@ -8450,7 +8450,7 @@ impl RustCord {
                 Choice::Reply => self.start_reply(c, id),
                 Choice::Forward => self.start_forward(c, id),
                 Choice::CreateThread => self.start_thread_from(&m, "Message"),
-                Choice::CopyText => ctx.copy_text(m.content.clone()),
+                Choice::CopyText => ctx.copy_text(m.text_to_copy().unwrap_or_default()),
                 Choice::Reactions => self.open_reactions(c, id, clicked_emoji.as_ref()),
                 Choice::ClearReactions(emoji) => self.message_confirm = Some((c, id, super::reactions::MessageConfirm::Clear(emoji))),
                 Choice::EndPoll => self.message_confirm = Some((c, id, super::reactions::MessageConfirm::EndPoll)),

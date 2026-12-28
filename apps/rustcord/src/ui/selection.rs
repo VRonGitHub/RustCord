@@ -9,6 +9,7 @@ use eframe::egui::text_selection::CursorRange;
 use eframe::egui::{
     self, Color32, CursorIcon, Event, Galley, Id, Key, Label, Pos2, Rect, Shape, Ui, WidgetText,
 };
+use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ fn state_id(view: u64) -> Id {
 #[derive(Clone)]
 struct TextBlock {
     id: Id,
+    /// The message it is part of.
     group: u64,
     /// The logical line a piece of markdown text belongs to; `None` for
     /// blocks that hold their own newlines (code).
@@ -97,8 +99,15 @@ enum Granularity {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Endpoint {
+    group: u64,
     block: Id,
     index: usize,
+}
+
+impl Endpoint {
+    fn at(block: &TextBlock, index: usize) -> Self {
+        Self { group: block.group, block: block.id, index }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -118,6 +127,10 @@ struct State {
     /// The input time last applied, so a discarded extra pass of the same
     /// frame doesn't apply the same press twice.
     last_time: Option<f64>,
+    /// What the messages with the selection in them last looked like, by
+    /// message (the older first): scrolled away, they stay selected and are
+    /// copied with the rest.
+    kept: BTreeMap<u64, Vec<TextBlock>>,
 }
 
 /// Starts collecting the text blocks drawn by this frame's message list.
@@ -210,7 +223,7 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
     }
     let mut state: State = ui
         .ctx()
-        .data(|d| d.get_temp(state_id(view)))
+        .data_mut(|d| d.remove_temp(state_id(view)))
         .unwrap_or_default();
     let pass = ui.ctx().cumulative_pass_nr();
     if state.pass + 1 < pass {
@@ -256,10 +269,7 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
                         _ => Granularity::Char,
                     };
                     state.selection = nearest_point(&blocks, pos).map(|(block, index)| {
-                        let point = Endpoint {
-                            block: blocks[block].id,
-                            index,
-                        };
+                        let point = Endpoint::at(&blocks[block], index);
                         Selection {
                             origin: point,
                             focus: point,
@@ -279,10 +289,7 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
             if selection.dragging {
                 if let Some(pos) = pointer {
                     if let Some((block, index)) = nearest_point(&blocks, pos) {
-                        selection.focus = Endpoint {
-                            block: blocks[block].id,
-                            index,
-                        };
+                        selection.focus = Endpoint::at(&blocks[block], index);
                     }
                 }
                 if release || !down {
@@ -292,7 +299,20 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
         }
     }
 
-    let resolved = state.selection.as_ref().and_then(|s| resolve(s, &blocks));
+    // The messages drawn now, between those scrolled away from. (One that
+    // would be among the drawn and isn't was deleted.)
+    let drawn = |group: &u64| {
+        let groups = || blocks.iter().map(|b| b.group);
+        groups().min().is_some_and(|first| first <= *group) && groups().max().is_some_and(|last| *group <= last)
+    };
+    state.kept.retain(|group, _| !drawn(group));
+    let first = blocks.first().map_or(0, |b| b.group);
+    let above = state.kept.range(..first).flat_map(|(_, blocks)| blocks);
+    let below = state.kept.range(first..).flat_map(|(_, blocks)| blocks);
+    let all: Vec<&TextBlock> = above.clone().chain(&blocks).chain(below).collect();
+    let above = above.count();
+
+    let resolved = state.selection.as_ref().and_then(|s| resolve(s, &all));
     if state.selection.is_some()
         && resolved.is_none()
         && !state.selection.as_ref().is_some_and(|s| s.dragging)
@@ -303,7 +323,8 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
     if let Some((start_block, start_index, end_block, end_index)) = resolved {
         let color = ui.visuals().selection.bg_fill;
         for (i, block) in blocks.iter().enumerate() {
-            let Some(range) = block_range(i, start_block, start_index, end_block, end_index, block)
+            let Some(range) =
+                block_range(above + i, start_block, start_index, end_block, end_index, block)
             else {
                 continue;
             };
@@ -313,7 +334,7 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
             }
         }
         if copy {
-            let text = selected_text(&blocks, start_block, start_index, end_block, end_index);
+            let text = selected_text(&all, start_block, start_index, end_block, end_index);
             if !text.is_empty() {
                 ui.ctx().copy_text(text);
             }
@@ -325,6 +346,18 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
         && pointer.is_some_and(|pos| blocks.iter().any(|b| matches!(b.what, What::Text { link: false, .. }) && b.rect().contains(pos)));
     if dragging || over_text {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    match &state.selection {
+        Some(Selection { origin, focus, .. }) => {
+            let selected = origin.group.min(focus.group)..=origin.group.max(focus.group);
+            state.kept.retain(|group, _| selected.contains(group));
+            for block in blocks {
+                if selected.contains(&block.group) {
+                    state.kept.entry(block.group).or_default().push(block);
+                }
+            }
+        }
+        None => state.kept.clear(),
     }
     ui.ctx().data_mut(|d| d.insert_temp(state_id(view), state));
 }
@@ -428,7 +461,7 @@ fn line_bounds(text: &str, char_index: usize) -> Range<usize> {
 }
 
 /// The selected range in character offsets, expanded for words or lines.
-fn resolve(selection: &Selection, blocks: &[TextBlock]) -> Option<(usize, usize, usize, usize)> {
+fn resolve(selection: &Selection, blocks: &[&TextBlock]) -> Option<(usize, usize, usize, usize)> {
     let origin_block = blocks.iter().position(|b| b.id == selection.origin.block)?;
     let focus_block = blocks.iter().position(|b| b.id == selection.focus.block)?;
     let origin_index = selection
@@ -580,7 +613,7 @@ fn join_piece(out: &mut String, piece: &str, same_line: bool) {
 }
 
 fn selected_text(
-    blocks: &[TextBlock],
+    blocks: &[&TextBlock],
     start_block: usize,
     start_index: usize,
     end_block: usize,
@@ -675,5 +708,57 @@ mod tests {
         join_piece(&mut out, "two", false);
         assert_eq!(out, "one\ntwo");
         assert_eq!(slice_chars("héllo", 1..4), "éll");
+    }
+
+    #[test]
+    fn what_was_scrolled_away_stays_selected() {
+        let ctx = egui::Context::default();
+        let time = std::cell::Cell::new(0.0);
+        // A frame of the messages `shown`: where each was drawn, and what was copied.
+        let frame = |shown: &[u64], events: Vec<Event>| {
+            time.set(time.get() + 1.0);
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+            let input = egui::RawInput { time: Some(time.get()), screen_rect: Some(screen), events, ..Default::default() };
+            let mut rects = Vec::new();
+            let out = ctx.run(input, |ctx| {
+                rects.clear();
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    begin_frame(ctx);
+                    let list = ui.max_rect();
+                    for n in shown {
+                        rects.push(text_label(ui, format!("message {n}"), Id::new(n), *n, None, true).rect);
+                    }
+                    finish(ui, 1, list, None);
+                });
+            });
+            (rects, out.platform_output.copied_text)
+        };
+        let button = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let copied = |shown: &[u64]| frame(shown, vec![Event::Copy]).1;
+
+        let (rects, _) = frame(&[2, 3, 4], vec![]);
+        // Dragged from the end of message 4 up to the start of 3 …
+        let (from, to) = (rects[2].right_center() - egui::vec2(1.0, 0.0), rects[1].left_center());
+        frame(&[2, 3, 4], vec![Event::PointerMoved(from)]);
+        frame(&[2, 3, 4], vec![button(from, true)]);
+        frame(&[2, 3, 4], vec![Event::PointerMoved(to)]);
+        // … and, scrolled while the button is down, to the start of 1.
+        frame(&[1, 2, 3], vec![Event::PointerMoved(rects[0].left_center())]);
+        frame(&[1, 2, 3], vec![button(rects[0].left_center(), false)]);
+        let whole = "message 1\nmessage 2\nmessage 3\nmessage 4";
+        assert_eq!(copied(&[1, 2, 3]), whole);
+        // Out of sight entirely, above or below, and back.
+        assert_eq!(copied(&[7, 8, 9]), whole);
+        assert_eq!(copied(&[]), whole);
+        assert_eq!(copied(&[0]), whole);
+        assert_eq!(copied(&[2, 3]), whole);
+        // One of them deleted; then the one the selection starts in.
+        assert_eq!(copied(&[1, 2, 4]), "message 1\nmessage 2\nmessage 4");
+        assert_eq!(copied(&[0, 2]), "");
+        assert_eq!(copied(&[1, 2, 3]), "");
+        // A click elsewhere lets go of it, as before.
+        frame(&[1, 2], vec![Event::PointerMoved(rects[0].center()), button(rects[0].center(), true)]);
+        frame(&[1, 2], vec![button(rects[0].center(), false)]);
+        assert_eq!(copied(&[1, 2]), "");
     }
 }

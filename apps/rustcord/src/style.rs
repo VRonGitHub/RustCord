@@ -36,6 +36,8 @@ pub struct Theme {
     /// Discord's positive notice bar: background and text
     /// (--notice-background-positive / --notice-text-positive).
     pub notice_positive: (Color32, Color32),
+    /// What a call lies on: black, as in Discord.
+    pub call_bg: Color32,
     /// Nitro client theme gradient (None: plain theme).
     pub gradient: Option<Gradient>,
     /// A client theme's text tint: the colour and how far text is mixed
@@ -553,6 +555,7 @@ impl Theme {
             border_subtle: modc(0.12),
             surface_high: rgb(k.surface_high),
             notice_positive: (rgb(k.notice_bg), rgb(k.notice_text)),
+            call_bg: Color32::BLACK,
             gradient: None,
             text_mix: None,
             overlays: Overlays::default(),
