@@ -36,7 +36,7 @@ export const MAX_LOOKUP = 50;
  * and lookup is a Functions request, and the free plan allows 100,000 a day
  * for the whole Cloudflare account, the website's included: at an hour a
  * RustCord open all day sends 24 hellos. (At 30 minutes the day's requests ran
- * out about two hours before midnight on 2026-12-26 and 2026-12-27.)
+ * out an hour or two before midnight on 2026-12-26 and 2026-12-27.)
  */
 export const HELLO_EVERY = 3600;
 /** A row nobody has said hello for in this long may be claimed by another secret. */
