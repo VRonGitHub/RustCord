@@ -159,6 +159,8 @@ enum Op {
     Nick { guild: Id, user: Id },
     /// A role given or taken (already shown; put back if it fails).
     Role { guild: Id, user: Id, change: Change },
+    /// The same: a role given to several people at once.
+    RoleMembers { guild: Id, role: Id, users: Vec<Id> },
     Timeout { guild: Id, user: Id, until: Option<i64>, name: String },
     Kick { guild: Id, user: Id, name: String },
     Ban { guild: Id, user: Id, name: String },
@@ -761,17 +763,17 @@ impl RustCord {
                 let nick = v["nick"].clone();
                 self.mod_edit_search(guild, user, |m| m["nick"] = nick);
             }
-            Op::Role { guild, user, change: (role, add) } => {
-                self.mod_edit_search(guild, user, |m| {
-                    let Some(roles) = m["roles"].as_array_mut() else { return };
-                    roles.retain(|r| Id::from_value(r) != Some(role));
-                    if add {
-                        roles.push(json!(role.to_string()));
-                    }
-                });
-                self.ss_role_changed(guild, role, &[user], add);
-                self.store.role_change_answered(guild, user, (role, add), true);
-                self.ask_role_change(guild, user);
+            Op::Role { guild, user, change } => {
+                self.ss_role_changed(guild, change.0, &[user], change.1);
+                self.role_answered(guild, user, change, true);
+            }
+            Op::RoleMembers { guild, role, users } => {
+                // (The answer names those who got it.)
+                let given: Vec<Id> = users.iter().copied().filter(|user| v.as_object().is_none_or(|given| given.contains_key(&user.to_string()))).collect();
+                self.ss_role_changed(guild, role, &given, true);
+                for user in users {
+                    self.role_answered(guild, user, (role, true), given.contains(&user));
+                }
             }
             Op::Timeout { guild, user, until, name } => {
                 match until {
@@ -853,13 +855,16 @@ impl RustCord {
             }
             Op::Nick { .. } => "change the nickname",
             Op::Role { guild, user, change } => {
-                self.store.role_change_answered(guild, user, change, false);
-                self.ask_role_change(guild, user);
+                self.role_answered(guild, user, change, false);
                 if change.1 {
                     "give that role"
                 } else {
                     "remove that role"
                 }
+            }
+            Op::RoleMembers { guild, role, users } => {
+                users.into_iter().for_each(|user| self.role_answered(guild, user, (role, true), false));
+                "give that role"
             }
             Op::Timeout { until: Some(_), .. } => "time them out",
             Op::Timeout { until: None, .. } => "remove the timeout",
@@ -1010,6 +1015,33 @@ impl RustCord {
         }
     }
 
+    /// Give several people a role with one request, as Discord does it in
+    /// Server Settings. (Someone with other changes on their way gets it after
+    /// those.)
+    pub(super) fn mod_give_role(&mut self, guild: Id, role: Id, mut users: Vec<Id>) {
+        users.retain(|user| self.store.change_role(guild, *user, role, true));
+        if users.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = users.iter().map(Id::to_string).collect();
+        self.mod_send(Op::RoleMembers { guild, role, users }, Method::PATCH, format!("/guilds/{guild}/roles/{role}/members"), Some(json!({ "member_ids": ids })), "");
+    }
+
+    /// Discord's answer to a change of `user`'s roles, and the next one goes out.
+    fn role_answered(&mut self, guild: Id, user: Id, (role, add): Change, made: bool) {
+        if made {
+            self.mod_edit_search(guild, user, |m| {
+                let Some(roles) = m["roles"].as_array_mut() else { return };
+                roles.retain(|r| Id::from_value(r) != Some(role));
+                if add {
+                    roles.push(json!(role.to_string()));
+                }
+            });
+        }
+        self.store.role_change_answered(guild, user, (role, add), made);
+        self.ask_role_change(guild, user);
+    }
+
     /// Ask for the next change of `user`'s roles, if one waits.
     fn ask_role_change(&mut self, guild: Id, user: Id) {
         let Some(change) = self.store.next_role_change(guild, user) else { return };
@@ -1018,12 +1050,13 @@ impl RustCord {
     }
 
     /// A request that waited for a captcha goes out again: a role change made
-    /// anew, as others may have changed that member's roles meanwhile.
-    pub(super) fn renew_role_change(&self, request: &mut crate::backend::ApiRequest) {
-        let Some(&(_, Op::Role { guild, user, .. })) = self.moderation.pending.iter().find(|(tag, _)| *tag == request.tag) else { return };
-        if let Some(change) = self.store.next_role_change(guild, user) {
-            (request.method, request.path, request.body) = self.role_request(guild, user, &change);
-        }
+    /// anew, as others may have changed that member's roles meanwhile. False:
+    /// they have left.
+    pub(super) fn renew_role_change(&self, request: &mut crate::backend::ApiRequest) -> bool {
+        let Some(&(_, Op::Role { guild, user, .. })) = self.moderation.pending.iter().find(|(tag, _)| *tag == request.tag) else { return true };
+        let Some(change) = self.store.next_role_change(guild, user) else { return false };
+        (request.method, request.path, request.body) = self.role_request(guild, user, &change);
+        true
     }
 
     /// Whether the role hierarchy lets you hand out `role` (managed and linked

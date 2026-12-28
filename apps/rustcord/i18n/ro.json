@@ -1215,7 +1215,6 @@
   "Couldn't accept the quest: {e}": "Nu s-a putut accepta misiunea: {e}",
   "Couldn't add friend: {error}": "Nu s-a putut adăuga prietenul: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Nu s-a putut adăuga aplicația aici ({e}); se deschide pagina ei din Discord.",
-  "Couldn't add the members": "Membrii nu au putut fi adăugați",
   "Couldn't add the role or member": "Nu s-a putut adăuga rolul sau membrul",
   "Couldn't add them to the group: {e}": "Nu s-a putut adăuga în grup: {e}",
   "Couldn't add {file}: {e}": "{file} nu s-a putut adăuga: {e}",

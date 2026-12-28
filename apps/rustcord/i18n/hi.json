@@ -1223,7 +1223,6 @@
   "Couldn't accept the quest: {e}": "क्वेस्ट एक्सेप्ट नहीं कर पाए: {e}",
   "Couldn't add friend: {error}": "फ्रेंड नहीं जोड़ पाए: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "यहाँ ऐप ऐड नहीं हो पाया ({e}); इसके लिए Discord का पेज खोला जा रहा है.",
-  "Couldn't add the members": "मेम्बर ऐड नहीं किए जा सके",
   "Couldn't add the role or member": "रोल या मेम्बर नहीं जोड़ पाए",
   "Couldn't add them to the group: {e}": "उन्हें ग्रुप में नहीं जोड़ पाए: {e}",
   "Couldn't add {file}: {e}": "{file} नहीं जुड़ सकी: {e}",

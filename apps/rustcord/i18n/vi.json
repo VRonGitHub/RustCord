@@ -1220,7 +1220,6 @@
   "Couldn't accept the quest: {e}": "Không thể chấp nhận nhiệm vụ: {e}",
   "Couldn't add friend: {error}": "Không thể thêm bạn bè: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Không thể thêm ứng dụng tại đây ({e}); đang mở trang của Discord cho ứng dụng.",
-  "Couldn't add the members": "Không thể thêm thành viên",
   "Couldn't add the role or member": "Không thể thêm vai trò hoặc thành viên",
   "Couldn't add them to the group: {e}": "Không thể thêm họ vào nhóm: {e}",
   "Couldn't add {file}: {e}": "Không thêm được {file}: {e}",

@@ -1220,7 +1220,6 @@
   "Couldn't accept the quest: {e}": "Görev kabul edilemedi: {e}",
   "Couldn't add friend: {error}": "Arkadaş eklenemedi: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Uygulama buraya eklenemedi ({e}); bunun için Discord'un sayfası açılıyor.",
-  "Couldn't add the members": "Üyeler eklenemedi",
   "Couldn't add the role or member": "Rol veya üye eklenemedi",
   "Couldn't add them to the group: {e}": "Gruba eklenemedi: {e}",
   "Couldn't add {file}: {e}": "{file} eklenemedi: {e}",

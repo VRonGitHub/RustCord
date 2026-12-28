@@ -632,7 +632,6 @@ enum Pending {
     DeleteRole(Id),
     /// With the places the moved roles had, should Discord refuse.
     MoveRoles(Vec<(Id, i64)>),
-    AddRoleMembers(Id, Vec<Id>),
     UploadEmoji,
     RenameEmoji,
     DeleteEmoji(Id),
@@ -661,7 +660,6 @@ impl Pending {
             Pending::CreateRole => "Couldn't create a role",
             Pending::DeleteRole(_) => "Couldn't delete the role",
             Pending::MoveRoles(_) => "Couldn't move the role",
-            Pending::AddRoleMembers(..) => "Couldn't add the members",
             Pending::UploadEmoji => "Couldn't upload the emoji",
             Pending::RenameEmoji => "Couldn't rename the emoji",
             Pending::DeleteEmoji(_) => "Couldn't delete the emoji",
@@ -1445,11 +1443,6 @@ impl RustCord {
                 }
                 self.api_results.insert(tag_roles(g), Ok(v));
             }
-            Pending::AddRoleMembers(role, users) => {
-                let Some(g) = guild else { return };
-                self.ss_role_changed(g, role, &users, true);
-                users.iter().for_each(|user| self.store.role_given(g, *user, role));
-            }
             Pending::UploadEmoji | Pending::RenameEmoji => {
                 let Some(g) = guild else { return };
                 self.ss_list_upsert(&tag_emojis(g), &v);
@@ -1676,9 +1669,7 @@ impl RustCord {
             }
             Act::AddRoleMembers(role, users) => {
                 let Some(g) = guild else { return };
-                let ids: Vec<String> = users.iter().map(Id::to_string).collect();
-                let path = format!("/guilds/{g}/roles/{role}/members");
-                self.ss_send(st, Pending::AddRoleMembers(role, users), Method::PATCH, path, Some(json!({ "member_ids": ids })));
+                self.mod_give_role(g, role, users);
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };

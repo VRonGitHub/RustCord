@@ -1223,7 +1223,6 @@
   "Couldn't accept the quest: {e}": "Куестът не можа да бъде приет: {e}",
   "Couldn't add friend: {error}": "Приятелят не можа да бъде добавен: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Приложението не можа да бъде добавено тук ({e}); отваря се страницата му в Discord.",
-  "Couldn't add the members": "Членовете не можаха да бъдат добавени",
   "Couldn't add the role or member": "Ролята или членът не можаха да бъдат добавени",
   "Couldn't add them to the group: {e}": "Не можа да бъде добавен в групата: {e}",
   "Couldn't add {file}: {e}": "{file} не можа да се добави: {e}",

@@ -1216,7 +1216,6 @@
   "Couldn't accept the quest: {e}": "Kunne ikke godta oppdraget: {e}",
   "Couldn't add friend: {error}": "Kunne ikke legge til venn: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Kunne ikke legge til appen her ({e}); åpner Discords side for den.",
-  "Couldn't add the members": "Kunne ikke legge til medlemmene",
   "Couldn't add the role or member": "Kunne ikke legge til rollen eller medlemmet",
   "Couldn't add them to the group: {e}": "Kunne ikke legge dem til i gruppen: {e}",
   "Couldn't add {file}: {e}": "Kunne ikke legge til {file}: {e}",

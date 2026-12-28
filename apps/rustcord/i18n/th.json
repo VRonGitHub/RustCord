@@ -1223,7 +1223,6 @@
   "Couldn't accept the quest: {e}": "ยอมรับภารกิจไม่ได้: {e}",
   "Couldn't add friend: {error}": "เพิ่มเพื่อนไม่ได้: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "เพิ่มแอปที่นี่ไม่ได้ ({e}) กำลังเปิดหน้าของ Discord สำหรับแอปนี้",
-  "Couldn't add the members": "เพิ่มสมาชิกไม่ได้",
   "Couldn't add the role or member": "เพิ่มบทบาทหรือสมาชิกไม่ได้",
   "Couldn't add them to the group: {e}": "เพิ่มเขาเข้ากลุ่มไม่ได้: {e}",
   "Couldn't add {file}: {e}": "เพิ่ม {file} ไม่ได้: {e}",

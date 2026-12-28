@@ -1223,7 +1223,6 @@
   "Couldn't accept the quest: {e}": "クエストを受けられませんでした: {e}",
   "Couldn't add friend: {error}": "フレンドを追加できませんでした: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "ここではアプリを追加できませんでした（{e}）。Discordのページを開きます。",
-  "Couldn't add the members": "メンバーを追加できませんでした",
   "Couldn't add the role or member": "ロールまたはメンバーを追加できませんでした",
   "Couldn't add them to the group: {e}": "グループに追加できませんでした: {e}",
   "Couldn't add {file}: {e}": "{file}を追加できませんでした: {e}",

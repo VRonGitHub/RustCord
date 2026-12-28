@@ -1222,7 +1222,6 @@
   "Couldn't accept the quest: {e}": "Nepavyko priimti misijos: {e}",
   "Couldn't add friend: {error}": "Nepavyko pridėti draugo: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Nepavyko čia pridėti programėlės ({e}); atidaromas jos Discord puslapis.",
-  "Couldn't add the members": "Nepavyko pridėti narių",
   "Couldn't add the role or member": "Nepavyko pridėti rolės ar nario",
   "Couldn't add them to the group: {e}": "Nepavyko pridėti jų į grupę: {e}",
   "Couldn't add {file}: {e}": "Nepavyko pridėti {file}: {e}",

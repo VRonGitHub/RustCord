@@ -1222,7 +1222,6 @@
   "Couldn't accept the quest: {e}": "Nem sikerült elfogadni a küldetést: {e}",
   "Couldn't add friend: {error}": "Nem sikerült hozzáadni a barátot: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Nem sikerült itt hozzáadni az alkalmazást ({e}); a Discord oldala nyílik meg hozzá.",
-  "Couldn't add the members": "Nem sikerült hozzáadni a tagokat",
   "Couldn't add the role or member": "Nem sikerült hozzáadni a rangot vagy tagot",
   "Couldn't add them to the group: {e}": "Nem sikerült hozzáadni a csoporthoz: {e}",
   "Couldn't add {file}: {e}": "Nem sikerült hozzáadni: {file}: {e}",

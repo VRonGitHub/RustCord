@@ -1215,7 +1215,6 @@
   "Couldn't accept the quest: {e}": "Nije uspjelo prihvaćanje misije: {e}",
   "Couldn't add friend: {error}": "Nije uspjelo dodavanje prijatelja: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Aplikaciju nije uspjelo dodati ovdje ({e}); otvara se njezina Discordova stranica.",
-  "Couldn't add the members": "Članovi se nisu mogli dodati",
   "Couldn't add the role or member": "Nije uspjelo dodavanje uloge ili člana",
   "Couldn't add them to the group: {e}": "Nije ih uspjelo dodati u grupu: {e}",
   "Couldn't add {file}: {e}": "{file} nije se moglo dodati: {e}",

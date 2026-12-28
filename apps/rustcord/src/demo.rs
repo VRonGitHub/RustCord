@@ -2240,6 +2240,20 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
                 em.emit(Event::Api { tag, result: Ok(Value::Object(counts)) });
             }
+            // Add Members on a role's page: answered with those who got it, and
+            // echoed by the "gateway".
+            Command::Api { tag, path, body: Some(body), .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/members") => {
+                let role = path.split('/').nth(4).unwrap_or_default();
+                let members: serde_json::Map<String, Value> = body["member_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|id| {
+                    let user_id = id.parse().unwrap_or_default();
+                    let mut roles = member_roles(user_id, G_RUST);
+                    roles.push(role.to_string());
+                    (id.to_string(), json!({ "guild_id": G_RUST.to_string(), "user": user(user_id), "roles": roles, "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) }))
+                }).collect();
+                sleep(Duration::from_millis(200)).await;
+                em.emit(Event::Api { tag, result: Ok(Value::Object(members.clone())) });
+                members.into_iter().for_each(|(_, member)| dispatch(&em, "GUILD_MEMBER_UPDATE", member));
+            }
             // Someone's roles, changed from their profile or their menu:
             // answered, and echoed by the "gateway".
             Command::Api { tag, method, path, body: Some(body) } if method == reqwest::Method::PATCH && path.starts_with(&format!("/guilds/{G_RUST}/members/")) && body.get("roles").is_some() => {

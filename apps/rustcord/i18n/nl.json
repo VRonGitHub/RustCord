@@ -1209,7 +1209,6 @@
   "Couldn't accept the quest: {e}": "Kon de missie niet accepteren: {e}",
   "Couldn't add friend: {error}": "Kon de vriend niet toevoegen: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Kon de app hier niet toevoegen ({e}); de Discord-pagina ervoor wordt geopend.",
-  "Couldn't add the members": "Kan de leden niet toevoegen",
   "Couldn't add the role or member": "Kon de rol of het lid niet toevoegen",
   "Couldn't add them to the group: {e}": "Kon ze niet aan de groep toevoegen: {e}",
   "Couldn't add {file}: {e}": "{file} kon niet worden toegevoegd: {e}",

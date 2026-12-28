@@ -1221,7 +1221,6 @@
   "Couldn't accept the quest: {e}": "Δεν ήταν δυνατή η αποδοχή της αποστολής: {e}",
   "Couldn't add friend: {error}": "Δεν ήταν δυνατή η προσθήκη φίλου: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Δεν ήταν δυνατή η προσθήκη της εφαρμογής εδώ ({e})· ανοίγει η σελίδα του Discord για αυτήν.",
-  "Couldn't add the members": "Δεν ήταν δυνατή η προσθήκη των μελών",
   "Couldn't add the role or member": "Δεν ήταν δυνατή η προσθήκη του ρόλου ή του μέλους",
   "Couldn't add them to the group: {e}": "Δεν ήταν δυνατή η προσθήκη τους στην ομάδα: {e}",
   "Couldn't add {file}: {e}": "Δεν ήταν δυνατή η προσθήκη του {file}: {e}",

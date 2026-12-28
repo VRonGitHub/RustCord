@@ -1223,7 +1223,6 @@
   "Couldn't accept the quest: {e}": "Не удалось принять задание: {e}",
   "Couldn't add friend: {error}": "Не удалось добавить друга: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Не удалось добавить приложение здесь ({e}); открываем его страницу на Discord.",
-  "Couldn't add the members": "Не удалось добавить участников",
   "Couldn't add the role or member": "Не удалось добавить роль или участника",
   "Couldn't add them to the group: {e}": "Не удалось добавить пользователя в группу: {e}",
   "Couldn't add {file}: {e}": "Не удалось добавить {file}: {e}",

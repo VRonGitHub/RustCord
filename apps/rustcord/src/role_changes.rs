@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// How long the gateway may take to tell of a change Discord has answered.
-const TOLD_WITHIN: Duration = Duration::from_secs(10);
+const TOLD_WITHIN: Duration = Duration::from_secs(30);
 
 /// A role given (true) or taken.
 pub type Change = (Id, bool);
@@ -131,17 +131,6 @@ impl Store {
         self.role_changes.get(&(guild, user)).is_some_and(|changes| changes.asked.contains(&(role, false)))
     }
 
-    /// Discord gave someone a role in another way: with others, in Server
-    /// Settings.
-    pub fn role_given(&mut self, guild: Id, user: Id, role: Id) {
-        let key = (guild, user);
-        // (Not once the gateway has told of it.)
-        let Some(m) = self.members.get(&key).filter(|m| !m.roles.contains(&role)) else { return };
-        self.role_changes.entry(key).or_insert_with(|| RoleChanges::new(Some(m.roles.clone()))).made((role, true));
-        self.member_changed(guild, user);
-        self.show_roles(key);
-    }
-
     fn show_roles(&mut self, key: (Id, Id)) {
         let roles = self.role_changes.get(&key).and_then(RoleChanges::shown);
         if let (Some(m), Some(roles)) = (self.members.get_mut(&key), roles) {
@@ -193,8 +182,9 @@ impl Store {
 
     /// A role of a server is gone, and nobody has it any more.
     pub(crate) fn drop_role(&mut self, guild: Id, role: Id) {
-        for m in self.members.iter_mut().filter(|((g, _), _)| *g == guild).map(|(_, m)| m) {
+        for m in self.members.iter_mut().filter(|((g, _), m)| *g == guild && m.roles.contains(&role)).map(|(_, m)| m) {
             m.roles.retain(|r| *r != role);
+            m.changed = Some(Instant::now());
         }
         for changes in self.role_changes.iter_mut().filter(|((g, _), _)| *g == guild).map(|(_, c)| c) {
             if let Some(roles) = changes.real.as_mut() {
@@ -352,20 +342,6 @@ mod tests {
     }
 
     #[test]
-    fn a_role_given_in_server_settings_isnt_lost() {
-        let mut s = store(&[A]);
-        s.role_given(GUILD, USER, B);
-        change(&mut s, C, true);
-        says(&mut s, &[A]);
-        assert_eq!(next(&s), Some(vec![A, B, C]));
-        // Told of it before the answer came: nothing more to wait for.
-        let mut s = store(&[A, B]);
-        s.role_given(GUILD, USER, B);
-        says(&mut s, &[A]);
-        assert_eq!(shown(&s), [A]);
-    }
-
-    #[test]
     fn an_answer_older_than_the_gateways_word_isnt_taken() {
         let before = Instant::now();
         let mut s = store(&[A]);
@@ -411,6 +387,11 @@ mod tests {
         deleted(&mut s);
         assert_eq!(shown(&s), [B, C]);
         assert_eq!(next(&s), Some(vec![B, C]));
+        // An answer from before that doesn't bring it back.
+        let mut s = store(&[A]);
+        let before = Instant::now();
+        deleted(&mut s);
+        assert!(s.told_since(GUILD, USER, before));
         // While it's being given: it doesn't come back with the answer.
         let mut s = store(&[]);
         for role in [A, B, A] {

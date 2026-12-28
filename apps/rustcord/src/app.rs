@@ -2430,22 +2430,12 @@ impl RustCord {
                 self.login_ended("http: Discord refused the session's login");
             }
             Event::CachedMessages { channel, list } => {
-                let mut applied = false;
-                if let Some(list) = list {
-                    if let Some(cm) = self.store.messages.get_mut(&channel) {
-                        if !cm.loaded && cm.list.is_empty() {
-                            cm.list = list;
-                            cm.loaded = true;
-                            cm.from_cache = true;
-                            cm.has_more = true;
-                            applied = true;
-                        }
-                    }
-                }
-                if applied && self.scans_here(channel) {
+                let shown = list.is_some_and(|list| self.store.add_cached(channel, list));
+                if shown && self.scans_here(channel) {
                     self.ask_loaded_scans(channel);
                 }
             }
+            Event::Messages { channel, page, .. } if self.store.page_outdated(channel, page) => {}
             Event::Messages { channel, page, size, result } => match result {
                 Ok(msgs) => {
                     // History has no member objects: ask the gateway for the
@@ -2607,7 +2597,10 @@ impl RustCord {
                 self.toast(crate::i18n::trf(if pinned { "Couldn't pin the message: {error}" } else { "Couldn't unpin the message: {error}" }, &[("error", &error)]), true);
             }
             // (You wrote there from another device a moment ago.)
-            Event::MessageSent { channel } => self.message_sent(channel),
+            Event::MessageSent(msg) => {
+                self.message_sent(msg.channel_id);
+                self.store.message_sent(*msg);
+            }
             Event::Cooldown { channel, ms } => {
                 if self.store.channels.get(&channel).is_some_and(|c| !self.store.bypasses_slowmode(c)) {
                     self.slowmode_wait(channel, ms);
@@ -3215,6 +3208,7 @@ impl RustCord {
                     // Server Settings) showed only after a role change from
                     // the profile itself fetched it again.
                     if let Some(user) = Id::from_value(&d["user"]["id"]) {
+                        self.store.member_changed(g, user);
                         if let Some(Ok(p)) = self.profiles.get_mut(&(user, Some(g))) {
                             p.guild_member = match &p.guild_member {
                                 Some(old) => Some(old.updated(&d)),
@@ -4901,7 +4895,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
         // (Not while reading history a jump left short of the newest message,
         // nor while last time's page is shown and the new one is on its way.)
-        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer && !cm.from_cache && cm.stale.is_none()) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
+        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer && cm.from_cache.is_none() && cm.stale.is_none()) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
             return false;
         }
         // Scrolled up reading history: Discord marks it read only once you're
@@ -4952,7 +4946,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if cm.loading || cm.error.is_some() {
             return;
         }
-        if !cm.loaded || cm.stale.is_some() {
+        if !cm.loaded || cm.from_cache.is_some() || cm.stale.is_some() {
             cm.loading = true;
             // A jump into it: only the page around that message, as on
             // Discord web, and none of the newest ones first.
@@ -5027,7 +5021,12 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if cm.loading || !cm.has_more {
             return;
         }
-        let page = cm.list.first().map_or(Page::Latest, |m| Page::Before(m.id));
+        let page = match cm.list.first() {
+            Some(m) => Page::Before(m.id),
+            // (All that a jump back loaded has been deleted since.)
+            None if cm.newer => return self.scroll_to_present(channel),
+            None => Page::Latest,
+        };
         cm.loading = true;
         cm.error = None;
         self.fetch_page(channel, page);
@@ -5039,7 +5038,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if cm.loading || !cm.newer {
             return;
         }
-        let Some(after) = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id) else { return };
+        let Some(after) = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id) else { return self.scroll_to_present(channel) };
         cm.loading = true;
         cm.error = None;
         self.fetch_page(channel, Page::After(after));

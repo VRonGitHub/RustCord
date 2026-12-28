@@ -1221,7 +1221,6 @@
   "Couldn't accept the quest: {e}": "Nepodařilo se přijmout úkol: {e}",
   "Couldn't add friend: {error}": "Nepodařilo se přidat přítele: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Aplikaci se zde nepodařilo přidat ({e}); otevírá se její stránka na Discordu.",
-  "Couldn't add the members": "Členy se nepodařilo přidat",
   "Couldn't add the role or member": "Nepodařilo se přidat roli nebo člena",
   "Couldn't add them to the group: {e}": "Nepodařilo se přidat do skupiny: {e}",
   "Couldn't add {file}: {e}": "{file} se nepodařilo přidat: {e}",

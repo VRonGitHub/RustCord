@@ -1217,7 +1217,6 @@
   "Couldn't accept the quest: {e}": "Gagal menerima quest: {e}",
   "Couldn't add friend: {error}": "Gagal menambah teman: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Tidak bisa menambahkan aplikasi di sini ({e}); membuka halaman Discord untuk itu.",
-  "Couldn't add the members": "Tidak dapat menambahkan anggota",
   "Couldn't add the role or member": "Gagal menambahkan peran atau anggota",
   "Couldn't add them to the group: {e}": "Gagal menambahkannya ke grup: {e}",
   "Couldn't add {file}: {e}": "{file} tidak bisa ditambahkan: {e}",

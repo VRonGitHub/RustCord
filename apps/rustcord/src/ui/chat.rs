@@ -3597,7 +3597,7 @@ impl RustCord {
         // Put back only once the live messages (not the cached copy shown
         // while connecting) include that message; until then the chat stays
         // at the bottom.
-        let restore_ready = restoring.is_some_and(|r| !cm.from_cache && cm.list.binary_search_by_key(&r.1, |m| m.id).is_ok());
+        let restore_ready = restoring.is_some_and(|r| cm.from_cache.is_none() && cm.list.binary_search_by_key(&r.1, |m| m.id).is_ok());
         // Discord's chat scrollbar: a 16 px gutter holding an 8 px rounded track
         // (faint, only over a client theme) and a thumb that shows while the
         // pointer is over the chat. The style is put back for the messages.
@@ -3641,7 +3641,7 @@ impl RustCord {
         let gone = {
             let mut motion = self.message_motion.borrow_mut();
             let now = ui.input(|i| i.time);
-            motion.note_list(ch, &cm.list, cm.loaded && !cm.from_cache, ui.ctx().cumulative_pass_nr(), now);
+            motion.note_list(ch, &cm.list, cm.loaded && cm.from_cache.is_none(), ui.ctx().cumulative_pass_nr(), now);
             motion.gone_rows(ch, now)
         };
         // How far older messages added above moved what you were reading:
@@ -4038,7 +4038,7 @@ impl RustCord {
                         let after = listed.iter().map(|(id, _)| Id(*id)).find(|id| *id > msg);
                         self.scroll_restore.set(after.map(|m| (ch, m, 0.0, 2)));
                         ui.ctx().request_repaint();
-                    } else if cm.loaded && !cm.loading && !cm.from_cache {
+                    } else if cm.loaded && !cm.loading && cm.from_cache.is_none() {
                         // Not loaded: the page around it, as for a jump. Not in
                         // that either (deleted): the message after it.
                         let after = cm.list.iter().find(|m| m.id > msg).map(|m| m.id);
@@ -4054,7 +4054,7 @@ impl RustCord {
                             }
                         }
                     }
-                } else if !jump_pending && jump.is_none() && cm.loaded && !cm.from_cache {
+                } else if !jump_pending && jump.is_none() && cm.loaded && cm.from_cache.is_none() {
                     // Remember where you are in this chat for coming back to it
                     // this session; at the bottom there's nothing to keep.
                     let now = new_anchor.filter(|_| !at_bottom).map(|(id, y)| (id, viewport.top() - y));

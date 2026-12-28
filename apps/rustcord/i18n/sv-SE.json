@@ -1220,7 +1220,6 @@
   "Couldn't accept the quest: {e}": "Det gick inte att anta uppdraget: {e}",
   "Couldn't add friend: {error}": "Det gick inte att lägga till vän: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Det gick inte att lägga till appen här ({e}); öppnar Discords sida för den.",
-  "Couldn't add the members": "Det gick inte att lägga till medlemmarna",
   "Couldn't add the role or member": "Det gick inte att lägga till rollen eller medlemmen",
   "Couldn't add them to the group: {e}": "Det gick inte att lägga till dem i gruppen: {e}",
   "Couldn't add {file}: {e}": "Det gick inte att lägga till {file}: {e}",

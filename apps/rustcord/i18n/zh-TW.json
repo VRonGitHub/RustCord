@@ -1222,7 +1222,6 @@
   "Couldn't accept the quest: {e}": "無法接受任務：{e}",
   "Couldn't add friend: {error}": "無法新增好友：{error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "無法在此新增該應用程式（{e}）；正在開啟 Discord 頁面。",
-  "Couldn't add the members": "無法新增成員",
   "Couldn't add the role or member": "無法新增身分組或成員",
   "Couldn't add them to the group: {e}": "無法將其新增到群組：{e}",
   "Couldn't add {file}: {e}": "無法新增 {file}：{e}",

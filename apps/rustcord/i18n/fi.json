@@ -1221,7 +1221,6 @@
   "Couldn't accept the quest: {e}": "Tehtävän hyväksyminen epäonnistui: {e}",
   "Couldn't add friend: {error}": "Kaverin lisääminen epäonnistui: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Sovellusta ei voitu lisätä tänne ({e}); avataan sen Discord-sivu.",
-  "Couldn't add the members": "Jäseniä ei voitu lisätä",
   "Couldn't add the role or member": "Roolin tai jäsenen lisääminen epäonnistui",
   "Couldn't add them to the group: {e}": "Heidän lisäämisensä ryhmään epäonnistui: {e}",
   "Couldn't add {file}: {e}": "Tiedostoa {file} ei voitu lisätä: {e}",

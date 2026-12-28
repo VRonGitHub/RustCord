@@ -1216,7 +1216,6 @@
   "Couldn't accept the quest: {e}": "Kunne ikke acceptere missionen: {e}",
   "Couldn't add friend: {error}": "Kunne ikke tilføje ven: {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Kunne ikke tilføje appen her ({e}); åbner Discords side til det.",
-  "Couldn't add the members": "Medlemmerne kunne ikke tilføjes",
   "Couldn't add the role or member": "Kunne ikke tilføje rollen eller medlemmet",
   "Couldn't add them to the group: {e}": "Kunne ikke tilføje dem til gruppen: {e}",
   "Couldn't add {file}: {e}": "{file} kunne ikke tilføjes: {e}",

@@ -1220,7 +1220,6 @@
   "Couldn't accept the quest: {e}": "Impossible d'accepter la quête : {e}",
   "Couldn't add friend: {error}": "Impossible d'ajouter l'ami : {error}",
   "Couldn't add the app here ({e}); opening Discord's page for it.": "Impossible d'ajouter l'application ici ({e}) ; ouverture de la page Discord correspondante.",
-  "Couldn't add the members": "Impossible d'ajouter les membres",
   "Couldn't add the role or member": "Impossible d'ajouter le rôle ou le membre",
   "Couldn't add them to the group: {e}": "Impossible d'ajouter cette personne au groupe : {e}",
   "Couldn't add {file}: {e}": "Impossible d'ajouter {file} : {e}",
