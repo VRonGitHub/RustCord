@@ -177,9 +177,12 @@ impl RustCord {
             .as_deref()
             .and_then(|clip| crate::video::current_frame(ctx, clip, super::animating()))
             .unwrap_or_else(|| super::anim(&v.image));
+        let own = v.size.map(|(w, h)| vec2(w, h));
         let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
-            Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture.size),
-            _ => v.size.map(|(w, h)| vec2(w, h)),
+            // (The player's frames of an animated WebP can be smaller than the
+            // still it opens with: at its own size, it doesn't shrink as it starts.)
+            Ok(egui::load::TexturePoll::Ready { texture }) => own.filter(|_| super::gif_star::is_animated_webp(&v.image)).or(Some(texture.size)),
+            _ => own,
         };
         // Shrunk to fit, never blown up (a 256 px avatar stays 256 px).
         let fitted = natural.map(|n| n * (room.width() / n.x).min(room.height() / n.y).min(1.0));

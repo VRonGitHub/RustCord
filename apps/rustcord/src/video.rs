@@ -3198,6 +3198,34 @@ mod tests {
     }
 
     #[test]
+    fn an_animated_webp_decodes_to_its_frames_and_their_times() {
+        use image::{codecs::webp::WebPEncoder, ExtendedColorType};
+        let chunk = |kind: &[u8], data: &[u8]| [kind, &(data.len() as u32).to_le_bytes()[..], data].concat();
+        let u24 = |n: u32| n.to_le_bytes()[..3].to_vec();
+        // Each frame: where it goes, its size less one, how long it shows,
+        // then the picture as a still WebP has it.
+        let frame = |red: u8, ms: u32| {
+            let mut still = Vec::new();
+            WebPEncoder::new_lossless(&mut still).encode(&[red, 0, 0, 255].repeat(16), 4, 4, ExtendedColorType::Rgba8).unwrap();
+            chunk(b"ANMF", &[u24(0), u24(0), u24(3), u24(3), u24(ms), vec![0], still[12..].to_vec()].concat())
+        };
+        let canvas = [vec![0x02, 0, 0, 0], u24(3), u24(3)].concat();
+        let body = [b"WEBP".to_vec(), chunk(b"VP8X", &canvas), chunk(b"ANIM", &[0; 6]), frame(200, 100), frame(40, 250)].concat();
+        let webp = chunk(b"RIFF", &body);
+        let clip = decode_webp(&webp, (400, 300, 150)).unwrap();
+        assert_eq!(clip.ends_ms, vec![100, 350]);
+        for (i, want) in [200, 40].into_iter().enumerate() {
+            let red = clip.image(i).pixels[0].r() as i32;
+            assert!((red - want).abs() <= 2, "frame {i}: {red}");
+        }
+        // The still it opens with, and shows while paused, is the first frame.
+        let still = crate::net_images::decode_limited(&webp).unwrap().into_rgba8();
+        // (Blending it onto the empty canvas may round a colour by one.)
+        let [red, _, _, alpha] = still.get_pixel(0, 0).0;
+        assert!(red.abs_diff(200) <= 1 && alpha == 255, "{red} {alpha}");
+    }
+
+    #[test]
     fn webp_and_apng_frame_counts_come_from_their_chunks() {
         let chunk = |kind: &[u8], data: &[u8]| {
             let mut c = [kind, &(data.len() as u32).to_le_bytes()[..], data].concat();

@@ -33,6 +33,17 @@ fn media_url(m: &EmbedMedia) -> String {
     m.proxy_url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| m.url.clone())
 }
 
+/// [`media_url`] for a picture that plays if it is animated.
+fn playing_url(m: &EmbedMedia) -> String {
+    let url = media_url(m);
+    super::gif_star::playing_src(&url, m.flags).unwrap_or(url)
+}
+
+/// [`media_sized`] for a picture that plays if it is animated.
+pub(super) fn playing_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
+    sized_at(ui.ctx().pixels_per_point(), playing_url(m), m, w, h)
+}
+
 /// The picture's address for showing it `w` × `h` points big: Discord's
 /// media proxy is asked for a copy that size (as Discord's own client does)
 /// instead of the original, which for a link preview or a bot's embed is
@@ -45,7 +56,11 @@ pub(super) fn media_sized(ui: &Ui, m: &EmbedMedia, w: f32, h: f32) -> String {
 
 /// [`media_sized`] at `ppp` pixels per point.
 fn media_sized_at(ppp: f32, m: &EmbedMedia, w: f32, h: f32) -> String {
-    let url = media_url(m);
+    sized_at(ppp, media_url(m), m, w, h)
+}
+
+/// `url`, an address of `m`, asked for at `w` × `h` points.
+fn sized_at(ppp: f32, url: String, m: &EmbedMedia, w: f32, h: f32) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(&url).to_ascii_lowercase();
     let proxied = url.starts_with("https://media.discordapp.net/") || (url.starts_with("https://images-ext-") && url.contains(".discordapp.net/"));
     if !proxied || path.ends_with(".gif") || url.contains("width=") {
@@ -487,8 +502,8 @@ impl RustCord {
     fn embed_image(&self, ui: &mut Ui, img: &EmbedMedia, max_w: f32, max_h: f32, rounding: f32, actions: &mut Vec<UiAction>) {
         let (dw, dh) = dims(img, (400.0, 300.0));
         let (w, h) = fit(dw, dh, max_w.min(ui.available_width()), max_h);
-        let url = media_url(img);
-        let shown = media_sized(ui, img, w, h);
+        let url = playing_url(img);
+        let shown = playing_sized(ui, img, w, h);
         let r = super::media_image(ui, &shown, vec2(w, h), rounding, img.placeholder.as_deref());
         super::note_media(ui, &r, &url, &img.url);
         let (rect, id) = (r.rect, r.id);
@@ -933,8 +948,8 @@ impl RustCord {
                                 self.covered_box(ui, vec2(w, h), 4.0, &sens, false, actions);
                                 return;
                             }
-                            let url = media_url(th);
-                            let shown = media_sized(ui, th, w, h);
+                            let url = playing_url(th);
+                            let shown = playing_sized(ui, th, w, h);
                             let r = super::media_image(ui, &shown, vec2(w, h), 4.0, th.placeholder.as_deref());
                             super::note_media(ui, &r, &url, &th.url);
                             let rect = r.rect;
@@ -1173,10 +1188,10 @@ impl RustCord {
                 self.paint_sensitive(ui, r, rounding, &sens, false, actions);
                 continue;
             }
-            let url = media_url(img);
+            let url = playing_url(img);
             let (nw, nh) = dims(img, (400.0, 300.0));
             let cover = (r.width() / nw.max(1.0)).max(r.height() / nh.max(1.0));
-            let shown = media_sized(ui, img, nw * cover, nh * cover);
+            let shown = playing_sized(ui, img, nw * cover, nh * cover);
             if !super::vencord_extras::cover_blurred(ui, r, rounding, img.placeholder.as_deref()) {
                 super::paint_cover(ui, r, &super::chat_anim(ui, r, &shown), rounding);
             }
@@ -1816,6 +1831,19 @@ pub(super) fn media_volume_slider(ui: &mut Ui, painter: &egui::Painter, id: egui
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_animated_embed_picture_plays_and_its_still_does_not() {
+        let proxy = "https://images-ext-1.discordapp.net/external/c/https/example.com/cat.webp";
+        let img = EmbedMedia { url: "https://example.com/cat.webp".into(), proxy_url: Some(proxy.into()), width: Some(800), height: Some(600), flags: 32, ..Default::default() };
+        assert_eq!(playing_url(&img), format!("{proxy}?animated=true"));
+        assert_eq!(sized_at(2.0, playing_url(&img), &img, 200.0, 150.0), format!("{proxy}?animated=true&width=400&height=300"));
+        // A clip's or a player's cover: the still, as before.
+        assert_eq!(media_sized_at(2.0, &img, 200.0, 150.0), format!("{proxy}?width=400&height=300"));
+        // Not animated: the same either way.
+        let still = EmbedMedia { flags: 0, ..img };
+        assert_eq!(playing_url(&still), proxy);
+    }
 
     #[test]
     fn the_colour_bar_covers_the_outline_beside_it() {

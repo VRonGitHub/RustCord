@@ -1040,18 +1040,29 @@ fn attachment_picture(a: &Attachment, max_w: f32) -> (String, egui::Vec2) {
 }
 
 /// An image attachment's address for drawing it at about `w` × `h`: a copy
-/// Discord's media proxy makes at that size; a GIF's original (so it
-/// plays); a file being sent, its own bytes.
+/// Discord's media proxy makes at that size (an animated one, if the picture
+/// is); a GIF's original (so it plays); a file being sent, its own bytes.
 pub(super) fn picture_url(a: &Attachment, w: f32, h: f32) -> String {
     let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-    if base.starts_with("bytes://") {
-        base.clone()
-    } else if is_gif_attachment(a) {
-        a.url.clone()
-    } else {
-        let sep = if base.contains('?') { '&' } else { '?' };
-        format!("{base}{sep}width={}&height={}", w as u32, h as u32)
+    if is_gif_attachment(a) && !base.starts_with("bytes://") {
+        return a.url.clone();
     }
+    match super::gif_star::playing_src(base, a.flags) {
+        Some(playing) => sized(&playing, w, h),
+        None => still_url(a, w, h),
+    }
+}
+
+/// [`picture_url`] for a small picture that never plays.
+pub(super) fn still_url(a: &Attachment, w: f32, h: f32) -> String {
+    let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
+    if base.starts_with("bytes://") { base.clone() } else { sized(base, w, h) }
+}
+
+/// The copy of `url` Discord's media proxy makes at `w` × `h`.
+fn sized(url: &str, w: f32, h: f32) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}width={}&height={}", w as u32, h as u32)
 }
 
 /// The viewer for an image attachment, at a size that fits a big window.
@@ -1061,12 +1072,7 @@ pub(super) fn attachment_view(a: &Attachment) -> crate::features::MediaView {
     let image = if is_gif_attachment(a) { a.url.clone() } else { picture_url(a, vw, vh) };
     // The strip's thumbnail: a still the size of its 40 px cell.
     let (tw, th) = cover(natural.0, natural.1, vec2(40.0, 40.0));
-    let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };
-    let thumb = if is_gif_attachment(a) && !base.starts_with("bytes://") {
-        format!("{base}{}width={}&height={}", if base.contains('?') { '&' } else { '?' }, tw as u32, th as u32)
-    } else {
-        picture_url(a, tw, th)
-    };
+    let thumb = still_url(a, tw, th);
     let file = crate::features::MediaFile { id: a.id, name: a.filename.clone(), bytes: a.size, alt: a.description.clone().filter(|d| !d.is_empty()), thumb };
     crate::features::MediaView { image, video: None, link: a.url.clone(), size: Some(natural), file: Some(file) }
 }
@@ -1087,9 +1093,9 @@ fn is_gif_attachment(a: &Attachment) -> bool {
 }
 
 /// Start decoding a message's pictures before its row comes into view (in
-/// the background; the row draws them once there). Not GIFs, which play
-/// from their own file, nor spoilers, nor what the content filters cover
-/// (`mask`, `valid`: see `crate::sensitive`).
+/// the background; the row draws them once there). Not GIFs and other
+/// animated pictures, which the shared player decodes, nor spoilers, nor what
+/// the content filters cover (`mask`, `valid`: see `crate::sensitive`).
 fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i64, no_mosaic: bool) {
     // In a mosaic, each picture at the size that covers its cell.
     let visual: Vec<&Attachment> = m.attachments.iter().filter(|a| is_visual(a)).collect();
@@ -1099,7 +1105,8 @@ fn decode_ahead(ctx: &egui::Context, m: &Message, max_w: f32, mask: u8, valid: i
     } else {
         std::collections::HashMap::new()
     };
-    for a in m.attachments.iter().filter(|a| a.is_image() && !is_gif_attachment(a) && !a.filename.starts_with("SPOILER_") && crate::sensitive::attachment(a, mask, valid) == crate::sensitive::Scan::Clear) {
+    let moves = |a: &Attachment| is_gif_attachment(a) || a.flags & super::gif_star::ANIMATED != 0;
+    for a in m.attachments.iter().filter(|a| a.is_image() && !moves(a) && !a.filename.starts_with("SPOILER_") && crate::sensitive::attachment(a, mask, valid) == crate::sensitive::Scan::Clear) {
         let url = match cells.get(&a.id) {
             Some((cell, (w, h))) => {
                 let (cw, ch) = cover(*w, *h, cell.size());
@@ -8726,6 +8733,31 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animated_attachments_play_and_their_thumbnails_stay_still() {
+        let file = |name: &str, flags: u64| Attachment {
+            filename: name.into(),
+            url: format!("https://cdn.discordapp.com/attachments/1/2/{name}?ex=1"),
+            proxy_url: format!("https://media.discordapp.net/attachments/1/2/{name}?ex=1"),
+            width: Some(400),
+            height: Some(200),
+            flags,
+            ..Default::default()
+        };
+        let moving = file("cat.webp", 32);
+        assert_eq!(picture_url(&moving, 200.0, 100.0), "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&animated=true&width=200&height=100");
+        assert_eq!(attachment_view(&moving).image, "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&animated=true&width=400&height=200");
+        // The viewer's strip, for a GIF too, and a still WebP: a plain copy.
+        let thumb = |a: &Attachment| attachment_view(a).file.unwrap().thumb;
+        assert_eq!(thumb(&moving), "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&width=80&height=40");
+        assert_eq!(thumb(&file("cat.gif", 32)), "https://media.discordapp.net/attachments/1/2/cat.gif?ex=1&width=80&height=40");
+        assert_eq!(picture_url(&file("cat.webp", 0), 200.0, 100.0), "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&width=200&height=100");
+        // A GIF still plays from its own file; one being sent, from its bytes.
+        assert_eq!(picture_url(&file("cat.gif", 32), 200.0, 100.0), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1");
+        let sending = Attachment { url: "bytes://upload/1/cat.webp".into(), proxy_url: String::new(), ..file("cat.webp", 0) };
+        assert_eq!(picture_url(&sending, 200.0, 100.0), "bytes://upload/1/cat.webp");
+    }
 
     #[test]
     fn compact_rows_keep_their_text_inside_a_narrow_panel() {

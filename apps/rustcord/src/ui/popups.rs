@@ -312,7 +312,7 @@ impl RustCord {
                             if let Some(a) = picture {
                                 let (rect, _) = ui.allocate_exact_size(vec2(46.0, 46.0), Sense::hover());
                                 ui.painter().rect_filled(rect, 4.0, crate::style::overlay(0.06));
-                                let url = super::chat::picture_url(a, 46.0, 46.0);
+                                let url = super::chat::still_url(a, 46.0, 46.0);
                                 super::paint_cover(ui, rect, &url, egui::Rounding::same(4.0));
                             }
                             ui.vertical(|ui| {

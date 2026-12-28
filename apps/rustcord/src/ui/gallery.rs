@@ -238,13 +238,13 @@ impl RustCord {
                     caption(ui, &self.theme, rect, e.title.as_deref().unwrap_or(&m.content));
                     return None;
                 };
-                let thumb = super::embeds::media_sized(ui, pic, 320.0, 320.0);
+                let thumb = super::embeds::playing_sized(ui, pic, 320.0, 320.0);
                 super::paint_cover(ui, rect, &super::chat_anim(ui, rect, &thumb), 8.0.into());
                 if e.video.is_some() {
                     video(ui);
                     return None;
                 }
-                let image = super::embeds::media_sized(ui, pic, 1600.0, 1000.0);
+                let image = super::embeds::playing_sized(ui, pic, 1600.0, 1000.0);
                 Some(vec![UiAction::View(crate::features::MediaView { image, link: pic.url.clone(), video: None, size: None, file: None })])
             }
         }

@@ -29,7 +29,7 @@ const YELLOW: Color32 = Color32::from_rgb(0xfd, 0xb8, 0x33);
 const IMAGE: u32 = 1;
 const VIDEO: u32 = 2;
 /// An attachment's or embed picture's flag for "animated".
-const ANIMATED: u64 = 32;
+pub(super) const ANIMATED: u64 = 32;
 /// The star: a 20 px icon in 6 px of padding, 6 px in from the corner.
 const SIZE: f32 = 32.0;
 const INSET: f32 = 6.0;
@@ -192,6 +192,22 @@ fn proxied_src(src: &str, animated: bool) -> String {
         }
         _ => src.to_string(),
     }
+}
+
+/// Where a picture whose `flags` say it is animated plays from: Discord's
+/// animated WebP of it. None for a still, and for what has no such copy: a
+/// GIF (it plays from its own file) or a picture not on Discord's servers.
+pub(super) fn playing_src(src: &str, flags: u64) -> Option<String> {
+    if flags & ANIMATED == 0 {
+        return None;
+    }
+    Some(proxied_src(src, true)).filter(|u| is_animated_webp(u))
+}
+
+/// Whether `url` asks Discord for an animated WebP (see [`proxied_src`]).
+pub(super) fn is_animated_webp(url: &str) -> bool {
+    let query = url.split('#').next().and_then(|u| u.split_once('?')).map_or("", |(_, q)| q);
+    query.split('&').any(|p| p == "animated=true")
 }
 
 /// How Discord's store keeps a picture from its image proxy or CDN: a GIF
@@ -504,6 +520,20 @@ mod tests {
         let star = StarGif::of_picture(&flagged).unwrap();
         assert_eq!(star.src, "https://images-ext-1.discordapp.net/external/c/https/example.com/cat.webp?animated=true");
         assert_eq!(star.favourite().src, star.src);
+    }
+
+    #[test]
+    fn only_animated_pictures_on_discord_play_as_webp() {
+        let webp = "https://media.discordapp.net/attachments/1/2/dance.webp?ex=1";
+        let playing = playing_src(webp, ANIMATED).unwrap();
+        assert_eq!(playing, format!("{webp}&animated=true"));
+        assert!(is_animated_webp(&playing) && is_animated_webp(&format!("{playing}&width=4#still")));
+        // Without the flag, a GIF, a file being sent, another site: no such copy.
+        assert_eq!(playing_src(webp, 8), None);
+        for src in ["https://media.discordapp.net/attachments/1/2/dance.gif?ex=1", "bytes://upload/1/dance.webp", "https://example.com/dance.webp"] {
+            assert_eq!(playing_src(src, ANIMATED), None, "{src}");
+        }
+        assert!(!is_animated_webp(webp) && !is_animated_webp("https://a/b.webp?animated=trueish") && !is_animated_webp("https://a/b.webp#?animated=true"));
     }
 
     #[test]

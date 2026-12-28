@@ -1163,9 +1163,9 @@ pub fn chat_text() -> f32 {
     f32::from_bits(CHAT_TEXT.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-/// URI to draw a GIF with: the frame the shared player (`video`) is on while
-/// animations play, its first frame while they don't or until it's decoded.
-/// Anything that isn't a GIF comes back as it is. (A GIF's bare address
+/// URI to draw a GIF or an animated WebP with: the frame the shared player
+/// (`video`) is on while animations play, its first frame while they don't or
+/// until it's decoded. Anything else comes back as it is. (A GIF's bare address
 /// shows its first frame too; nothing but the player plays GIFs.)
 pub fn anim(url: &str) -> String {
     anim_if(url, animating())
@@ -1194,7 +1194,8 @@ fn gif_plays(animating: bool, auto_play: bool, pointed_at: bool) -> bool {
 
 fn anim_if(url: &str, play: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
-    if !path.ends_with(".gif") {
+    let gif = path.ends_with(".gif");
+    if !gif && !gif_star::is_animated_webp(url) {
         return url.to_string();
     }
     let base = url.split('#').next().unwrap_or(url);
@@ -1202,7 +1203,8 @@ fn anim_if(url: &str, play: bool) -> String {
     // animation loads, or when animations are paused. Discord's CDN serves
     // that frame as its own small PNG for avatars, banners, icons and emoji,
     // so the card fills in at once instead of waiting for the whole GIF.
-    let cdn_still = base.starts_with("https://cdn.discordapp.com/")
+    let cdn_still = gif
+        && base.starts_with("https://cdn.discordapp.com/")
         && ["/avatars/", "/banners/", "/icons/", "/emojis/", "/role-icons/", "/guild-tag-badges/"].iter().any(|p| base.contains(p));
     let still = if cdn_still {
         match base.split_once('?') {
@@ -4062,6 +4064,17 @@ mod gif_auto_play_tests {
         assert_eq!(anim_if("https://example.org/a.gif", false), "https://example.org/a.gif?#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1", false), "https://cdn.discordapp.com/attachments/1/2/cat.gif?ex=1#still");
         assert_eq!(anim_if("https://cdn.discordapp.com/attachments/1/2/cat.png", false), "https://cdn.discordapp.com/attachments/1/2/cat.png");
+    }
+
+    #[test]
+    fn an_animated_webp_goes_to_the_player_like_a_gif() {
+        let moving = "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&animated=true&width=400&height=300";
+        // Paused, or not decoded yet: its first frame, from the same file.
+        assert_eq!(anim_if(moving, false), format!("{moving}#still"));
+        assert_eq!(anim_if(moving, true), format!("{moving}#still"));
+        // A still WebP is a plain picture.
+        let still = "https://media.discordapp.net/attachments/1/2/cat.webp?ex=1&width=400&height=300";
+        assert_eq!(anim_if(still, true), still);
     }
 }
 
