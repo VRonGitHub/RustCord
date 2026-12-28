@@ -254,6 +254,7 @@ static SETTLE_AT_MS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new
 
 pub struct RustCord {
     pub ctx: egui::Context,
+    pub(crate) app_lock: crate::app_lock::LockState,
     pub backend: Backend,
     pub demo: bool,
     pub screen: Screen,
@@ -1151,6 +1152,8 @@ impl RustCord {
             blocked_notice,
             expanded_folders,
             folders_last_guild: None,
+            // Locked from the first frame when App Lock is on.
+            app_lock: crate::app_lock::LockState::new(prefs.app_lock_enabled && !demo),
             prefs,
             account_menu: None,
             accounts,
@@ -3186,7 +3189,7 @@ impl RustCord {
                 let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
                 let here = self.current_channel == Some(channel);
                 let others = Some(author) != self.store.me_id() && (self.prefs.tts_notifications == 2 || (self.prefs.tts_notifications == 1 && here));
-                if ((msg.tts && here && self.tts_enabled()) || others) && !msg.content.is_empty() && !self.self_deaf && !blocked && !self.store.channel_muted(channel) {
+                if !self.app_locked() && ((msg.tts && here && self.tts_enabled()) || others) && !msg.content.is_empty() && !self.self_deaf && !blocked && !self.store.channel_muted(channel) {
                     self.tts_queue.push_back((channel, msg.id));
                     self.tts_queue.truncate(10);
                 }
@@ -4620,7 +4623,7 @@ impl RustCord {
     /// line are there when you come back.
     fn track_missed(&mut self, ctx: &egui::Context) {
         let Some(ch) = self.current_channel else { return };
-        if self.screen != Screen::Main || ctx.input(|i| i.focused) || self.new_since.is_some_and(|n| n.channel == ch && n.bar) {
+        if self.screen != Screen::Main || ctx.input(|i| i.focused) && !self.app_locked() || self.new_since.is_some_and(|n| n.channel == ch && n.bar) {
             return;
         }
         if let Some(n) = self.unread_snapshot(ch) {
@@ -4649,7 +4652,7 @@ impl RustCord {
     /// way. Throttled; skipped after "Mark Unread".
     fn auto_ack(&mut self, ctx: &egui::Context) {
         // (Not while onboarding hides the chat.)
-        if self.screen != Screen::Main || !ctx.input(|i| i.focused) || self.onboarding_covers_chat() {
+        if self.screen != Screen::Main || self.app_locked() || !ctx.input(|i| i.focused) || self.onboarding_covers_chat() {
             return;
         }
         for ch in [self.current_channel, self.split_thread()].into_iter().flatten() {
@@ -5611,7 +5614,7 @@ impl RustCord {
         if muted || blocked || self.store.my_status == "dnd" || self.prefs.quiet.now() {
             return;
         }
-        let reading = self.screen == Screen::Main && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
+        let reading = self.screen == Screen::Main && !self.app_locked() && self.current_channel == Some(channel) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat();
         let sound = if reading { self.prefs.sound_current_channel } else { self.prefs.sound_message };
         if sound && !suppress_sound && self.prefs.sounds_allowed() {
             self.message_sound(guild, channel, author, reading);
@@ -5620,7 +5623,7 @@ impl RustCord {
             return;
         }
         // In game, the overlay shows it (Game Overlay > Notifications > Messages).
-        if self.overlay_message(guild, channel, author, who, text) {
+        if !self.app_locked() && self.overlay_message(guild, channel, author, who, text) {
             return;
         }
         if !self.prefs.desktop_notifications {
@@ -6809,6 +6812,7 @@ impl eframe::App for RustCord {
             }
         }
         self.tray_actions(ctx);
+        self.app_lock_tick(ctx);
         // Custom Keybinds' toggles pressed (in any app).
         let pressed = crate::hotkey::take_toggles();
         if pressed.any() && self.screen == Screen::Main && !self.recording_toggle_key() {
@@ -6816,7 +6820,8 @@ impl eframe::App for RustCord {
             // A shortcut on a key that types (M on its own) is typing while
             // you write in RustCord.
             let writing = ctx.wants_keyboard_input() && ctx.input(|i| i.focused);
-            let pressed = pressed.without(|which| writing && self.voice_ui.prefs.toggle_key(which).is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)));
+            let locked = self.app_locked();
+            let pressed = pressed.without(|which| locked && matches!(which, Toggle::ScreenShare | Toggle::StreamerMode) || writing && self.voice_ui.prefs.toggle_key(which).is_some_and(|(key, mods)| mods == 0 && crate::hotkey::types_text(key)));
             if pressed.has(Toggle::Mute) {
                 self.toggle_self_mute();
             }
@@ -6838,7 +6843,9 @@ impl eframe::App for RustCord {
             }
         }
         self.close_to_tray(ctx);
-        self.handle_shortcuts(ctx);
+        if !self.app_locked() {
+            self.handle_shortcuts(ctx);
+        }
         let arrived = self.pump_events();
         self.note_changes(ctx, arrived);
         crate::backend::set_open_channel(self.current_channel);
@@ -6888,7 +6895,15 @@ impl eframe::App for RustCord {
         // Before drawing, so that what changes shows in this very frame.
         self.hibernation_tick(ctx);
         let hibernated = crate::hibernate::active();
-        if hibernated {
+        // (Asked again: the login may have been restored on this frame.)
+        if self.app_locked() {
+            self.app_lock_tick(ctx);
+        }
+        let locked = self.app_locked();
+        if locked {
+            self.title_bar(ctx);
+            self.app_lock_ui(ctx);
+        } else if hibernated {
             self.game_mode_ui(ctx);
         } else {
             // Under a Nitro client theme: the gradient behind everything (gaps
@@ -6959,9 +6974,11 @@ impl eframe::App for RustCord {
             None => {}
         }
         self.manage_login_view(frame);
-        self.manage_captcha(ctx, frame);
-        self.manage_players(ctx, frame);
-        if !hibernated {
+        if !locked {
+            self.manage_captcha(ctx, frame);
+            self.manage_players(ctx, frame);
+        }
+        if !hibernated && !locked {
             self.settings_window(ctx);
             self.message_log(ctx);
             self.keyboard_combos_ui(ctx);
@@ -6973,8 +6990,10 @@ impl eframe::App for RustCord {
             self.leaving_ui(ctx);
             self.fake_nitro_ui(ctx);
         }
-        self.incoming_call_ui(ctx);
-        self.toasts_ui(ctx);
+        if !locked {
+            self.incoming_call_ui(ctx);
+            self.toasts_ui(ctx);
+        }
         // (Again: what was just switched off sends nothing more.)
         self.translate_online_tick();
         // Discord's locale arrived (READY) or was changed: its CJK fonts first.
@@ -6991,8 +7010,10 @@ impl eframe::App for RustCord {
             }
         }
         // (A call's own window stays as it is in Game Mode.)
-        self.call_popout_ui(ctx);
-        self.lock_window_ui(ctx);
+        if !locked {
+            self.call_popout_ui(ctx);
+            self.lock_window_ui(ctx);
+        }
         // Typing indicators expire on their own; the audio seek bar moves.
         // With nothing on screen that changes by itself (nobody typing, no
         // call or stream), a slow heartbeat is enough: everything else

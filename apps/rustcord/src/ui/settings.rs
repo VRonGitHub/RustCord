@@ -658,7 +658,7 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
 
-const SYSTEM_SECTIONS: &[&str] = &["General", "Window Layouts", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
+const SYSTEM_SECTIONS: &[&str] = &["General", "Window Layouts", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds", "Security"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
@@ -3317,6 +3317,64 @@ impl RustCord {
         }
     }
 
+    /// Settings → System → Security: App Lock.
+    fn security_rows(&mut self, ui: &mut Ui, t: &Theme) {
+        fn password_box(ui: &mut Ui, t: &Theme, label: &str, text: &mut String) {
+            ui.label(RichText::new(crate::i18n::tr(label)).size(14.0).color(t.text_muted));
+            ui.add(TextEdit::singleline(text).password(true).desired_width(280.0));
+            ui.add_space(8.0);
+        }
+        note(ui, t, "App Lock asks for a password when RustCord starts and after some time without using it. You stay signed in. It doesn't encrypt anything on this computer.");
+        let on = self.prefs.app_lock_enabled;
+        if on {
+            let steps: [(u8, &str); 6] = [(1, "1 minute"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"), (30, "30 minutes"), (0, "Only at startup")];
+            let current = steps.iter().position(|(m, _)| *m == self.prefs.app_lock_idle_minutes).unwrap_or(1);
+            let labels: Vec<&str> = steps.iter().map(|(_, l)| *l).collect();
+            if let Some(i) = choice_row(ui, t, "app_lock_idle", "Lock after inactivity", "Time without using RustCord's window before it locks.", &labels, current) {
+                self.prefs.app_lock_idle_minutes = steps[i].0;
+                self.save_prefs();
+            }
+            if button_row(ui, t, "Lock RustCord", "Lock the window right away.", "Lock Now", ButtonKind::Secondary) {
+                self.app_lock.lock();
+            }
+            password_box(ui, t, "Current password", &mut self.app_lock.current);
+        }
+        password_box(ui, t, if on { "New password" } else { "Password (at least 8 characters)" }, &mut self.app_lock.new);
+        password_box(ui, t, "Confirm password", &mut self.app_lock.confirm);
+        let mut save = false;
+        let mut turn_off = false;
+        ui.horizontal(|ui| {
+            save = action_button(ui, t, if on { "Change Password" } else { "Turn On App Lock" }, ButtonKind::Primary).clicked();
+            turn_off = on && action_button(ui, t, "Turn Off App Lock", ButtonKind::CriticalSecondary).clicked();
+        });
+        if save || turn_off {
+            let lock = &mut self.app_lock;
+            let allowed = if on { crate::app_lock::verify_password(&lock.current) } else { Ok(true) };
+            let done = match allowed {
+                Err(e) => Err(e),
+                Ok(false) => Err("The current password is wrong.".to_string()),
+                Ok(true) if turn_off => crate::app_lock::remove_password().map(|()| "App Lock is off."),
+                Ok(true) if lock.new != lock.confirm => Err("The passwords don't match.".to_string()),
+                Ok(true) => crate::app_lock::set_password(&lock.new).map(|()| if on { "Password changed." } else { "App Lock is on." }),
+            };
+            match done {
+                Ok(said) => {
+                    lock.clear_boxes();
+                    lock.message = Some(said.into());
+                    lock.checked = true;
+                    lock.touch();
+                    self.prefs.app_lock_enabled = !turn_off;
+                    self.save_prefs();
+                }
+                Err(e) => lock.message = Some(e),
+            }
+        }
+        if let Some(message) = &self.app_lock.message {
+            ui.add_space(8.0);
+            note(ui, t, message);
+        }
+    }
+
     fn system_tab(&mut self, ui: &mut Ui, t: &Theme) {
         section(ui, t, 0, "General");
         // Discord's: what the title bar's X does (not on macOS).
@@ -3423,6 +3481,8 @@ impl RustCord {
             }
         }
         self.capture_keybind(ui);
+        section(ui, t, 6, "Security");
+        self.security_rows(ui, t);
     }
 
     /// One of Default Keybinds' editable shortcuts: each combination is a

@@ -76,6 +76,15 @@ pub struct Notification {
     pub target: Option<NotificationTarget>,
 }
 
+/// While App Lock is up a notification says only that there is one.
+#[cfg(any(windows, target_os = "linux"))]
+fn redact(n: Notification) -> Notification {
+    if !crate::app_lock::is_locked() {
+        return n;
+    }
+    Notification { title: "RustCord".into(), text: crate::i18n::tr("New notification").into(), avatar: None, target: n.target }
+}
+
 #[cfg(windows)]
 pub use win::{ask_other_to_show, ask_others_to_quit, clear_notifications, cloak, flash_taskbar, from_tray, has_taskbar_button, is_foreground, notify, others_running, remove, round_corners, set_app_icon, set_badge, set_quitting, set_tray_state, taskbar_restarted, start, start_minimized, system_animations, system_high_contrast, system_light_theme, take_keyboard_focus, to_tray};
 #[cfg(target_os = "linux")]
@@ -553,6 +562,7 @@ mod linux {
     /// (RustCord plays its own sound). A click on it runs its default action:
     /// the app opens where the notification was about (its target).
     pub fn notify(n: Notification) {
+        let n = super::redact(n);
         send(n.title, n.text, n.target, n.avatar);
     }
 
@@ -1185,6 +1195,7 @@ mod win {
     /// avatars and shows the notifications, in order, so nothing is fetched,
     /// decoded or waited for on the UI thread.
     pub fn notify(n: Notification) {
+        let n = super::redact(n);
         let waiting = Waiting { generation: generation(), asked: Instant::now(), n };
         let worker = *WORKER.get_or_init(|| std::thread::Builder::new().name("rustcord-notify".into()).spawn(work).is_ok());
         if worker {

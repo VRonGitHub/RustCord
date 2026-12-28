@@ -12,6 +12,8 @@ rencord = { path = "../../crates/rencord" }
 nowplaying = { path = "../../crates/nowplaying" }
 voice = { path = "../../crates/voice" }
 chrono = "0.4"
+# App Lock: the password hash kept in the keyring.
+argon2 = "0.6.0"
 # The PC's time zone for the client identity (already in the graph through chrono).
 iana-time-zone = "0.1"
 directories = "5"

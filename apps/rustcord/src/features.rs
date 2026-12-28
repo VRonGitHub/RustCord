@@ -998,6 +998,10 @@ pub struct LocalPrefs {
     /// Settings → Keybinds → Default Keybinds: RustCord's own shortcuts that
     /// were changed from their built-in combinations, by shortcut id.
     pub keybinds: crate::keybinds::KeybindOverrides,
+    /// App Lock: ask for a password at start and after `app_lock_idle_minutes`
+    /// without using RustCord (0: only at start).
+    pub app_lock_enabled: bool,
+    pub app_lock_idle_minutes: u8,
 }
 
 /// What you picked in a forum's Sort & View menu (None: the forum's default).
@@ -1182,6 +1186,8 @@ impl Default for LocalPrefs {
             forum_setup_hidden: Vec::new(),
             voice_warnings: Default::default(),
             keybinds: Default::default(),
+            app_lock_enabled: false,
+            app_lock_idle_minutes: 5,
         }
     }
 }
