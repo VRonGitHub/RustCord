@@ -42,6 +42,7 @@ pub(crate) mod lock_window;
 mod login;
 mod members;
 mod mentions;
+pub(crate) mod mic_notice;
 pub mod message_keys;
 mod plugin_page;
 mod plugin_profiles;
@@ -533,6 +534,7 @@ impl RustCord {
         // Notices sit above the channel list and chat, right of the server list.
         let notice = self.voice_notice_shown();
         self.voice_notice_ui(ctx);
+        let notice = (!notice && self.mic_notice_ui(ctx)) || notice;
         let notice = (!notice && self.safe_mode_notice_ui(ctx)) || notice;
         let notice = self.preview_bar(ctx) || notice;
         self.view_as_notice_ui(ctx);

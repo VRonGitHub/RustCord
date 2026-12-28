@@ -4594,8 +4594,8 @@ impl RustCord {
             }
         });
         ui.add_space(6.0);
-        match self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
-            Some(e) => ui.label(RichText::new(e).size(13.0).color(t.danger)),
+        match self.voice_ui.mic_test.as_ref().and_then(|m| m.problem()) {
+            Some(problem) => ui.label(RichText::new(super::mic_notice::test_text(problem)).size(13.0).color(t.danger)),
             // (With automatic sensitivity, speech decides what is sent, not the level.)
             None if auto => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it.")).size(13.0).color(t.text_muted)),
             None => ui.label(RichText::new(crate::i18n::tr("Say something: RustCord plays your voice back the way others hear it. The bright part of the meter is what gets sent.")).size(13.0).color(t.text_muted)),

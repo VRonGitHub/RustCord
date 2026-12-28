@@ -866,6 +866,15 @@ impl Device {
                     })?;
                 let share_mode = Audio::AUDCLNT_SHAREMODE_SHARED;
 
+                // (RustCord: a microphone that doesn't have this format itself gives it through
+                // Windows' converter, as speakers do below.)
+                if self.data_flow() == Audio::eCapture
+                    && !is_format_supported(&audio_client, &format_attempt.Format).unwrap_or(true)
+                {
+                    stream_flags |= Audio::AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY
+                        | Audio::AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+                }
+
                 // Finally, initializing the audio client
                 audio_client
                     .Initialize(

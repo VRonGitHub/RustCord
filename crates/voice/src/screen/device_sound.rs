@@ -154,7 +154,7 @@ fn config(input: &cpal::Device) -> Result<cpal::SupportedStreamConfig, &'static 
             .filter(|c| c.channels() == 2 && matches!(c.sample_format(), F32 | I16 | I32 | U16))
             .find_map(|c| c.try_with_sample_rate(48_000))
     });
-    stereo.map_or_else(|| crate::audio::input_config(input), Ok)
+    stereo.map_or_else(|| crate::audio::input_config(input).map_err(|_| "the device's sound format is not supported"), Ok)
 }
 
 /// The sound input of camera `id`.

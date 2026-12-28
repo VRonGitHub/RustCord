@@ -786,7 +786,7 @@ impl VoiceUi {
     /// Whether the mic test is running. One that stopped by itself (its idle
     /// stop) is dropped; one that failed is kept, for its error.
     pub fn mic_testing(&mut self) -> bool {
-        if self.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.error().is_none()) {
+        if self.mic_test.as_ref().is_some_and(|m| !m.is_running() && m.problem().is_none()) {
             self.mic_test = None;
         }
         self.mic_test.as_ref().is_some_and(|m| m.is_running())
@@ -1684,8 +1684,8 @@ impl RustCord {
                         let meter = self.voice_ui.test_meter(ui.input(|i| i.stable_dt));
                         crate::ui::mic_meter(ui, meter, self.voice_ui.prefs.meter_mark(), ui.available_width());
                     });
-                    if let Some(e) = self.voice_ui.mic_test.as_ref().and_then(|m| m.error()) {
-                        ui.label(RichText::new(crate::i18n::tr(e)).size(12.0).color(t.danger));
+                    if let Some(problem) = self.voice_ui.mic_test.as_ref().and_then(|m| m.problem()) {
+                        ui.label(RichText::new(crate::ui::mic_notice::test_text(problem)).size(12.0).color(t.danger));
                     }
                     ui.label(RichText::new(crate::i18n::tr("Powered by")).font(strong.clone()).color(t.header_primary));
                     ui.label(RichText::new("RNNoise").size(14.0).color(t.text_normal));

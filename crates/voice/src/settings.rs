@@ -566,13 +566,20 @@ impl MicTest {
         self.failure.get().is_none() && self.audio.running()
     }
     /// Why the test cannot hear anything, if it cannot.
-    pub fn error(&self) -> Option<&'static str> {
-        self.failure.get().copied().or_else(|| {
-            self.audio
-                .microphone_missing()
-                .then_some("No microphone is available")
-        })
+    pub fn problem(&self) -> Option<MicTestProblem> {
+        if self.failure.get().is_some() {
+            return Some(MicTestProblem::Speakers);
+        }
+        self.audio.microphone_problem().map(MicTestProblem::Microphone)
     }
+}
+
+/// What stops a [`MicTest`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicTestProblem {
+    /// The speakers to play your voice on didn't open.
+    Speakers,
+    Microphone(crate::MicrophoneProblem),
 }
 
 /// The preferences are process-wide: tests that change them take turns.

@@ -92,6 +92,18 @@ struct PermDef {
     scope: u8,
 }
 
+impl PermDef {
+    /// Its name on a channel's page. A category's keeps the server's plural
+    /// names ("View Channels"), except Manage Permissions.
+    fn name_in(&self, category: bool) -> &'static str {
+        if category && self.bit != MANAGE_ROLES {
+            self.name
+        } else {
+            self.channel_name
+        }
+    }
+}
+
 const fn p(shift: u32, name: &'static str, desc: &'static str, scope: u8) -> PermDef {
     PermDef { bit: 1u64 << shift, name, channel_name: name, desc, scope }
 }
@@ -3235,7 +3247,8 @@ impl RustCord {
             ui.add_space(20.0);
             ui.vertical(|ui| {
                 ui.set_width((full - left_w - 20.0 - ui.spacing().item_spacing.x * 2.0).max(240.0));
-                let Some(edit) = st.ow.as_mut() else { return };
+                let Ss { ow, perm_search, .. } = &mut *st;
+                let Some(edit) = ow.as_mut() else { return };
                 let label = rows.iter().find(|r| r.id == edit.cur.id).map(|r| r.label.clone()).unwrap_or_default();
                 let removable = edit.cur.id != g;
                 ui.horizontal(|ui| {
@@ -3250,12 +3263,17 @@ impl RustCord {
                 });
                 ui.add_space(4.0);
                 help(ui, t, "✗ denies a permission, / leaves it to the server's role settings, ✓ allows it.");
+                ui.add_space(12.0);
+                let w = ui.available_width();
+                input(ui, t, egui::Id::new("ss_perm_search"), perm_search, "Search permissions", 1, 64, w);
                 let d = &mut edit.cur;
+                let mut any = false;
                 for (group, defs) in PERM_GROUPS {
-                    let shown: Vec<&PermDef> = defs.iter().filter(|p| p.scope & scope != 0).collect();
+                    let shown: Vec<&PermDef> = defs.iter().filter(|p| p.scope & scope != 0 && named_like(p.name_in(category), perm_search)).collect();
                     if shown.is_empty() {
                         continue;
                     }
+                    any = true;
                     // Discord names the first group after what is being edited.
                     let group = match *group {
                         "General Server Permissions" if category => "General Category Permissions",
@@ -3268,9 +3286,7 @@ impl RustCord {
                     for p in shown {
                         let state = tri_get(d.allow, d.deny, p.bit);
                         let enabled = grant & p.bit != 0;
-                        // A category's page keeps the server's plural names
-                        // ("View Channels"), except Manage Permissions.
-                        let name = if category && p.bit != MANAGE_ROLES { p.name } else { p.channel_name };
+                        let name = p.name_in(category);
                         ui.horizontal_top(|ui| {
                             let w = ui.available_width() - 110.0;
                             ui.vertical(|ui| {
@@ -3288,6 +3304,10 @@ impl RustCord {
                         });
                         thin_rule(ui, t);
                     }
+                }
+                if !any {
+                    ui.add_space(20.0);
+                    help(ui, t, "No permissions match your search.");
                 }
             });
         });
@@ -4059,6 +4079,13 @@ fn solid_colors(ui: &mut Ui, t: &Theme, d: &mut RoleDraft, hex: &mut String) {
     });
 }
 
+/// Whether a permission's name, in English or as it's shown, has the searched
+/// words in it.
+fn named_like(name: &str, search: &str) -> bool {
+    let search = search.trim().to_lowercase();
+    name.to_lowercase().contains(&search) || tr(name).to_lowercase().contains(&search)
+}
+
 fn perms_tab(ui: &mut Ui, t: &Theme, perms: &mut u64, search: &mut String, grant: u64, editable: bool) {
     ui.horizontal(|ui| {
         let w = ui.available_width() - 150.0;
@@ -4070,10 +4097,9 @@ fn perms_tab(ui: &mut Ui, t: &Theme, perms: &mut u64, search: &mut String, grant
             *perms &= !grant;
         }
     });
-    let q = search.trim().to_lowercase();
     let mut any = false;
     for (group, defs) in PERM_GROUPS {
-        let rows: Vec<&PermDef> = defs.iter().filter(|d| q.is_empty() || d.name.to_lowercase().contains(&q) || tr(d.name).to_lowercase().contains(&q)).collect();
+        let rows: Vec<&PermDef> = defs.iter().filter(|d| named_like(d.name, search)).collect();
         if rows.is_empty() {
             continue;
         }

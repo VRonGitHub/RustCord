@@ -96,14 +96,14 @@ use tokio::sync::{oneshot, watch};
 use transport::{Controls, Credentials, Status};
 use zeroize::Zeroizing;
 
-pub use audio::call_input_level_db;
+pub use audio::{call_input_level_db, call_microphone_problem, MicrophoneProblem};
 pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
-    AudioDevice, AudioDevices, AudioSettings, MicTest, audio_devices, audio_settings,
+    AudioDevice, AudioDevices, AudioSettings, MicTest, MicTestProblem, audio_devices, audio_settings,
     set_audio_settings, set_fullscreen_fix, set_macos_cameras, set_push_to_talk,
     set_takes_nv12, set_video_hardware_acceleration, video_hardware_acceleration,
 };

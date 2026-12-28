@@ -228,9 +228,18 @@ fn older_wanted(ui: &Ui, ch: Id, cm: &crate::store::ChannelMessages, unseen: &dy
 fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
     crate::ui::scroll::vertical()
         .id_salt(("messages", ch.0))
+        // Room for the bar is always kept, as on Discord. A bar that came and
+        // went changed the width of the pictures, with that the chat's height,
+        // and so whether the bar was needed: a post that just fits shook.
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
         .stick_to_bottom(follow_bottom)
         .animated(follow_bottom)
         .auto_shrink([false, false])
+}
+
+/// The chat's scroll bar: 8 px wide in a gutter of 16.
+fn chat_bar() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle { bar_width: 8.0, handle_min_length: 40.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() }
 }
 
 /// Body text size (Discord uses 16px).
@@ -3406,15 +3415,18 @@ impl RustCord {
         // (faint, only over a client theme) and a thumb that shows while the
         // pointer is over the chat. The style is put back for the messages.
         let mut list_style = (**ui.style()).clone();
+        let scrolls_id = egui::Id::new(("chat_scrolls", ch.0));
         // The chat draws its own selection (selection.rs), across every piece
         // of a message and from the empty space beside it.
         list_style.interaction.selectable_labels = false;
         {
             let hovered = eframe::pointer_over(ui, ui.max_rect());
-            let thumb = t.scrollbar_thumb();
+            // (Nothing to scroll: the bar's place stays empty.)
+            let scrolls = ui.data(|d| d.get_temp::<bool>(scrolls_id)).unwrap_or(false);
+            let thumb = if scrolls { t.scrollbar_thumb() } else { Color32::TRANSPARENT };
             let style = ui.style_mut();
-            style.spacing.scroll = egui::style::ScrollStyle { bar_width: 8.0, handle_min_length: 40.0, bar_inner_margin: 4.0, bar_outer_margin: 4.0, ..egui::style::ScrollStyle::solid() };
-            style.visuals.extreme_bg_color = if t.layered() { crate::style::overlay(0.08) } else { Color32::TRANSPARENT };
+            style.spacing.scroll = chat_bar();
+            style.visuals.extreme_bg_color = if t.layered() && scrolls { crate::style::overlay(0.08) } else { Color32::TRANSPARENT };
             for w in [&mut style.visuals.widgets.inactive, &mut style.visuals.widgets.hovered, &mut style.visuals.widgets.active] {
                 w.rounding = Rounding::same(4.0);
                 w.bg_fill = thumb;
@@ -3889,6 +3901,8 @@ impl RustCord {
                 super::selection::finish(ui, ch.0, list_rect, edit_box);
             });
         self.blur_pictures(None);
+        let scrolls = scroll.content_size.y > scroll.inner_rect.height() + 0.5;
+        ui.data_mut(|d| d.insert_temp(scrolls_id, scrolls));
         // Rows above what you're reading changed height (older messages
         // added, a picture loaded): move the scroll position by as much, now,
         // and lay the frame out again so it's never drawn shifted. (Asking
@@ -9037,6 +9051,31 @@ mod tests {
         assert!(pasted_as_file(&"😀".repeat(2001)));
         assert!(!pasted_as_file(&"a\r\n".repeat(2000)));
         assert!(pasted_as_file(&"ab\r\n".repeat(2000)));
+    }
+
+    #[test]
+    fn a_chat_that_just_fits_does_not_shake() {
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for frame in 0..90 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 392.0))),
+                time: Some(frame as f64 / 60.0),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().frame(Frame::none()).show(ctx, |ui| {
+                    ui.style_mut().spacing.scroll = chat_bar();
+                    message_scroll_area(Id(1), true).show(ui, |ui| {
+                        // A picture as wide as the chat: it fits beside a bar only.
+                        let width = ui.available_width();
+                        ui.allocate_exact_size(vec2(width, width), Sense::hover());
+                        widths.push(width);
+                    });
+                });
+            });
+        }
+        assert!(widths[2..].iter().all(|w| *w == widths[2]), "{widths:?}");
     }
 
     #[test]

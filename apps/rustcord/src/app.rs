@@ -757,6 +757,8 @@ pub struct RustCord {
     pub last_call: Option<crate::ui::voice_notice::LastCall>,
     /// The call `last-call.json` holds now.
     pub last_call_saved: Option<crate::ui::voice_notice::LastCall>,
+    /// The notice about a microphone that gives no sound.
+    pub mic_notice: crate::ui::mic_notice::MicNotice,
     /// A call you want to start with someone who isn't your friend, and whether
     /// it should ring: waiting for Discord to say if they can be called.
     pub call_check: Option<(Id, bool)>,
@@ -1372,6 +1374,7 @@ impl RustCord {
             camera_when_connected: None,
             last_call,
             last_call_saved: last_call,
+            mic_notice: Default::default(),
             call_check: None,
             call_refused: None,
             dismissed_calls: Default::default(),
