@@ -291,20 +291,20 @@ xattr -dr com.apple.quarantine /Applications/RustCord.app
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/voice.webp" alt="A call in the Neon Nights theme: a friend's game stream on the stage and everyone in the call below it"><br><sub><b>Voice, video and Go Live:</b> watch your friends' streams, or share your own screen at up to 60 fps</sub></td>
-    <td width="50%"><img src="docs/screenshots/overlay.webp" alt="A game with RustCord's overlay on it: who is in the call and who is talking, and a message from a friend"><br><sub><b>Game overlay:</b> the call, chat and notifications over your game, nothing added to the game</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/voice.webp" alt="A call in the Neon Nights theme: a friend's game stream on the stage and everyone in the call below it"><br><sub><b>Voice, video and Go Live:</b> watch your friends' streams, or share your own screen at up to 60 fps</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/overlay.webp" alt="A game with RustCord's overlay on it: who is in the call and who is talking, and a message from a friend"><br><sub><b>Game overlay:</b> the call, chat and notifications over your game, nothing added to the game</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/deleted.webp" alt="A chat in the Sunset theme: a deleted message, still readable in red, and an edited one with its old text above the new"><br><sub><b>Rencord plugins:</b> MessageLogger keeps deleted and edited messages readable, one of more than 90 plugins</sub></td>
-    <td width="50%"><img src="docs/screenshots/own-theme.webp" alt="A server's chat in a theme made of teal, blue and pink, with the colour themes from RustCord's settings in front of it"><br><sub><b>Your own theme:</b> every Nitro theme, or one from up to five colours of your own</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/deleted.webp" alt="A chat in the Sunset theme: a deleted message, still readable in red, and an edited one with its old text above the new"><br><sub><b>Rencord plugins:</b> MessageLogger keeps deleted and edited messages readable, one of more than 90 plugins</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/own-theme.webp" alt="A server's chat in a theme made of teal, blue and pink, with the colour themes from RustCord's settings in front of it"><br><sub><b>Your own theme:</b> every Nitro theme, or one from up to five colours of your own</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/macos.webp" alt="A server's chat in the macOS look: a see-through window, and a server icon that grows under the pointer like in the Dock"><br><sub><b>Another look:</b> the macOS look, with a see-through window and a Dock for your servers</sub></td>
-    <td width="50%"><img src="docs/screenshots/music.webp" alt="A direct message in the Forest theme: the friend's profile with the game they are playing on the right, the Spotify controller at the bottom left"><br><sub><b>Music and games:</b> a Spotify controller, Listen Along, and what your friends are playing</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/macos.webp" alt="A server's chat in the macOS look: a see-through window, and a server icon that grows under the pointer like in the Dock"><br><sub><b>Another look:</b> the macOS look, with a see-through window and a Dock for your servers</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/music.webp" alt="A direct message in the Forest theme: the friend's profile with the game they are playing on the right, the Spotify controller at the bottom left"><br><sub><b>Music and games:</b> a Spotify controller, Listen Along, and what your friends are playing</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/poll.webp" alt="A server's chat in the Strawberry Lemonade theme: a poll with four answers and their votes, and a message that mentions you"><br><sub><b>All of chat:</b> polls, bots with their buttons, threads, forums, slash commands</sub></td>
-    <td width="50%"><img src="docs/screenshots/language.webp" alt="RustCord in Japanese in the Midnight Blurple theme, with the list of languages and their flags in front"><br><sub><b>Your language:</b> menus and settings in all 32 of Discord's languages</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/poll.webp" alt="A server's chat in the Strawberry Lemonade theme: a poll with four answers and their votes, and a message that mentions you"><br><sub><b>All of chat:</b> polls, bots with their buttons, threads, forums, slash commands</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/language.webp" alt="RustCord in Japanese in the Midnight Blurple theme, with the list of languages and their flags in front"><br><sub><b>Your language:</b> menus and settings in all 32 of Discord's languages</sub></td>
   </tr>
 </table>
 
