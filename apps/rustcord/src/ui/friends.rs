@@ -1045,7 +1045,7 @@ impl RustCord {
         let first = v.friends[0];
         let user = self.store.users.get(&first).cloned().unwrap_or_default();
         let av = Rect::from_min_size(header.min + vec2(15.0, 18.0), vec2(32.0, 32.0));
-        paint_avatar(ui, av, Some(user.avatar_or_default(64)), &self.friend_name(first));
+        paint_avatar(ui, av, Some(super::avatar_uri(&user, 64, false)), &self.friend_name(first));
         let painter = ui.painter_at(header.shrink2(vec2(16.0, 0.0)));
         // "Crumbo, CUTZBYLA and 1 other": names bold, the rest regular.
         let mut x = av.right() + 12.0;
@@ -1088,7 +1088,7 @@ impl RustCord {
                 let user = self.store.users.get(u).cloned().unwrap_or_default();
                 let c = pos2(body.right() - 16.0 - 12.0 - (avatars - 1 - i) as f32 * 22.0, icon_r.center().y);
                 ui.painter().circle_filled(c, 13.5, t.bg_secondary_alt);
-                paint_avatar(ui, Rect::from_center_size(c, vec2(24.0, 24.0)), Some(user.avatar_or_default(48)), user.display_name());
+                paint_avatar(ui, Rect::from_center_size(c, vec2(24.0, 24.0)), Some(super::avatar_uri(&user, 48, false)), user.display_name());
             }
             if resp.clicked() && resp.interact_pointer_pos().is_some_and(|p| body.contains(p)) {
                 action = Some(FriendAction::Guild(guild.id));
@@ -1117,7 +1117,7 @@ impl RustCord {
         let user = self.store.users.get(&g.user).cloned().unwrap_or_default();
         let name = self.friend_name(g.user);
         let av = Rect::from_min_size(header.min + vec2(15.0, 18.0), vec2(32.0, 32.0));
-        paint_avatar(ui, av, Some(user.avatar_or_default(64)), &name);
+        paint_avatar(ui, av, Some(super::avatar_uri(&user, 64, false)), &name);
         if let Some(deco) = user.decoration_url() {
             egui::Image::new(deco).paint_at(ui, av.expand(3.2));
         }
@@ -1193,7 +1193,7 @@ impl RustCord {
                 let user = self.store.users.get(u).cloned().unwrap_or_default();
                 let c = pos2(body.right() - 16.0 - 12.0 - (party - 1 - i) as f32 * 22.0, art.center().y);
                 ui.painter().circle_filled(c, 13.5, t.bg_secondary_alt);
-                paint_avatar(ui, Rect::from_center_size(c, vec2(24.0, 24.0)), Some(user.avatar_or_default(48)), user.display_name());
+                paint_avatar(ui, Rect::from_center_size(c, vec2(24.0, 24.0)), Some(super::avatar_uri(&user, 48, false)), user.display_name());
             }
         }
         let action = resp.clicked().then(|| FriendAction::Profile(g.user, resp.interact_pointer_pos().unwrap_or(rect.left_top()) - vec2(340.0, 0.0)));
@@ -1365,7 +1365,7 @@ impl RustCord {
                             ui.painter().hline(full.x_range(), full.bottom() - 0.5, Stroke::new(1.0_f32, t.border_subtle));
                             ui.horizontal_centered(|ui| {
                                 let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                                paint_avatar(ui, r, Some(user.avatar_or_default(48)), &name);
+                                paint_avatar(ui, r, Some(super::avatar_uri(&user, 48, false)), &name);
                                 ui.label(RichText::new(&name).font(bold_font(16.0)).color(t.header_primary));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let (r, b) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());

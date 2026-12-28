@@ -818,7 +818,7 @@ impl RustCord {
         let t = &self.theme;
         ui.horizontal_top(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-            paint_avatar(ui, r, Some(m.author.avatar_or_default(64)), m.display_name());
+            paint_avatar(ui, r, Some(super::avatar_uri(&m.author, 64, false)), m.display_name());
             ui.add_space(8.0);
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {

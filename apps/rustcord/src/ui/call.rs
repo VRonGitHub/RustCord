@@ -494,7 +494,7 @@ impl RustCord {
                 let user = self.store.users.get(v);
                 let av = Rect::from_center_size(pos2(right - 11.0, cy), vec2(22.0, 22.0));
                 p.circle_filled(av.center(), 12.5, Color32::BLACK);
-                paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), user.map_or("?", |u| u.display_name()));
+                paint_avatar(ui, av, user.map(|u| super::avatar_uri(u, 48, false)), user.map_or("?", |u| u.display_name()));
                 right -= 16.0;
             }
             let spectators = Rect::from_min_max(pos2(right, cy - 12.0), pos2(first, cy + 12.0));
@@ -508,7 +508,7 @@ impl RustCord {
         let left_clip = ui.painter_at(Rect::from_min_max(pos2(x, cy - 16.0), pos2((right - 8.0).max(x), cy + 16.0)));
         let user = self.store.users.get(&streamer).cloned();
         let av = Rect::from_center_size(pos2(x + 11.0, cy), vec2(22.0, 22.0));
-        paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(48)), user.as_ref().map_or("?", |u| u.display_name()));
+        paint_avatar(ui, av, user.as_ref().map(|u| super::avatar_uri(u, 48, false)), user.as_ref().map_or("?", |u| u.display_name()));
         x = av.right() + 8.0;
         let nick = self.store.nick_in(gid, Some(channel), streamer);
         let shown = nick.or_else(|| user.as_ref().map(|u| crate::streamer::name(u).into_owned())).unwrap_or_default();
@@ -906,7 +906,7 @@ impl RustCord {
                 let user = self.store.users.get(uid);
                 let av = Rect::from_center_size(pos2(x, y + 18.0), vec2(36.0, 36.0));
                 p.circle_filled(av.center(), 20.0, Color32::BLACK);
-                paint_avatar(ui, av, user.map(|u| u.avatar_or_default(64)), user.map_or("?", |u| u.display_name()));
+                paint_avatar(ui, av, user.map(|u| super::avatar_uri(u, 64, false)), user.map_or("?", |u| u.display_name()));
                 x += step;
             }
             if extra > 0 {
@@ -1343,7 +1343,7 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         if s > 0.0 {
             speaking_ring::halo(&p, av.center(), size / 2.0 + 4.0 + 6.0 * s, s);
         }
-        paint_avatar(ui, av, person.user.as_ref().map(|u| u.avatar_or_default(if size > 64.0 { 256 } else { 128 })), &person.name);
+        paint_avatar(ui, av, person.user.as_ref().map(|u| super::avatar_uri(u, if size > 64.0 { 256 } else { 128 }, false)), &person.name);
         if s > 0.0 {
             speaking_ring::circle(&p, av.center(), size / 2.0 + 1.5, 3.0, s);
         }
@@ -1683,7 +1683,7 @@ impl RustCord {
                 if presence == Presence::Ringing {
                     paint_ringing(ui, &p, av.center(), size / 2.0);
                 }
-                paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(256)), &name);
+                paint_avatar(ui, av, user.as_ref().map(|u| super::avatar_uri(u, 256, false)), &name);
                 if presence == Presence::Ringing {
                     // Not in the call yet: dimmed, as in Discord.
                     p.circle_filled(av.center(), size / 2.0 + 0.5, Color32::from_black_alpha(110));
@@ -1798,7 +1798,7 @@ impl RustCord {
                     let p = ui.painter_at(rect);
                     let av = Rect::from_center_size(pos2(rect.center().x, rect.top() + 80.0), vec2(80.0, 80.0));
                     paint_ringing(ui, &p, av.center(), 40.0);
-                    paint_avatar(ui, av, caller.as_ref().map(|u| u.avatar_or_default(256)), &name);
+                    paint_avatar(ui, av, caller.as_ref().map(|u| super::avatar_uri(u, 256, false)), &name);
                     let clip = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
                     let w = clip.layout_no_wrap(name.clone(), bold_font(20.0), t.header_primary).size().x.min(rect.width() - 24.0);
                     paint_text_emoji(ui, &clip, pos2(rect.center().x - w / 2.0, av.bottom() + 34.0), &name, bold_font(20.0), t.header_primary);

@@ -74,6 +74,7 @@ impl RoleGradient {
 /// How far the gradient has slid: it moves while `slide` and animations
 /// play (asking for the next frame), else it rests at 0.
 fn shift(ctx: &egui::Context, slide: bool) -> f32 {
+    let slide = slide || super::ALWAYS_SLIDE_GRADIENTS.load(std::sync::atomic::Ordering::Relaxed);
     if !slide || !super::animating() {
         return 0.0;
     }

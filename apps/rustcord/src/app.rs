@@ -5444,6 +5444,15 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
     }
 
+    /// Tell the pictures and names whether AlwaysAnimate is on.
+    fn sync_always_animate(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let plugin = self.rencord.enabled(rencord::plugins::always_animate::ID);
+        crate::ui::ALWAYS_ANIMATE.store(plugin.is_some(), Relaxed);
+        let gradients = plugin.is_some_and(|p| rencord::plugins::always_animate::role_gradients(&p.settings));
+        crate::ui::ALWAYS_SLIDE_GRADIENTS.store(gradients, Relaxed);
+    }
+
     /// Fetch USRBG's list once while the plugin is on; anything kept is
     /// dropped as soon as it's switched off, so the host is only ever asked
     /// while the user has the plugin enabled.
@@ -6885,6 +6894,7 @@ impl eframe::App for RustCord {
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
         self.follow_open_channel();
         self.usrbg_tick();
+        self.sync_always_animate();
         if !self.corners_rounded {
             self.corners_rounded = true;
             crate::file_dialog::belong_to(frame);

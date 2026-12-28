@@ -815,7 +815,7 @@ fn server_card(ui: &mut Ui, t: &Theme, rect: Rect, s: &Server, opening: bool) ->
     // The icon in a squircle ringed in the card's colour, or its initials.
     let icon_r = Rect::from_min_size(pos2(rect.left() + 16.0, banner.bottom() - 28.0), vec2(48.0, 48.0));
     super::fill_squircle(ui.painter(), icon_r.expand(4.0), bg);
-    let icon = s.icon.as_deref().map(|url| super::anim_if(url, super::animating() && resp.hovered()));
+    let icon = s.icon.as_deref().map(|url| super::anim_if(url, super::animating() && super::plays(resp.hovered())));
     if !icon.as_deref().is_some_and(|url| super::paint_squircle_image(ui, icon_r, url)) {
         super::fill_squircle(ui.painter(), icon_r, t.bg_tertiary);
         ui.painter().with_clip_rect(icon_r).text(icon_r.center(), Align2::CENTER_CENTER, super::acronym(&s.name), medium(16.0), t.header_primary);

@@ -383,7 +383,7 @@ impl RustCord {
                                         ui.painter().hline(row.left() + 16.0..=row.right() - 16.0, row.top(), Stroke::new(1.0_f32, t.border_subtle));
                                     }
                                     let av = Rect::from_center_size(pos2(row.left() + 28.0, row.center().y), vec2(24.0, 24.0));
-                                    super::paint_avatar(ui, av, Some(u.avatar_or_default(64)), u.display_name());
+                                    super::paint_avatar(ui, av, Some(super::avatar_uri(u, 64, false)), u.display_name());
                                     let shown = self.store.name_in(guild, Some(channel), u);
                                     let p = ui.painter_at(row.with_max_x(row.right() - if manage { 44.0 } else { 12.0 }));
                                     let name = super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, row.center().y), &shown, crate::style::medium(16.0), t.header_primary);

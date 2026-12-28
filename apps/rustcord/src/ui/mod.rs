@@ -1115,6 +1115,17 @@ pub fn animating() -> bool {
         && !crate::hibernate::active()
 }
 
+/// AlwaysAnimate: what otherwise plays only while it's pointed at plays all
+/// the time. Its role gradients have a switch of their own.
+pub static ALWAYS_ANIMATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static ALWAYS_SLIDE_GRADIENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether something that plays while `pointed_at` is to play now (if
+/// animations play at all, see [`animating`]).
+pub fn plays(pointed_at: bool) -> bool {
+    pointed_at || ALWAYS_ANIMATE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether a sticker that should move now does. With "Animate on
 /// interaction" (which High Performance Mode turns on) one moves because you
 /// point at it, so Reduced Motion doesn't stop it.
@@ -1490,7 +1501,7 @@ pub fn guild_icon_uri(guild: &discord::model::Guild, size: u32) -> Option<String
 /// A user's avatar to draw: an animated one plays while `playing` (Discord
 /// plays them on hover, and always in profiles), still otherwise.
 pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> String {
-    if playing && user.avatar.as_deref().is_some_and(|h| h.starts_with("a_")) {
+    if plays(playing) && user.avatar.as_deref().is_some_and(|h| h.starts_with("a_")) {
         anim(&user.avatar_animated(size))
     } else {
         user.avatar_or_default(size)
@@ -1502,7 +1513,7 @@ pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> Stri
 pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
     let d = user.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty())?;
     let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset);
-    if playing && animating() && d.asset.starts_with("a_") {
+    if plays(playing) && animating() && d.asset.starts_with("a_") {
         let moving = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=true", d.asset);
         if let Some(frame) = crate::video::frame_uri(&moving, true) {
             return Some(frame);

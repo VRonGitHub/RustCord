@@ -485,7 +485,7 @@ fn rail_pill(ui: &Ui, t: &Theme, row: Rect, icon: Rect, h: f32) {
 /// Discord's CDN has, once loaded (the 40 px one until then), so it stays sharp.
 /// An animated one moves while `playing`: pointed at, as on Discord.
 fn paint_rail_picture(ui: &Ui, icon: Rect, url: &str, playing: bool) -> bool {
-    let playing = playing && super::animating();
+    let playing = super::plays(playing) && super::animating();
     if icon.width() > 40.5 {
         let big = super::cdn_size(40.0 * super::dock::MAX * ui.ctx().pixels_per_point());
         if super::paint_squircle_image(ui, icon, &super::anim_if(&super::sized(url, big), playing)) {
@@ -2947,7 +2947,7 @@ impl RustCord {
                                 let name = user.map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
                                 let resp = ui.interact(av, row_id.with(("avatar", uid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                                 super::a11y(&resp, egui::WidgetType::Button, &name);
-                                paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), &name);
+                                paint_avatar(ui, av, user.map(|u| super::avatar_uri(u, 48, false)), &name);
                                 if self.is_speaking(uid) {
                                     super::speaking_ring::circle(ui.painter(), av.center(), 12.0, 2.0, 1.0);
                                 }
@@ -2995,7 +2995,7 @@ impl RustCord {
                                 ui.painter().rect_filled(row, 4.0, t.bg_hover);
                             }
                             let av = Rect::from_center_size(pos2(row.left() + 16.0, r.center().y), vec2(24.0, 24.0));
-                            paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(48)), &uname);
+                            paint_avatar(ui, av, user.as_ref().map(|u| super::avatar_uri(u, 48, false)), &uname);
                             // Green ring while they talk (in the call you are in).
                             if self.is_speaking(uid) {
                                 super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
