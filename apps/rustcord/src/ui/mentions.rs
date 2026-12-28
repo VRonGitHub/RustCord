@@ -1034,26 +1034,7 @@ impl RustCord {
                             }
                         }
                         Entry::Sticker(s) => {
-                            // Discord's: the 40 px sticker (playing while
-                            // highlighted), its name and what it matched,
-                            // and its server or pack on the right.
-                            let pic = Rect::from_min_size(pos2(row.left() + 8.0, mid - 20.0), vec2(40.0, 40.0));
-                            let play = i == self.compose.mention_sel && super::sticker_animation() != 2;
-                            super::expression::paint_sticker(ui, pic, s.id, s.format, play, None);
-                            let x = pic.right() + 8.0;
-                            let from = rp.layout_no_wrap(s.from.clone(), small.clone(), t.interactive_normal);
-                            let name_clip = Rect::from_min_max(row.min, pos2((row.right() - 8.0 - from.size().x - 16.0).max(x + 40.0), row.bottom()));
-                            let np = p.with_clip_rect(name_clip);
-                            match &s.similar {
-                                Some(similar) => {
-                                    np.text(pos2(x, mid - 7.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), t.header_primary);
-                                    np.text(pos2(x, mid + 11.0), Align2::LEFT_CENTER, crate::i18n::trf("Similar to: {queryMatch}", &[("queryMatch", similar)]), small.clone(), t.interactive_normal);
-                                }
-                                None => {
-                                    np.text(pos2(x, mid), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), t.header_primary);
-                                }
-                            }
-                            rp.galley(pos2(row.right() - 8.0 - from.size().x, mid - from.size().y / 2.0), from, t.interactive_normal);
+                            super::expression::paint_sticker_hit(ui, &p, &t, row, s, i == self.compose.mention_sel);
                         }
                         _ => {}
                     }

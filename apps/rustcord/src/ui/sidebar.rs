@@ -3,7 +3,7 @@
 use super::guild_menu::{draw_menu, item, mute_until_label, Row, MUTE_TIMES};
 use super::{acronym, paint_avatar, paint_status_dot};
 use crate::app::{ConnState, RailDrag, RustCord};
-use crate::store::{ChannelRow, Store};
+use crate::store::{ChannelRow, ForumNews, Store};
 use crate::style::{bold, bold_font, icon, icon_font, overlay, Theme};
 use discord::model::{channel_kind, Id};
 use eframe::egui::{
@@ -20,6 +20,7 @@ const DM_EXPORT: u16 = 17;
 const DM_GALLERY: u16 = 18;
 const DM_LOOK: u16 = 19;
 const DM_MUTE_FOR: u16 = 20;
+const DM_CLEAR_LOG: u16 = 29;
 const DM_COPY_USER: u16 = 30;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
@@ -676,6 +677,8 @@ struct RowExtras {
     /// A voice channel with a call going on: Discord's green speaker.
     live: bool,
     fold: Option<Fold>,
+    /// A forum's posts since you last looked at it.
+    news: ForumNews,
 }
 
 /// The threads listed under a channel (a forum's posts). Its icon turns into
@@ -707,6 +710,7 @@ pub(super) struct RowRight {
     /// See [`RowExtras::live`].
     live: bool,
     fold: Option<Fold>,
+    news: ForumNews,
 }
 
 struct RowOut {
@@ -731,7 +735,7 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
         icon_text
     };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8 + ex.can_chat as u8;
-    let right = RowRight { id: Some(id), buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live, fold: ex.fold };
+    let right = RowRight { id: Some(id), buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live, fold: ex.fold, news: ex.news };
     let (mut resp, marks, fold) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     if ex.no_entry {
         resp = resp.on_hover_cursor(egui::CursorIcon::NotAllowed);
@@ -832,8 +836,17 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
+    // Discord's "3 New" for a forum, or in grey how many of its posts go on.
+    let count = |n: u32| if n < 1000 { n.to_string() } else { format!("{}k+", (n / 1000).min(9)) };
+    let news = match right.news {
+        _ if show_buttons || mentions > 0 || muted => None,
+        ForumNews { new: n @ 1.., .. } => Some((crate::i18n::trf("{count} New", &[("count", &count(n))]).to_uppercase(), t.brand_shade(t.controls.brand_text))),
+        ForumNews { active: n @ 1.., .. } => Some((count(n), t.text_muted)),
+        _ => None,
+    };
+    let news = news.map(|(text, color)| ui.painter().layout_no_wrap(text, bold_font(12.0), color));
     // How many threads are folded away, brighter with something new in them.
-    let away = right.fold.filter(|f| f.hidden > 0 && !show_buttons && mentions == 0).map(|f| {
+    let away = right.fold.filter(|f| f.hidden > 0 && !show_buttons && mentions == 0 && news.is_none()).map(|f| {
         let color = if f.unread { t.header_primary } else { t.channel_default };
         ui.painter().layout_no_wrap(f.hidden.to_string(), crate::style::medium(12.0), color)
     });
@@ -843,6 +856,8 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
         30.0
     } else if let Some(p) = &users {
         p.width() + 12.0
+    } else if let Some(n) = &news {
+        n.size().x + 12.0
     } else if let Some(n) = &away {
         n.size().x + 24.0
     } else {
@@ -860,6 +875,9 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
     if let Some(p) = users {
         p.paint(ui.painter(), t, pos2(inner.right() - 8.0, inner.center().y));
+    }
+    if let Some(n) = news {
+        ui.painter().galley(pos2(inner.right() - 8.0 - n.size().x, inner.center().y - n.size().y / 2.0), n, Color32::PLACEHOLDER);
     }
     if let Some(n) = away {
         let size = vec2(n.size().x + 12.0, 16.0);
@@ -2802,6 +2820,7 @@ impl RustCord {
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
                         live: ch.is_some_and(|c| self.store.voice_is_live(c)),
                         fold,
+                        news: ch.map_or_else(ForumNews::default, |c| self.store.forum_news(c)),
                     };
                     let mut out = channel_row_ex(ui, row_id, t, selected, unread, muted, mentions, glyph, name, ex);
                     // (A pinned or suggested channel isn't dragged: Discord's list doesn't move it either.)
@@ -3566,6 +3585,7 @@ impl RustCord {
         } else {
             rows.push(row(None, "Mark Unread", false, last_msg.is_some(), 6));
         }
+        rows.extend(self.clear_log_row(id, DM_CLEAR_LOG));
         // Favorites (Discord's): in the Favorites server Move to… and a group's
         // nickname; elsewhere Add to Favorites (never for your own DM), with
         // Favorites categories a submenu to pick where.
@@ -3742,6 +3762,7 @@ impl RustCord {
             }
             Some(DM_FAV_ADD) => self.add_to_favorites(&[id], discord::settings_proto::FavoriteTarget::Top),
             Some(DM_FAV_REMOVE) => self.remove_from_favorites(id),
+            Some(DM_CLEAR_LOG) => self.clear_message_log(id),
             Some(DM_FAV_NICKNAME) => self.open_favorite_nickname(id),
             Some(DM_FAV_FIRST) => self.move_favorite_place(id, true),
             Some(DM_FAV_LAST) => self.move_favorite_place(id, false),

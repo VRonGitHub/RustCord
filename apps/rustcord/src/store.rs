@@ -360,6 +360,15 @@ pub struct ReadMark {
     pub flags: Option<u8>,
 }
 
+/// What there is to see in a forum.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ForumNews {
+    /// Posts made since you last looked at it that you haven't opened.
+    pub new: u32,
+    /// Posts with messages since then that you haven't read.
+    pub active: u32,
+}
+
 /// A server's notification settings beyond the level and mute.
 #[derive(Clone, Debug)]
 pub struct GuildNotify {
@@ -471,6 +480,12 @@ pub struct Store {
     channel_rows_memo: std::cell::RefCell<HashMap<Id, ChannelList>>,
     /// Whether each guild has unread channels, before server mutes.
     unread_memo: std::cell::RefCell<(u64, HashMap<Id, bool>)>,
+    /// What is new in the forums of each server.
+    forum_memo: std::cell::RefCell<(u64, HashMap<Id, HashMap<Id, ForumNews>>)>,
+    /// The forum you have open, and how far you had read it when you opened it.
+    forum_seen: Option<(Id, Id)>,
+    /// You have just opened it: Discord hasn't been told yet.
+    pub forum_fresh: bool,
     pub me: Option<User>,
     /// Rencord's ShowHiddenChannels is on: channels you can't see stay in
     /// the channel list, locked.
@@ -999,6 +1014,7 @@ impl Store {
         self.channel_info_asked.clear();
         self.channel_rows_memo.get_mut().clear();
         self.unread_memo.get_mut().1.clear();
+        self.forum_memo.get_mut().1.clear();
         self.me = read(&d["user"]);
         self.account_checks = AccountChecks::from_user(&d["user"]);
         self.age = crate::sensitive::Age::from_ready(d);
@@ -1573,11 +1589,28 @@ impl Store {
                 o.entry("guild_id").or_insert_with(|| Value::String(g.to_string()));
             }
             self.upsert_channel(&t);
+            self.post_made(&t);
         }
         for m in v["members"].as_array().into_iter().flatten() {
             if let Some(id) = Id::from_value(&m["id"]) {
                 self.thread_member(id, m);
             }
+        }
+    }
+
+    /// A thread the gateway named. A forum's newest post is what makes the
+    /// forum unread; your own doesn't.
+    pub fn post_made(&mut self, v: &Value) {
+        let Some(post) = Id::from_value(&v["id"]) else { return };
+        let Some(forum) = Id::from_value(&v["parent_id"]).and_then(|p| self.channels.get_mut(&p)).filter(|c| channel_kind::is_forum(c.kind)) else { return };
+        if forum.last_message_id.is_some_and(|newest| newest >= post) {
+            return;
+        }
+        forum.last_message_id = Some(post);
+        let forum = forum.id;
+        if self.me_id().is_some_and(|me| Id::from_value(&v["owner_id"]) == Some(me)) {
+            let read = &mut self.read_states.entry(forum).or_default().last_read;
+            *read = Some(read.map_or(post, |r| r.max(post)));
         }
     }
 
@@ -2460,8 +2493,10 @@ impl Store {
 
     /// Messages you haven't read, muted or not.
     pub(crate) fn has_news(&self, c: &Channel, base: Option<u64>) -> bool {
+        // (A forum's is its newest post.)
         let Some(last) = c.last_message_id else { return false };
-        if !channel_kind::is_text(c.kind) {
+        let forum = channel_kind::is_forum(c.kind);
+        if !channel_kind::is_text(c.kind) && !forum {
             return false;
         }
         // A thread you never joined isn't yours to read: as in Discord, it
@@ -2474,13 +2509,78 @@ impl Store {
             // No read state at all: Discord treats DMs as read, guild channels
             // as unread (when you can see them; unknown data errs on showing).
             None => {
-                c.guild_id.is_some()
+                c.guild_id.is_some_and(|g| !forum || last > self.joined_at(g))
                     && match base {
                         Some(b) => self.channel_perms_from(c, b).map_or(true, |p| p & permissions::VIEW_CHANNEL != 0),
                         None => true,
                     }
             }
         }
+    }
+
+    /// The newest message there can have been in a server when you joined it.
+    fn joined_at(&self, guild: Id) -> Id {
+        Id::from_timestamp_ms(self.my_member.get(&guild).map_or(0, |m| m.joined_ms.max(0) as u64))
+    }
+
+    /// The person opened `channel`. In a forum, what they hadn't seen by then
+    /// stays new until they leave it, although looking at it reads it.
+    pub fn channel_opened(&mut self, channel: Option<Id>) {
+        self.open_channel = channel;
+        self.forum_fresh = true;
+        self.forum_seen = channel.and_then(|id| self.channels.get(&id)).filter(|c| channel_kind::is_forum(c.kind)).and_then(|c| {
+            let read = self.read_states.get(&c.id).and_then(|r| r.last_read);
+            Some((c.id, read.or_else(|| c.guild_id.map(|g| self.joined_at(g)))?))
+        });
+    }
+
+    /// A forum post with messages you haven't read. One you never opened has,
+    /// as on Discord; a closed one never does.
+    pub fn post_unread(&self, post: &Channel) -> bool {
+        !post.archived() && post.last_message_id.is_some_and(|last| self.read_states.get(&post.id).and_then(|r| r.last_read).is_none_or(|r| last > r))
+    }
+
+    /// A post made since you last looked at its forum that you haven't
+    /// opened: Discord's "NEW".
+    pub fn post_is_new(&self, post: &Channel) -> bool {
+        let Some(forum) = post.parent_id.filter(|_| !post.archived() && !self.read_states.contains_key(&post.id)) else { return false };
+        let joined = post.guild_id.map_or(Id(0), |g| self.joined_at(g));
+        let seen = match self.forum_seen {
+            Some((open, seen)) if open == forum => seen,
+            _ => self.read_states.get(&forum).and_then(|r| r.last_read).unwrap_or(joined),
+        };
+        post.id > seen.max(joined)
+    }
+
+    /// What the row of `forum` says beside its name.
+    pub fn forum_news(&self, forum: &Channel) -> ForumNews {
+        let Some(guild) = forum.guild_id.filter(|_| channel_kind::is_forum(forum.kind)) else { return ForumNews::default() };
+        // (Drawn every frame, and a server can have a thousand posts.)
+        let mut memo = self.forum_memo.borrow_mut();
+        if memo.0 != self.version || self.version == 0 {
+            *memo = (self.version, HashMap::new());
+        }
+        memo.1.entry(guild).or_insert_with(|| self.count_forum_news(guild)).get(&forum.id).copied().unwrap_or_default()
+    }
+
+    /// The forums of a server with something new in them.
+    fn count_forum_news(&self, guild: Id) -> HashMap<Id, ForumNews> {
+        let mut found: HashMap<Id, ForumNews> = HashMap::new();
+        for post in self.guild_channel_ids(guild).filter_map(|id| self.channels.get(&id)).filter(|c| channel_kind::is_thread(c.kind)) {
+            let Some(forum) = post.parent_id.filter(|p| self.channels.get(p).is_some_and(|p| channel_kind::is_forum(p.kind))) else { continue };
+            let joined = self.joined_threads.contains(&post.id);
+            // (Posts with news count once the forum was read at all, a muted
+            // one you're in doesn't.)
+            let since = self.read_states.get(&forum).and_then(|r| r.last_read);
+            let active = since.is_some_and(|s| post.last_message_id > Some(s)) && self.post_unread(post) && !(joined && self.muted_itself(post.id));
+            let new = !joined && self.post_is_new(post);
+            if active || new {
+                let news = found.entry(forum).or_default();
+                news.active += u32::from(active);
+                news.new += u32::from(new);
+            }
+        }
+        found
     }
 
     /// In a server where you pick your channels, Discord counts as unread
@@ -2712,6 +2812,31 @@ impl Store {
         rs.mentions = 0;
         self.version += u64::from(self.version != 0);
         Some(mark)
+    }
+
+    /// Mark a forum read up to `now`: looking at it does that, whatever its
+    /// posts still hold unread.
+    pub fn mark_forum_read(&mut self, forum: Id, now: Id) -> Option<ReadMark> {
+        let c = self.channels.get(&forum).filter(|c| channel_kind::is_forum(c.kind))?;
+        if !self.has_news(c, None) && self.forum_news(c).active == 0 && self.mentions(forum) == 0 {
+            return None;
+        }
+        let rs = self.read_states.entry(forum).or_default();
+        let mark = ReadMark { msg: now, mentioned: rs.mentions > 0, viewed: rs.viewed, flags: Some(1).filter(|k| rs.flags != Some(*k)) };
+        rs.last_read = Some(now.max(rs.last_read.unwrap_or(now)));
+        rs.mentions = 0;
+        self.version += u64::from(self.version != 0);
+        Some(mark)
+    }
+
+    /// The forum of `post`, if it still counts as unread although every open
+    /// post in it was opened or was there when you last looked.
+    pub fn forum_done(&self, post: Id) -> Option<Id> {
+        let forum = self.channels.get(&post).filter(|c| channel_kind::is_thread(c.kind))?.parent_id?;
+        let c = self.channels.get(&forum).filter(|c| channel_kind::is_forum(c.kind) && self.has_news(c, None))?;
+        let read = self.read_states.get(&forum)?.last_read?;
+        let done = |p: &Channel| p.parent_id != Some(forum) || p.archived() || p.id <= read || self.read_states.contains_key(&p.id);
+        self.guild_channel_ids(c.guild_id?).filter_map(|id| self.channels.get(&id)).filter(|p| channel_kind::is_thread(p.kind)).all(done).then_some(forum)
     }
 
     /// You opened a channel, on this `day`.
@@ -2963,7 +3088,7 @@ impl Store {
             }
             // A new request from you.
             None => {
-                let rel = Relationship { id: user, kind: 4, user_ignored: false, nickname: None, user: self.users.get(&user).cloned(), since: None };
+                let rel = Relationship { id: user, kind: 4, user: self.users.get(&user).cloned(), ..Default::default() };
                 self.relationships.insert(user, rel);
             }
             _ => {}
@@ -3522,8 +3647,9 @@ impl Store {
         out
     }
 
+    /// Friend requests you've received, without Discord's "Other requests".
     pub fn incoming_requests(&self) -> usize {
-        self.relationships.values().filter(|r| r.kind == 3).count()
+        self.relationships.values().filter(|r| r.kind == 3 && !r.is_other_request()).count()
     }
 
     pub fn sessions_replace(&mut self, v: &Value) {
@@ -3614,6 +3740,21 @@ impl Store {
     pub fn remove_message(&mut self, channel: Id, id: Id) {
         if let Some(cm) = self.messages.get_mut(&channel) {
             cm.list.retain(|m| m.id != id);
+        }
+    }
+
+    /// `channel` holds messages kept after they were deleted, or earlier
+    /// versions of edited ones (MessageLogger's).
+    pub fn has_logged(&self, channel: Id) -> bool {
+        self.messages.get(&channel).is_some_and(|cm| cm.list.iter().any(|m| m.meta.deleted || !m.meta.edit_history.is_empty()))
+    }
+
+    pub fn forget_logged(&mut self, channel: Id) {
+        if let Some(cm) = self.messages.get_mut(&channel) {
+            cm.list.retain(|m| !m.meta.deleted);
+            for m in &mut cm.list {
+                m.meta.edit_history.clear();
+            }
         }
     }
 
@@ -4737,6 +4878,59 @@ mod tests {
         assert!(store.guild_unread(Id(500)));
     }
 
+    /// A forum is unread from its newest post on, and says how many are new to
+    /// you. Looking at it reads it, but they stay marked until you leave.
+    #[test]
+    fn a_forum_counts_its_new_posts() {
+        const FORUM: Id = Id(10);
+        let at = |ms: u64| Id::from_timestamp_ms(1_800_000_000_000 + ms);
+        let post = |id: Id, owner: &str| json!({ "id": id.to_string(), "type": 11, "name": "p", "guild_id": "500", "parent_id": "10", "owner_id": owner, "last_message_id": id.to_string() });
+        let news = |s: &Store| s.forum_news(&s.channels[&FORUM]);
+        let mut store = Store { me: Some(User { id: Id(1), ..Default::default() }), ..Default::default() };
+        store.upsert_guild(&json!({ "id": "500", "name": "S", "channels": [{ "id": "10", "type": 15, "name": "ideas", "last_message_id": at(2).to_string() }] }));
+        store.read_states.insert(FORUM, ReadState { last_read: Some(at(5)), ..Default::default() });
+        assert!(!store.guild_unread(Id(500)));
+
+        store.thread_list_sync(&json!({ "guild_id": "500", "threads": [post(at(2), "2"), post(at(10), "2"), post(at(11), "2")] }));
+        assert_eq!(news(&store), ForumNews { new: 2, active: 2 });
+        assert!(store.is_unread(FORUM) && store.guild_unread(Id(500)));
+        // Opened one by one, the forum is read with the last of them.
+        store.mark_read(at(10)).unwrap();
+        assert_eq!((news(&store), store.forum_done(at(10))), (ForumNews { new: 1, active: 1 }, None));
+        store.mark_read(at(11)).unwrap();
+        assert_eq!((news(&store), store.forum_done(at(11))), (ForumNews::default(), Some(FORUM)));
+        assert_eq!(store.mark_read(FORUM).unwrap().msg, at(11));
+        assert!(!store.is_unread(FORUM) && store.forum_done(at(11)).is_none());
+
+        // Looking at the forum: what was new stays so until you leave.
+        store.upsert_channel(&post(at(20), "2"));
+        store.post_made(&post(at(20), "2"));
+        store.channel_opened(Some(FORUM));
+        assert_eq!(store.mark_forum_read(FORUM, at(30)).unwrap().msg, at(30));
+        assert!(!store.is_unread(FORUM) && store.mark_forum_read(FORUM, at(31)).is_none());
+        assert!(store.post_is_new(&store.channels[&at(20)]) && store.post_unread(&store.channels[&at(20)]) && !store.post_is_new(&store.channels[&at(2)]));
+        assert_eq!(news(&store), ForumNews { new: 1, active: 0 });
+        store.channel_opened(None);
+        assert_eq!(news(&store), ForumNews::default());
+
+        // An old post goes on: said in grey, the forum itself isn't unread.
+        store.channels.get_mut(&at(2)).unwrap().last_message_id = Some(at(40));
+        assert_eq!(news(&store), ForumNews { new: 0, active: 1 });
+        assert!(!store.is_unread(FORUM));
+        store.mark_forum_read(FORUM, at(50)).unwrap();
+        // Your own post isn't news.
+        store.post_made(&post(at(60), "1"));
+        assert!(!store.is_unread(FORUM));
+
+        // Never looked at: what was made since you joined the server.
+        store.read_states.remove(&FORUM);
+        store.my_member.insert(Id(500), MyMember { joined_ms: 1_800_000_000_015, ..Default::default() });
+        assert_eq!(news(&store), ForumNews { new: 1, active: 0 });
+        assert!(store.is_unread(FORUM));
+        store.my_member.get_mut(&Id(500)).unwrap().joined_ms += 1000;
+        assert!(!store.is_unread(FORUM));
+    }
+
     /// Notification settings decide alerts as in Discord: the channel's level,
     /// else its category's, else the server's (then its default); Suppress
     /// @everyone stops those pings; a muted category mutes its channels, a timed
@@ -5011,6 +5205,20 @@ mod tests {
         assert_eq!(store.dm_with_stranger(Id(90)), Some(Id(9)));
         assert_eq!(store.dm_with_stranger(Id(95)), None, "a group");
         assert_eq!(store.dm_with_stranger(Id(1)), None, "no such channel");
+    }
+
+    #[test]
+    fn requests_kept_apart_are_not_counted() {
+        let mut store = Store::default();
+        for (id, more) in [("7", json!({})), ("8", json!({ "is_spam_request": true })), ("9", json!({ "user_ignored": true }))] {
+            let mut request = json!({ "id": id, "type": 3, "user": { "id": id, "username": "someone" } });
+            request.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            store.relationship_add(&request);
+        }
+        assert_eq!(store.incoming_requests(), 1);
+        // Accepted, it's a friend like any other.
+        store.my_relationship(Id(8), true);
+        assert!(!store.relationships[&Id(8)].is_other_request());
     }
 
     #[test]

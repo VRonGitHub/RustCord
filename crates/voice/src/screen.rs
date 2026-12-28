@@ -873,7 +873,9 @@ impl Capturing {
         #[cfg(target_os = "windows")]
         let (mut fullscreen, mut pointer) = (None, None);
         #[cfg(target_os = "macos")]
-        let (held, refused, mut window) = (capture::Held::default(), Arc::default(), None);
+        let held: capture::Held = Arc::new(std::sync::Mutex::new(capture::Waiting::new(settings.fps)));
+        #[cfg(target_os = "macos")]
+        let (refused, mut window) = (Arc::default(), None);
         let source: Box<dyn std::any::Any> = match settings.source {
             SourceId::Camera(id) => {
                 let camera = camera::Camera::start(
@@ -964,11 +966,13 @@ impl Capturing {
         &self,
         wait: std::time::Duration,
     ) -> Result<Shot, std::sync::mpsc::RecvTimeoutError> {
+        #[cfg(target_os = "macos")]
+        let wait = capture::lock(&self.held).wait(wait, std::time::Instant::now());
         let next = self.frames.recv_timeout(wait);
         #[cfg(target_os = "macos")]
         {
             let mut held = capture::lock(&self.held);
-            if let Some(newest) = held.take() {
+            if let Some(newest) = held.take(next.is_ok(), std::time::Instant::now()) {
                 while self.frames.try_recv().is_ok() {}
                 return Ok(newest);
             }

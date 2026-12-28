@@ -661,7 +661,7 @@ impl Item for Monitor {
     fn probe(&self) -> Result<(), &'static str> {
         <Monitor as TryInto<windows_capture::settings::GraphicsCaptureItemType>>::try_into(*self)
             .map(|_| ())
-            .map_err(|error| capture_refusal(error.code().0 as u32))
+            .map_err(|error| capture_refusal(error.code().0 as u32, "Screen capture could not be started"))
     }
     fn pointer_target(&self) -> cursor::Target {
         cursor::Target::Display(windows::Win32::Graphics::Gdi::HMONITOR(self.as_raw_hmonitor()))
@@ -675,7 +675,7 @@ impl Item for Window {
     fn probe(&self) -> Result<(), &'static str> {
         <Window as TryInto<windows_capture::settings::GraphicsCaptureItemType>>::try_into(*self)
             .map(|_| ())
-            .map_err(|error| capture_refusal(error.code().0 as u32))
+            .map_err(|error| capture_refusal(error.code().0 as u32, NOT_THIS_WINDOW))
     }
     fn pointer_target(&self) -> cursor::Target {
         cursor::Target::Window(windows::Win32::Foundation::HWND(self.as_raw_hwnd()))
@@ -842,12 +842,19 @@ fn request_access(stop: &AtomicBool) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The item conversion is the first place Windows reports the privacy decision.
-fn capture_refusal(code: u32) -> &'static str {
+/// Windows hands out no picture of some windows (a few games' among them), whatever the
+/// privacy settings say.
+const NOT_THIS_WINDOW: &str =
+    "Windows doesn't let this window be shared. Share your whole screen instead.";
+
+/// The item conversion is the first place Windows reports the privacy decision; any other
+/// refusal is `otherwise`, with Windows' own code in the log.
+fn capture_refusal(code: u32, otherwise: &'static str) -> &'static str {
+    log::warn!("Go Live: Windows refused the source (0x{code:08x})");
     if code == ACCESS_DENIED {
         DENIED
     } else {
-        "Screen capture could not be started"
+        otherwise
     }
 }
 

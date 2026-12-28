@@ -542,10 +542,20 @@ pub struct Relationship {
     /// You ignore this person (Discord's "Ignore", separate from blocking).
     #[serde(default)]
     pub user_ignored: bool,
+    /// Discord takes their request for spam.
+    pub is_spam_request: bool,
     pub nickname: Option<String>,
     pub user: Option<User>,
     /// When you became friends (ISO-8601).
     pub since: Option<String>,
+}
+
+impl Relationship {
+    /// A friend request Discord keeps apart ("Other requests"), uncounted:
+    /// it looks like spam, or is from someone you ignore.
+    pub fn is_other_request(&self) -> bool {
+        self.kind == 3 && (self.is_spam_request || self.user_ignored)
+    }
 }
 
 /// A user's server tag (the small badge + text after their name).

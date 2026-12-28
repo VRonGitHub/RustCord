@@ -311,9 +311,9 @@ impl RustCord {
             flags: EPHEMERAL,
             ..Default::default()
         };
-        if self.store.insert_message(message) {
-            self.scroll_to_present(channel);
-        }
+        // (Back from old messages first: a new one doesn't go under those.)
+        self.scroll_to_present(channel);
+        self.store.insert_message(message);
     }
 
     /// SilentMessageToggle's "Only the next message": back to normal ones

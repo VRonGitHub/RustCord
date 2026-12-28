@@ -120,7 +120,7 @@ impl<'a> Readable<'a> {
     fn new(image: &'a CVPixelBuffer) -> Option<Self> {
         // SAFETY: A valid pixel buffer; unlocked with the same flags in Drop.
         let locked = unsafe { CVPixelBufferLockBaseAddress(image, CVPixelBufferLockFlags::ReadOnly) };
-        (locked == kCVReturnSuccess).then_some(Self(image))
+        (locked == kCVReturnSuccess).then(|| Self(image))
     }
 
     /// A plane's bytes and the distance between its rows.
@@ -617,9 +617,51 @@ impl Pace {
     }
 }
 
-/// A picture that came too early for the stream's rate, or while the encoder was busy. It is
-/// the newest there is: when nothing moves any more, it is the one viewers have to see.
-pub(super) type Held = Arc<Mutex<Option<Shot>>>;
+/// The newest picture, when it came too early for the stream's rate or while the encoder was
+/// busy: when nothing moves any more, it is the one viewers have to see.
+pub(super) struct Waiting<T = Shot> {
+    newest: Option<T>,
+    /// Its turn has come, only the encoder was busy.
+    due: bool,
+    pace: Pace,
+}
+
+pub(super) type Held = Arc<Mutex<Waiting>>;
+
+impl<T> Waiting<T> {
+    pub(super) fn new(fps: u32) -> Self {
+        Self {
+            newest: None,
+            due: false,
+            pace: Pace::new(fps),
+        }
+    }
+
+    /// A new picture: `send` takes it, or gives it back when the encoder is busy.
+    fn picture(&mut self, picture: T, now: Instant, send: impl FnOnce(T) -> Option<T>) {
+        self.due = self.pace.due(now);
+        self.newest = if self.due { send(picture) } else { Some(picture) };
+    }
+
+    /// How long to wait for a picture, at most: this one's turn may come before `most` is over.
+    pub(super) fn wait(&self, most: Duration, now: Instant) -> Duration {
+        match self.newest {
+            Some(_) if self.due => Duration::ZERO,
+            Some(_) => most.min(self.pace.next.saturating_duration_since(now)),
+            None => most,
+        }
+    }
+
+    /// The picture that waits, once it may go: when its turn has come, or in the place of an
+    /// older one that was `sent`.
+    pub(super) fn take(&mut self, sent: bool, now: Instant) -> Option<T> {
+        if self.newest.is_some() && (sent || self.due || self.pace.due(now)) {
+            self.newest.take()
+        } else {
+            None
+        }
+    }
+}
 
 /// Where a capture's pictures and sound go.
 #[derive(Clone)]
@@ -640,7 +682,6 @@ pub(super) struct Outputs {
 struct Delivery {
     outputs: Outputs,
     layout: Layout,
-    pace: Mutex<Pace>,
     /// Where in the picture the content goes now.
     place: Mutex<Option<CGRect>>,
     /// ScreenCaptureKit's names for a sample's status and the content's rectangle.
@@ -663,17 +704,14 @@ impl Delivery {
         if let Some(content) = content {
             self.centre(stream, content.size);
         }
-        let due = lock(&self.pace).due(Instant::now());
         // Pictures are only sent, and one only waits, with this lock: whatever waits is newer
         // than what was sent.
-        let mut held = lock(&self.outputs.held);
-        *held = None;
-        let shot = Shot::Surface(surface);
-        if !due {
-            *held = Some(shot);
-        } else if let Err(TrySendError::Full(shot)) = self.outputs.frames.try_send(shot) {
-            *held = Some(shot);
-        }
+        lock(&self.outputs.held).picture(Shot::Surface(surface), Instant::now(), |shot| {
+            match self.outputs.frames.try_send(shot) {
+                Err(TrySendError::Full(shot)) => Some(shot),
+                _ => None,
+            }
+        });
     }
 
     /// The sample's status, and the content's rectangle in the picture. Only the rectangle's
@@ -970,7 +1008,6 @@ impl Capture {
         let sink = Sink::new(Delivery {
             outputs,
             layout,
-            pace: Mutex::new(Pace::new(layout.fps)),
             place: Mutex::new(None),
             status: kit::constant(c"SCStreamFrameInfoStatus"),
             content: kit::constant(c"SCStreamFrameInfoContentRect"),
@@ -1069,7 +1106,7 @@ fn still(target: &Target, layout: Layout) -> Option<Surface> {
     let (frames, pictures) = mpsc::sync_channel(1);
     let outputs = Outputs {
         frames,
-        held: Held::default(),
+        held: Arc::new(Mutex::new(Waiting::new(1))),
         audio: None,
         stop: Arc::default(),
         refused: Arc::default(),
@@ -1306,6 +1343,36 @@ mod tests {
             let rate = pictures as f64 / 4.0;
             assert!((rate - f64::from(fps)).abs() <= 1.0, "{rate} of {fps} at {screen} Hz");
         }
+    }
+
+    #[test]
+    fn a_picture_that_came_early_waits_for_its_turn() {
+        // One every 120 ms, for a stream of five a second.
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut waiting = Waiting::<u64>::new(5);
+        waiting.pace.next = start;
+        let (mut sent, mut seen) = (None, Vec::new());
+        for ms in (0..4000).step_by(10) {
+            if ms % 120 == 0 {
+                waiting.picture(ms, at(ms), |picture| {
+                    sent = Some(picture);
+                    None
+                });
+            }
+            let older = sent.take();
+            seen.extend(waiting.take(older.is_some(), at(ms)).or(older));
+        }
+        assert!((19..=21).contains(&seen.len()), "{seen:?}");
+        // The last one is seen too, once it is time.
+        waiting.picture(1, at(4005), |_| None);
+        let wait = waiting.wait(Duration::from_secs(1), at(4005));
+        assert!(wait <= Duration::from_millis(200), "{wait:?}");
+        assert_eq!(waiting.take(false, at(4005) + wait), Some(1));
+        // And at once when only the encoder was busy.
+        waiting.picture(2, at(9000), Some);
+        assert_eq!(waiting.wait(Duration::from_secs(1), at(9000)), Duration::ZERO);
+        assert_eq!(waiting.take(false, at(9000)), Some(2));
     }
 
     #[test]

@@ -543,7 +543,7 @@ impl RustCord {
             return;
         }
         let content = self.outgoing_text(&text, channel);
-        self.send_prepared(channel, content, Some(Vec::new()), None);
+        self.send_beside_box(channel, content);
     }
 
     /// Opens a channel in RustCord's window (the overlay locks).

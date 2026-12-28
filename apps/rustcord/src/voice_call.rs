@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 
 /// Ping samples kept for the stats graph: five minutes at the voice heartbeat's 5 s.
 const PING_HISTORY: usize = 60;
+/// What asking whether someone takes calls is filed under, before the DM's ID.
+const CALL_CHECK: &str = "call-check:";
 /// How long a plugin's settings rest before your presence shows them: at most five updates in
 /// 20 seconds, as for games.
 const SETTLE: Duration = Duration::from_secs(4);
@@ -1073,7 +1075,7 @@ impl RustCord {
         }
         log::info!("call: asking Discord whether {channel} can be rung");
         self.call_check = Some((channel, ring));
-        self.api("call-check", reqwest::Method::GET, format!("/channels/{channel}/call"), None);
+        self.api(&format!("{CALL_CHECK}{channel}"), reqwest::Method::GET, format!("/channels/{channel}/call"), None);
     }
 
     fn join_and_ring(&mut self, channel: Id, ring: bool) {
@@ -1203,11 +1205,14 @@ impl RustCord {
                     }
                 }
                 Some(v) if v.channel == channel => {}
+                // (Not joined yet: Discord is being asked first.)
+                _ if self.call_check.is_some_and(|(asked, _)| asked == channel) => {}
                 _ => self.camera_when_connected = None,
             }
         }
-        if let Some(answer) = self.api_take("call-check") {
-            if let Some((channel, ring)) = self.call_check.take() {
+        if let Some((channel, ring)) = self.call_check {
+            if let Some(answer) = self.api_take(&format!("{CALL_CHECK}{channel}")) {
+                self.call_check = None;
                 match answer {
                     Ok(v) => {
                         let ringable = v["ringable"].as_bool().unwrap_or(false);
@@ -1589,6 +1594,8 @@ impl RustCord {
             self.end_streams();
             self.backend.send(Command::VoiceDisconnect);
         }
+        // (Nor is a call to somebody else, which Discord was still asked about, wanted any more.)
+        self.call_check = None;
         self.voice = Some(VoiceSession {
             guild,
             channel,

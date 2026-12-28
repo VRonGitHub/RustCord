@@ -26,7 +26,7 @@ pub async fn send(http: Http, key: String, stream: Weak<voice::StreamHandle>, wa
     while stream.strong_count() > 0 {
         let mut wait = AGAIN;
         if wanted.load(Ordering::Relaxed) {
-            if let Some(still) = look(&stream).await {
+            if let Some(still) = look(&stream, &wanted).await {
                 match http.stream_still(&key, &still).await {
                     Ok(()) => wait = EVERY,
                     Err(e) => log::warn!("go live: the preview picture wasn't taken: {e:#}"),
@@ -38,7 +38,8 @@ pub async fn send(http: Http, key: String, stream: Weak<voice::StreamHandle>, wa
 }
 
 /// The stream's picture as it is now, once there is one with something on it.
-async fn look(stream: &Weak<voice::StreamHandle>) -> Option<String> {
+/// None when it ends or `wanted` is switched off before that.
+async fn look(stream: &Weak<voice::StreamHandle>, wanted: &AtomicBool) -> Option<String> {
     // Asking for a picture has the next one made; what is there may be old.
     stream.upgrade()?.preview();
     for _ in 0..LOOKS {
@@ -48,8 +49,11 @@ async fn look(stream: &Weak<voice::StreamHandle>) -> Option<String> {
             let size = [frame.width, frame.height];
             let made = tokio::task::spawn_blocking(move || data_url(size, &frame.bytes)).await.ok()?;
             if made.is_some() {
-                return made;
+                return made.filter(|_| wanted.load(Ordering::Relaxed) && stream.strong_count() > 0);
             }
+        }
+        if !wanted.load(Ordering::Relaxed) {
+            return None;
         }
     }
     None

@@ -171,6 +171,8 @@ pub struct ComposeTools {
     pub command_pick: CommandPick,
     /// What apps suggested for options that ask them (autocomplete).
     pub command_auto: CommandAuto,
+    /// What "/gif" and "/sticker" have found.
+    pub command_media: crate::ui::command_media::CommandMedia,
     /// Where the bar above the composer was drawn this frame (the list goes
     /// above it).
     pub command_bar_rect: Option<egui::Rect>,
@@ -395,8 +397,11 @@ pub struct CommandPick {
     /// The highlighted row (None: none yet, as in Discord's option list).
     pub sel: Option<usize>,
     pub nav: i32,
-    /// Enter or Tab picks the highlighted row.
+    /// Enter or Tab picks the highlighted row (`insert`: it was Tab).
     pub pick: bool,
+    pub insert: bool,
+    /// A GIF or sticker picked for "/gif" or "/sticker".
+    pub done: Option<crate::ui::command_media::MediaPick>,
     pub follow: bool,
     /// Rows the list showed last frame (keys go to it while there are some).
     pub rows: usize,

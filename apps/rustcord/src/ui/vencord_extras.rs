@@ -185,10 +185,11 @@ impl RustCord {
         self.store.role_color(guild, roles).map(crate::style::rgb)
     }
 
-    /// SortFriendRequests: when the request with `user` came, for sorting the
-    /// newest first ("" without the plugin: by name, as Discord does).
+    /// When the friend request with `user` came, for sorting the newest
+    /// first: the received ones, as Discord does; with SortFriendRequests
+    /// the sent ones too ("" otherwise: by name).
     pub(super) fn request_age(&self, user: Id) -> std::cmp::Reverse<&str> {
         let on = self.rencord.enabled(more::SORT_FRIEND_REQUESTS_ID).is_some();
-        std::cmp::Reverse(self.store.relationships.get(&user).filter(|r| on && r.kind != 1).and_then(|r| r.since.as_deref()).unwrap_or(""))
+        std::cmp::Reverse(self.store.relationships.get(&user).filter(|r| r.kind == 3 || on && r.kind != 1).and_then(|r| r.since.as_deref()).unwrap_or(""))
     }
 }

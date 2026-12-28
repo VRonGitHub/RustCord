@@ -233,15 +233,21 @@ impl Rows {
         }
         text.chars.pop();
         let last = |n: usize| text.starts.get(n + 1).map_or(text.chars.len(), |s| s - 1);
-        text.ends = (0..self.rows.len())
-            .map(|n| match (&self.rows[n].part, self.rows[n].quote) {
+        let mut quote_ends = 0;
+        let mut ends = vec![0; self.rows.len()];
+        for (n, row) in self.rows.iter().enumerate().rev() {
+            if self.rows.get(n + 1).is_none_or(|next| next.quote != row.quote) {
+                quote_ends = last(n);
+            }
+            ends[n] = match (&row.part, row.quote) {
                 // An ordinary line's styles may close on any line after it, a
                 // quote's in the quote, and an item's or a heading's with itself.
                 (Part::Line(LineKind::Normal, _), 0) => text.chars.len(),
-                (Part::Line(LineKind::Normal, _), quote) => last(n + self.rows[n..].iter().take_while(|r| r.quote == quote).count() - 1),
+                (Part::Line(LineKind::Normal, _), _) => quote_ends,
                 _ => last(n),
-            })
-            .collect();
+            };
+        }
+        text.ends = ends;
         let mut reader = Reader { text: &text, row: 0, spoilers: 0, out: vec![Vec::new()], code_in: vec![None; self.rows.len()] };
         reader.read(0, text.chars.len(), &Style::default(), 0);
         let Reader { out, code_in, .. } = reader;
@@ -444,7 +450,7 @@ fn closing(chars: &[char], i: usize, mark: &str, kind: Marker) -> Option<usize> 
 }
 
 fn parse_angle(chars: &[char]) -> Option<(Inline, usize)> {
-    let end = chars.iter().take(120).position(|c| *c == '>')?;
+    let end = chars.iter().take(120).position(|c| matches!(c, '>' | '\n')).filter(|end| chars[*end] == '>')?;
     let inner: String = chars[1..end].iter().collect();
     let len = end + 1;
     let digits = |s: &str| s.parse::<u64>().ok().map(Id);
@@ -596,6 +602,12 @@ impl Reader<'_> {
         self.out.push(Vec::new());
     }
 
+    /// The characters from `i` on that what opens there may use, of those
+    /// before `to`.
+    fn reach(&self, i: usize, to: usize) -> std::ops::Range<usize> {
+        i..to.min(self.text.ends.get(self.row).copied().unwrap_or(to)).max(i)
+    }
+
     /// Reads the characters `from..to`, all of them in the style `st`.
     fn read(&mut self, from: usize, to: usize, st: &Style, depth: u8) {
         let text = self.text;
@@ -647,7 +659,7 @@ impl Reader<'_> {
             }
 
             if c == '`' {
-                if let Some((code, len)) = inline_code(&chars[i..to.min(text.ends[self.row])]) {
+                if let Some((code, len)) = inline_code(&chars[self.reach(i, to)]) {
                     flush!();
                     self.put_text(&code, &Style { code: true, ..st.clone() });
                     i += len;
@@ -665,7 +677,7 @@ impl Reader<'_> {
             }
 
             if c == '[' {
-                if let Some((text, url, len)) = parse_masked(&chars[i..]) {
+                if let Some((text, url, len)) = parse_masked(&chars[self.reach(i, to)]) {
                     flush!();
                     // Formatting inside the link text: [**bold**](…), [*it*](…).
                     let mut style = st.clone();
@@ -683,6 +695,10 @@ impl Reader<'_> {
                         }
                     }
                     self.put(Inline::Link { text, url, style: Style::default() }, &style);
+                    // (Its address may stand on a line of its own.)
+                    for _ in chars[i..i + len].iter().filter(|c| **c == '\n') {
+                        self.next_row();
+                    }
                     i += len;
                     continue;
                 }
@@ -738,7 +754,7 @@ impl Reader<'_> {
             }
 
             if depth < DEEPEST && matches!(c, '*' | '_' | '~' | '|') {
-                let reach = &chars[..to.min(text.ends[self.row])];
+                let reach = &chars[..self.reach(i, to).end];
                 let opens = MARKERS
                     .into_iter()
                     .filter(|(mark, _)| starts(chars, i, mark))
@@ -780,7 +796,7 @@ fn inline_code(chars: &[char]) -> Option<(String, usize)> {
     // (How many there are, and where they close: the most that close anywhere.)
     let mut closed: Option<(usize, usize)> = None;
     let mut i = most;
-    while i < chars.len() {
+    while i < chars.len() && closed.is_none_or(|(best, _)| best < most) {
         let n = run(i);
         if (1..=most).contains(&n) && closed.is_none_or(|(best, _)| n > best) {
             closed = Some((n, i));
@@ -826,6 +842,12 @@ pub fn plain(text: &str, name: impl Fn(&Inline) -> Option<String>) -> String {
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
+            // What's escaped opens nothing: no code that would show a spoiler in it.
+            '\\' if chars.get(i + 1).is_some_and(char::is_ascii_punctuation) => {
+                out.extend(&chars[i..i + 2]);
+                i += 2;
+                continue;
+            }
             '`' => {
                 let len = match inline_code(&chars[i..]) {
                     Some((_, len)) => len,
@@ -980,6 +1002,36 @@ mod tests {
         assert_eq!(plain("he ||dies\nthere|| at the end", name), "he <spoiler> at the end");
         for same in ["a < b || c", "1 <2> 3", "||||", "<", "|", "é<ü", "<#7>", "`||a||` ``", "**bold**"] {
             assert_eq!(plain(same, name), same);
+        }
+    }
+
+    #[test]
+    fn a_link_with_its_address_on_the_next_line() {
+        assert_eq!(lines("[x](\nhttps://a.b) `c`"), ["(x→https://a.b)", " [c c]"]);
+        assert_eq!(lines("[x](\nhttps://a.b)\n**d\ne**"), ["(x→https://a.b)", "", "[b d]", "[b e]"]);
+        // A heading ends with its line, and so does what's in it.
+        assert_eq!(lines("# [x](\nhttps://a.b) `c`"), ["h1 [x](", "(https://a.b→https://a.b)) [c c]"]);
+        assert_eq!(lines("<:a\nb:123> <t:1:\nR>"), ["<:a", "b:123> <t:1:", "R>"]);
+    }
+
+    /// Whatever is sent is only text to read: no message, however odd, may
+    /// stop RustCord, lose a line or take long.
+    #[test]
+    fn no_message_is_too_odd_to_read() {
+        const PIECES: [&str; 44] = [
+            "`", "``", "```", "\n", "\n", "\n", "> ", ">>> ", ">", "# ", "### ", "-# ", "- ", "  * ", "1. ", "||", "|", "**", "*", "_", "__", "~~", "[x](", "[", "](", "https://a.b/c", ")", "(", "<", ">", "<:a:1>", "<@5>",
+            "<t:1:R>", "</a b:1>", "\\", "¯\\_(ツ)_/¯", "\u{FFFC}", " ", "a", "é", "👍", "\"", "https://discord.com/channels/1/2", "@everyone",
+        ];
+        // (Always the same ones, so a failure can be looked at again.)
+        let mut seed = 7u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        for _ in 0..30_000 {
+            let text: String = (0..next(24) + 1).map(|_| PIECES[next(PIECES.len())]).collect();
+            let read = std::panic::catch_unwind(|| (parse(&text), plain(&text, |_| None)));
+            assert!(read.is_ok(), "{text:?}");
         }
     }
 

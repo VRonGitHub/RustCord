@@ -604,12 +604,9 @@ impl RustCord {
             return;
         }
         if !private {
-            let unread = self.store.is_unread(ch) || (c.kind == channel_kind::GUILD_FORUM || c.kind == channel_kind::GUILD_MEDIA) && c.last_message_id.is_some_and(|l| self.store.read_states.get(&ch).and_then(|r| r.last_read).is_none_or(|r| l > r));
-            if !unread && mentions == 0 {
-                return;
-            }
-            // A channel whose unread badge is off (notifications: nothing) shows only with mentions.
-            if mentions == 0 && self.store.notify_level_for(ch) == 2 && !self.store.is_unread(ch) {
+            // (A forum that notifies you of nothing shows only with mentions.)
+            let quiet = channel_kind::is_forum(c.kind) && self.store.notify_level_for(ch) == 2;
+            if mentions == 0 && (quiet || !self.store.is_unread(ch)) {
                 return;
             }
             let perms = self.store.channel_perms(c).unwrap_or(u64::MAX);
@@ -913,7 +910,11 @@ impl RustCord {
                 Do::SendNow(id) => self.api(&format!("{SCHEDULED_SEND}{id}"), Method::POST, format!("/users/@me/scheduled-messages/{id}/send"), None),
                 Do::CancelScheduled(id) => self.api(&format!("{SCHEDULED_DELETE}{id}"), Method::DELETE, format!("/users/@me/scheduled-messages/{id}"), None),
                 Do::EditScheduled(id) => {
-                    let text = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| s.message.content.clone());
+                    let text = self.inbox.as_ref().and_then(|ib| ib.scheduled.as_ref()).and_then(|r| r.as_ref().ok()).and_then(|l| l.iter().find(|s| s.id == id)).map(|s| {
+                        // (A silent one shows the word that makes it so, to be kept or taken out.)
+                        let silent = if s.flags & discord::model::SILENT_MESSAGE != 0 { "@silent " } else { "" };
+                        format!("{silent}{}", s.message.content)
+                    });
                     if let (Some(ib), Some(text)) = (self.inbox.as_mut(), text) {
                         ib.editing = Some(id);
                         ctx.data_mut(|d| d.insert_temp(edit_text_id(id), text));

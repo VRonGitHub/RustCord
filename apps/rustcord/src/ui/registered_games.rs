@@ -64,15 +64,17 @@ impl RustCord {
         if self.conn != crate::app::ConnState::Online || !self.games.looked {
             return;
         }
+        let Some(me) = self.store.me_id() else { return };
         let mut reports = std::mem::take(&mut self.games.reports);
-        let due = reports.due(self.games.playing.as_ref(), chrono::Utc::now().timestamp_millis(), || self.around_game());
+        let due = reports.due(me.0, self.games.playing.as_ref(), chrono::Utc::now().timestamp_millis(), || self.around_game());
         self.games.reports = reports;
         self.send_play_reports(due);
     }
 
     fn stop_play_reports(&mut self) {
+        let Some(me) = self.store.me_id() else { return };
         let mut reports = std::mem::take(&mut self.games.reports);
-        let closed = reports.stop(chrono::Utc::now().timestamp_millis(), || self.around_game());
+        let closed = reports.stop(me.0, chrono::Utc::now().timestamp_millis(), || self.around_game());
         self.send_play_reports(closed);
     }
 

@@ -971,8 +971,8 @@ impl RustCord {
     /// tallest part: the text's line (16 or 18 px), the faces (16) or the
     /// server icons (19, with their ring). Returns the full-profile tab that
     /// was clicked.
-    fn mutuals_row(&self, ui: &mut Ui, users: &[User], guilds: &[Id], friends: usize, servers: usize, bg: Color32) -> Option<u8> {
-        let t = &self.theme;
+    #[allow(clippy::too_many_arguments)]
+    fn mutuals_row(&self, ui: &mut Ui, t: &crate::style::Theme, users: &[User], guilds: &[Id], friends: usize, servers: usize, bg: Color32) -> Option<u8> {
         let mut open = None;
         let size = if friends > 0 && servers > 0 { 12.0 } else { 14.0 };
         let icons: Vec<(Option<String>, String)> = guilds
@@ -1069,9 +1069,8 @@ impl RustCord {
     /// One activity as Discord shows it: art, title lines and, for songs and
     /// other timed activities, a progress bar with elapsed / total time (or
     /// "for 12m"). Someone else's Spotify gets "Listen Along"; returns
-    /// whether that was clicked.
-    pub(crate) fn activity_card(&self, ui: &mut Ui, a: &discord::model::Activity, owner: Id, compact: bool) -> bool {
-        let t = &self.theme;
+    /// whether that was clicked. `t`: the profile's own text colours.
+    fn activity_card(&self, ui: &mut Ui, t: &crate::style::Theme, a: &discord::model::Activity, owner: Id, compact: bool) -> bool {
         let mut listen = false;
         // Just a name (a bot's "Watching ETH: $2,236"): one line, no empty art box.
         let bare = a.large_image_url().is_none() && a.details.is_none() && a.state.is_none() && a.timestamps.as_ref().and_then(|ts| ts.start).is_none();
@@ -1954,7 +1953,7 @@ impl RustCord {
                     if friends > 0 || servers > 0 {
                         ui.add_space(if kind == CardKind::Panel { 8.0 } else { 12.0 });
                         let guilds: Vec<Id> = p.shared_guilds().iter().map(|g| g.id).collect();
-                        if let Some(tab) = self.mutuals_row(ui, p.shared_friends(), &guilds, friends, servers, bg) {
+                        if let Some(tab) = self.mutuals_row(ui, t, p.shared_friends(), &guilds, friends, servers, bg) {
                             out.mutual_tab = Some(tab);
                         }
                     }
@@ -2121,7 +2120,7 @@ impl RustCord {
                 if let Some(a) = acts.first() {
                     ui.add_space(10.0);
                     let top = ui.cursor().top();
-                    out.listen_along |= self.activity_card(ui, a, user.id, true);
+                    out.listen_along |= self.activity_card(ui, t, a, user.id, true);
                     // Someone else's: React / Reply on it, as on Discord's.
                     if !is_me && !user.bot {
                         let card = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
@@ -3089,8 +3088,7 @@ impl RustCord {
     /// Discord's client, and send it to them once it exists.
     pub(super) fn invite_from_profile(&mut self, user: Id, server: Id) {
         let Some(channel) = self.store.first_text_channel(Some(server)) else { return };
-        self.profile_invites.push((channel, user));
-        self.backend.send(crate::backend::Command::CreateInvite { channel, invite: discord::http::InviteRequest::ForOne, location: "User Invite Context Menu" });
+        self.backend.send(crate::backend::Command::CreateInvite { channel, to: Some(user), invite: discord::http::InviteRequest::ForOne, location: "User Invite Context Menu" });
     }
 
     /// The invite asked for by [`Self::invite_from_profile`] arrived (or didn't).
@@ -3919,7 +3917,7 @@ impl RustCord {
                         add_games_played_here(&mut recent, &played);
                         for (i, a) in acts.iter().enumerate() {
                             let top = ui.cursor().top();
-                            listen |= self.activity_card(ui, a, user.id, false);
+                            listen |= self.activity_card(ui, &ct, a, user.id, false);
                             // Someone else's: React / Reply on each.
                             if !is_me && !user.bot {
                                 let card = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());

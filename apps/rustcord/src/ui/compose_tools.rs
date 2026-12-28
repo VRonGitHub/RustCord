@@ -406,6 +406,7 @@ fn builtin_id(name: &str) -> Option<&'static str> {
         "timeout" => "-13",
         "msg" => "-14",
         "leave" => "-15",
+        "gif" => "-16",
         "sticker" => "-17",
         "schedule" => "-19",
         _ => return None,
@@ -482,6 +483,7 @@ fn builtin_commands(source: &PickerSource) -> Vec<CommandEntry> {
             list.push(("timeout", "Timeout user", vec![user("The user to timeout"), duration, builtin_option(3, "reason", "The reason for timing them out, if any", false)]));
         }
     }
+    list.push(("gif", "Search Animated GIFs on the Web", vec![builtin_option(3, "query", "Search for a GIF", true)]));
     list.push(("msg", "Message user", vec![builtin_option(6, "user", "The user to message", true), builtin_option(3, "message", "Message to send", true)]));
     if kind == Some(channel_kind::GROUP_DM) {
         let mut silent = builtin_option(5, "silent", "Leave without notifying other members", false);
@@ -489,6 +491,7 @@ fn builtin_commands(source: &PickerSource) -> Vec<CommandEntry> {
         list.push(("leave", "Leave Group", vec![silent]));
     }
     list.push(("schedule", "Schedule a message to send later", vec![builtin_option(3, "message", "The message to send", true)]));
+    list.push(("sticker", "Search your stickers", vec![builtin_option(3, "query", "Search for a sticker", true)]));
     list.into_iter()
         .map(|(name, desc, options)| {
             let desc = crate::i18n::tr(desc);

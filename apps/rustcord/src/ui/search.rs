@@ -40,6 +40,12 @@ pub struct SearchSent {
     pub(super) show_hidden: bool,
 }
 
+impl SearchSent {
+    pub(crate) fn place(&self) -> Option<Id> {
+        crate::backend::search_place(self.guild, self.channel, self.dms)
+    }
+}
+
 /// The search of a server or DM that was left: what's in the box, the
 /// results and what was asked for them. Discord keeps one per server and DM.
 pub struct SearchLeft {
@@ -137,9 +143,9 @@ impl RustCord {
     }
 
     /// Results for a search whose server or DM was left before they came.
-    pub(crate) fn search_result_left(&mut self, query: String, filters: &SearchQuery, result: Result<(u64, Vec<Message>), String>) {
+    pub(crate) fn search_result_left(&mut self, place: Option<Id>, query: String, filters: &SearchQuery, result: Result<(u64, Vec<Message>), String>) {
         let waiting = |s: &&mut SearchLeft| {
-            s.results.as_ref().is_some_and(|(q, r)| *q == query && r.is_none()) && s.sent.as_ref().is_some_and(|s| s.filters == *filters)
+            s.results.as_ref().is_some_and(|(q, r)| *q == query && r.is_none()) && s.sent.as_ref().is_some_and(|s| s.place() == place && s.filters == *filters)
         };
         let Some(left) = self.searches_left.iter_mut().find(waiting) else { return };
         if let (Some(sent), Ok((total, _))) = (left.sent.as_mut(), &result) {

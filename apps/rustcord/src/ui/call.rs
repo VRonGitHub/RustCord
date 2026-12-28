@@ -942,7 +942,14 @@ impl RustCord {
         let group2_w = btn * 3.0 + gap * 2.0 + pad * 2.0;
         let hang_w = 66.0;
         let total = group1_w + 12.0 + group2_w + 12.0 + hang_w;
-        let mut x = bar.center().x - total / 2.0;
+        // Centred, but clear of what stands at the ends (in a narrow window the
+        // stream's buttons reached under the red one).
+        let ends = match (self.camera.focused.is_some() || self.golive_ui.own_stage, self.focused_watch().is_some(), self.golive_ui.stream_grid) {
+            (true, _, _) | (_, true, true) => 2.0,
+            (_, true, false) => 3.0,
+            _ => 0.0,
+        };
+        let mut x = centred_between(bar, total, if can_invite { 52.0 } else { 8.0 }, if ends > 0.0 { 16.0 + 46.0 * ends } else { 8.0 });
         let group = |ui: &mut Ui, r: Rect| {
             ui.painter().rect_filled(r, 12.0, SECTION_BG);
             ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0_f32, SECTION_BORDER));
@@ -1136,6 +1143,12 @@ impl RustCord {
             ui.data_mut(|d| d.insert_temp(open_id, open));
         }
     }
+}
+
+/// Where something `width` wide starts in the middle of `bar`, moved aside
+/// where it would come over the `left` or `right` points taken at its ends.
+fn centred_between(bar: Rect, width: f32, left: f32, right: f32) -> f32 {
+    (bar.center().x - width / 2.0).min(bar.right() - right - width).max(bar.left() + left)
 }
 
 /// A 40 px call-bar button (Discord's rounded square). Returns the response.
@@ -1404,6 +1417,17 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_call_buttons_keep_clear_of_what_is_at_the_ends() {
+        let bar = |width: f32| Rect::from_min_size(pos2(375.0, 600.0), vec2(width, 64.0));
+        // Room enough: in the middle.
+        assert_eq!(centred_between(bar(900.0), 353.0, 52.0, 154.0), 375.0 + 450.0 - 176.5);
+        // The narrowest window: left of the stream's three buttons.
+        assert_eq!(centred_between(bar(577.0), 353.0, 52.0, 154.0), 375.0 + 577.0 - 154.0 - 353.0);
+        // Too narrow for everything: at least the left end stays free.
+        assert_eq!(centred_between(bar(400.0), 353.0, 52.0, 154.0), 375.0 + 52.0);
+    }
 
     #[test]
     fn hiding_members_gives_the_video_more_room_and_keeps_a_restore_button() {

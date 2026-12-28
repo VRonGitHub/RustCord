@@ -155,7 +155,8 @@ pub enum Command {
     /// An invite to a channel: expiry in seconds (0 = never), uses (0 = no
     /// limit), and "Invite a Guest" (temporary membership).
     /// `location`: what web's client calls the place it's made from.
-    CreateInvite { channel: Id, invite: discord::http::InviteRequest, location: &'static str },
+    /// `to`: whom the answer is for, when it's sent to someone as it comes.
+    CreateInvite { channel: Id, to: Option<Id>, invite: discord::http::InviteRequest, location: &'static str },
     /// The invite modal's per-friend "Invite": the link sent as a message to
     /// their DM (opened first when there isn't one yet), like Discord does.
     /// `location`: what web's client calls the place it's sent from.
@@ -465,12 +466,13 @@ pub enum Event {
     MessageChanged { channel: Id, msg: Id, deleted: bool, error: Option<String> },
     /// A search's answer: `filters` as asked (its page and order).
     /// `channels`: the threads and DMs of what was found.
-    Search { query: String, filters: discord::http::SearchQuery, result: Result<(u64, Vec<Message>), String>, channels: Vec<discord::model::Channel> },
+    /// `place`: see [`search_place`].
+    Search { place: Option<Id>, query: String, filters: discord::http::SearchQuery, result: Result<(u64, Vec<Message>), String>, channels: Vec<discord::model::Channel> },
     /// A page of recent mentions (`before`: the one asked before, None for the first).
     Mentions { before: Option<Id>, result: Result<Vec<Message>, String> },
     GuildProfile { guild: Id, result: Result<discord::model::GuildProfile, String> },
-    /// An invite link was made (for this channel).
-    Invite { channel: Id, result: Result<String, String> },
+    /// An invite link was made (for this channel, and `to` this person).
+    Invite { channel: Id, to: Option<Id>, result: Result<String, String> },
     /// The invite modal's "Invite" to someone went out (or didn't).
     InviteSent { user: Id, result: Result<(), String> },
     /// Ignoring someone (or stopping) worked, or didn't.
@@ -516,6 +518,11 @@ pub enum Event {
 /// never subscribes to more than 3 ranges of a channel; 5 got the session
 /// closed with 4002 (and again after every reconnect).
 pub const MAX_MEMBER_WINDOWS: usize = 3;
+
+/// Where a search looks: a server, a DM, or None for all DMs at once.
+pub fn search_place(guild: Option<Id>, channel: Id, dms: bool) -> Option<Id> {
+    (!dms).then_some(guild.unwrap_or(channel))
+}
 
 /// Op 37: lazy guild subscription (member list + typing) for one channel.
 pub fn member_subscription(guild: Id, channel: Id, windows: usize) -> serde_json::Value {
@@ -1591,11 +1598,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     em.emit(Event::GiftClaimed { code, result });
                 });
             }
-            Command::CreateInvite { channel, invite, location } => {
+            Command::CreateInvite { channel, to, invite, location } => {
                 let (http, em) = (http.clone(), em.clone());
                 tokio::spawn(async move {
                     let result = http.create_invite(channel, invite, location).await.map_err(|e| format!("{e:#}"));
-                    em.emit(Event::Invite { channel, result });
+                    em.emit(Event::Invite { channel, to, result });
                 });
             }
             Command::SendInvite { user, dm, content, nonce, location } => {
@@ -2380,7 +2387,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::Search { guild, channel, dms, query, filters } => {
                 let (http, em) = (http.clone(), em.clone());
                 // (The one before in the same place isn't waited for any more.)
-                let place = (!dms).then_some(guild.unwrap_or(channel));
+                let place = search_place(guild, channel, dms);
                 if let Some(before) = searching.remove(&place) {
                     before.abort();
                 }
@@ -2390,7 +2397,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                         Ok(found) => (Ok((found.total, found.hits)), found.channels),
                         Err(e) => (Err(format!("{e:#}")), Vec::new()),
                     };
-                    em.emit(Event::Search { query, filters, result, channels });
+                    em.emit(Event::Search { place, query, filters, result, channels });
                 });
                 searching.insert(place, search);
             }

@@ -46,8 +46,8 @@ impl RustCord {
             return line.replace(WHO, &self.author_name(m));
         }
         without_words(m).unwrap_or_else(|| {
-            let text = self.readable_mentions(m.guild_id, m.channel_id, &m.content);
-            if text.trim().is_empty() { instead_of_words(m) } else { text }
+            let words = if m.content.trim().is_empty() { instead_of_words(m) } else { m.content.clone() };
+            self.readable_mentions(m.guild_id, m.channel_id, &words)
         })
     }
 

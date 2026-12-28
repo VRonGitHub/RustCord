@@ -54,6 +54,10 @@ const PKEY_AUDIOENDPOINT_JACKSUBTYPE: PROPERTYKEY = PROPERTYKEY {
 
 const DEFAULT_FLAGS: u32 = Audio::AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
 
+/// How long Windows may take to open the default device when the caller names no limit.
+/// (RustCord: cpal 0.18.2 waits forever.)
+const ACTIVATION_PATIENCE: Duration = Duration::from_secs(5);
+
 /// Wrapper because of that stupid decision to remove `Send` and `Sync` from raw pointers.
 #[derive(Clone)]
 struct IAudioClientWrapper(Audio::IAudioClient);
@@ -393,19 +397,35 @@ unsafe fn activate_audio_interface_sync(
         None,
         &handler,
     )?;
-    // If a timeout was given use it; otherwise block until Windows calls ActivateCompleted.
-    // `handler` holds the sender and remains live on the stack, so `recv` cannot fail.
-    let result = if let Some(dur) = activation_timeout {
-        rx.recv_timeout(dur).map_err(|_| {
+    // `handler` holds the sender and remains live on the stack, so only the time can run out.
+    let result = rx
+        .recv_timeout(activation_timeout.unwrap_or(ACTIVATION_PATIENCE))
+        .map_err(|_| {
             windows::core::Error::new(
                 ERROR_TIMEOUT.to_hresult(),
                 "timeout waiting for audio interface activation",
             )
-        })?
-    } else {
-        rx.recv().expect("activation channel closed; this is a bug")
-    };
+        })?;
     result?.cast()
+}
+
+/// An audio client for the device that is the default one for `flow`.
+///
+/// RustCord (RustAudio/cpal#1402): where Windows can't open "the default device", the device
+/// that is the default one now is opened itself. That works on every thread, and the
+/// `DefaultDeviceMonitor` ends the stream when another device becomes the default one.
+unsafe fn activate_default(
+    flow: Audio::EDataFlow,
+    interface_class: &GUID,
+    activation_timeout: Option<Duration>,
+) -> windows::core::Result<Audio::IAudioClient> {
+    let path = Com::StringFromIID(interface_class)?;
+    let _guard = ComString(path);
+    activate_audio_interface_sync(path, activation_timeout).or_else(|err| {
+        current_default_endpoint(flow)
+            .and_then(|device| device.Activate(Com::CLSCTX_ALL, None).ok())
+            .ok_or(err)
+    })
 }
 
 impl Device {
@@ -570,18 +590,18 @@ impl Device {
 
         let audio_client: Audio::IAudioClient = unsafe {
             match &self.device {
-                DeviceHandle::DefaultOutput => {
-                    let path = Com::StringFromIID(&Audio::DEVINTERFACE_AUDIO_RENDER)
-                        .map_err(Error::from)?;
-                    let _guard = ComString(path);
-                    activate_audio_interface_sync(path, activation_timeout).map_err(Error::from)?
-                }
-                DeviceHandle::DefaultInput => {
-                    let path = Com::StringFromIID(&Audio::DEVINTERFACE_AUDIO_CAPTURE)
-                        .map_err(Error::from)?;
-                    let _guard = ComString(path);
-                    activate_audio_interface_sync(path, activation_timeout).map_err(Error::from)?
-                }
+                DeviceHandle::DefaultOutput => activate_default(
+                    Audio::eRender,
+                    &Audio::DEVINTERFACE_AUDIO_RENDER,
+                    activation_timeout,
+                )
+                .map_err(Error::from)?,
+                DeviceHandle::DefaultInput => activate_default(
+                    Audio::eCapture,
+                    &Audio::DEVINTERFACE_AUDIO_CAPTURE,
+                    activation_timeout,
+                )
+                .map_err(Error::from)?,
                 DeviceHandle::Specific(device) => {
                     // can fail if the device has been disconnected since we enumerated it, or if
                     // the device doesn't support playback for some reason
@@ -1158,8 +1178,9 @@ static ENUMERATOR: OnceLock<Enumerator> = OnceLock::new();
 /// Shared by [`Device::immdevice`] and the stream-side `get_current_default` helper to
 /// avoid duplicating the `GetDefaultAudioEndpoint` call.
 pub(super) fn current_default_endpoint(flow: Audio::EDataFlow) -> Option<Audio::IMMDevice> {
-    // Ensure COM is initialised on this thread — callers include notification callbacks on
-    // threads that may not have called CoInitialize themselves.
+    // Ensure COM is initialised on this thread — callers include the audio threads, which
+    // haven't called CoInitialize themselves. (RustCord: never call this on a thread of
+    // Windows' own pool, see `DeviceNews`.)
     com::com_initialized();
     // SAFETY: `get_enumerator()` is a thread-safe singleton initialised at first use.
     unsafe {

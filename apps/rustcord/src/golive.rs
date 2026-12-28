@@ -832,7 +832,7 @@ impl RustCord {
                 self.share_picked(source, p.quality, p.audio, p.live);
             }
             Ok(_) => log::info!("go live: nothing was picked"),
-            Err(e) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
+            Err(e) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &crate::i18n::tr(&e))]), true),
         }
     }
 
@@ -1305,7 +1305,7 @@ impl RustCord {
                         log::info!("go live: changed to {}p {}fps (stream {gen})", quality.max_height, quality.fps);
                         (g.source, g.quality, g.audio) = (source, quality, audio);
                     }
-                    (Some(e), _) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]), true),
+                    (Some(e), _) => self.toast(crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &crate::i18n::tr(&e))]), true),
                     (None, None) => {}
                 }
             }
@@ -1413,9 +1413,9 @@ impl RustCord {
     }
 
     /// "Show Stream Previews" (Voice & Video): others see a still of your
-    /// stream before they join it.
+    /// stream before they join it. (Not before it's known that you want that.)
     fn stream_previews(&self) -> bool {
-        !self.account_proto.bool(HIDE_PREVIEWS).unwrap_or(false)
+        self.proto_ready() && !self.account_proto.bool(HIDE_PREVIEWS).unwrap_or(false)
     }
 
     /// That setting for the stream that's running, after a change.
@@ -2214,7 +2214,7 @@ impl RustCord {
                                     Some(list.iter().collect())
                                 }
                                 (_, _, Some(Err(e))) => {
-                                    note(ui, &crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &e)]));
+                                    note(ui, &crate::i18n::trf("Screen sharing isn't available: {e}", &[("e", &crate::i18n::tr(&e))]));
                                     None
                                 }
                                 (tab, _, Some(Ok(list))) => {

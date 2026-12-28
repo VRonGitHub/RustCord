@@ -157,8 +157,9 @@ impl RustCord {
                 danger: false,
                 enabled: self.store.is_unread(id) || self.store.mentions(id) > 0,
             },
-            Row::Sep,
         ];
+        rows.extend(self.clear_log_row(id, ChannelAct::ClearLog));
+        rows.push(Row::Sep);
         if !c.guild_id.is_some_and(|g| self.store.lurking.contains(&g)) {
             if !c.archived() || joined {
                 let action = if joined { label("Leave Thread", "Unfollow Post") } else { label("Join Thread", "Follow Post") };

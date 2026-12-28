@@ -2083,6 +2083,9 @@ impl RustCord {
                                 jump_to_server = true;
                             }
                         }
+                        // An announcement channel: Discord's Follow, after the topic.
+                        let follow = (!via_favorites && self.followable(&channel)).then(|| super::button::Button::secondary("Follow").size(super::button::Size::Sm));
+                        let follow_w = follow.map_or(0.0, |b| b.measure(ui) + 16.0);
                         // (A forum's topic is its post guidelines, which Discord
                         // shows above the posts, not here.)
                         if let Some(topic) = channel.topic.as_deref().filter(|s| !s.is_empty() && !via_favorites && !is_forum) {
@@ -2091,7 +2094,7 @@ impl RustCord {
                             // Its emoji as pictures, custom (Nitro) ones too, like Discord's header.
                             let (y, x) = (ui.max_rect().center().y, ui.cursor().min.x);
                             let painter = ui.painter().clone();
-                            let (r, cut) = super::paint_topic(ui, &painter, pos2(x, y), topic, FontId::proportional(13.0), t.text_muted, ui.available_width().max(0.0));
+                            let (r, cut) = super::paint_topic(ui, &painter, pos2(x, y), topic, FontId::proportional(13.0), t.text_muted, (ui.available_width() - follow_w).max(0.0));
                             // A click opens it in full (Discord's Channel Topic).
                             let resp = ui.allocate_exact_size(vec2(r.width(), 24.0), Sense::click()).1.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.clicked() {
@@ -2099,6 +2102,12 @@ impl RustCord {
                             }
                             if cut {
                                 resp.on_hover_text(topic);
+                            }
+                        }
+                        if let Some(follow) = follow {
+                            ui.add_space(8.0);
+                            if follow.show(ui, &t).clicked() {
+                                self.open_follow(ch);
                             }
                         }
                     });
@@ -6497,12 +6506,7 @@ impl RustCord {
     #[allow(clippy::too_many_arguments)]
     fn render_blocks(&self, ui: &mut Ui, m: &Message, text: &str, base: f32, lh: Option<f32>, emoji: Option<f32>, color: Color32, forced: bool, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
-        // Streamer Mode → Hide invite links.
-        let masked = super::HIDE_INVITES.load(std::sync::atomic::Ordering::Relaxed).then(|| mask_invites(text));
-        let text = masked.as_deref().unwrap_or(text);
-        // Parsed once per message and content, then lent to every frame (see
-        // `super::chat_cache`).
-        let cached = self.chat_cache.borrow_mut().blocks(m.id, text);
+        let cached = self.parsed(m, text);
         // FakeNitro: its links drawn as the emoji (kept until the end, for
         // their tooltips). Its view is laid over a copy of the cached blocks,
         // which stay as parsed.
@@ -6709,18 +6713,26 @@ impl RustCord {
         }
     }
 
+    /// `text` of `m` as blocks: parsed once per message and content, then lent
+    /// to every frame (see `super::chat_cache`).
+    fn parsed(&self, m: &Message, text: &str) -> std::rc::Rc<Vec<Block>> {
+        // Streamer Mode → Hide invite links.
+        let masked = super::HIDE_INVITES.load(std::sync::atomic::Ordering::Relaxed).then(|| mask_invites(text));
+        self.chat_cache.borrow_mut().blocks(m.id, masked.as_deref().unwrap_or(text))
+    }
+
     /// How wide `text` would be on unbroken lines (its widest line), as
     /// [`Self::render_markdown_with`] draws it: what CSS calls max-content.
     /// Embeds size their field columns with it.
     pub(super) fn markdown_width(&self, ui: &Ui, m: &Message, text: &str, base: f32, strong: bool) -> f32 {
         let emoji = if base < text_px() { (base * 9.0 / 7.0).round() } else { (base * 1.375).round() };
         let mut widest: f32 = 0.0;
-        for block in markdown::parse(text) {
+        for block in self.parsed(m, text).iter() {
             let Block::Line { kind, quote, inlines } = block else { return f32::INFINITY };
             let indent = match kind {
-                LineKind::Bullet(d) | LineKind::Numbered(_, d) => 16.0 * (d as f32 + 1.0),
+                LineKind::Bullet(d) | LineKind::Numbered(_, d) => 16.0 * (*d as f32 + 1.0),
                 _ => 0.0,
-            } + if quote { 16.0 } else { 0.0 };
+            } + if *quote { 16.0 } else { 0.0 };
             let size = match kind {
                 LineKind::Heading(1) => 24.0,
                 LineKind::Heading(2) => 20.0,
@@ -7368,6 +7380,9 @@ impl RustCord {
                         emoji_at = row.emoji_at;
                         expr_buttons = row.emoji_button;
                         command_send = row.send;
+                        if let Some(text) = row.text {
+                            draft = text;
+                        }
                         return row.edit;
                     }
                     // "+" upload button: a plain 20 px plus in a 32 px button, 12 px in.

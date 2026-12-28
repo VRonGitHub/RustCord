@@ -173,10 +173,7 @@ impl RustCord {
             return false;
         }
         let content = self.outgoing_text(text, channel);
-        // (A reply started in the full window isn't shown here, so it stays there.)
-        let reply = self.reply.take();
-        self.send_prepared(channel, content, Some(Vec::new()), None);
-        self.reply = reply;
+        self.send_beside_box(channel, content);
         true
     }
 

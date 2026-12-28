@@ -297,6 +297,11 @@ pub fn gif_categories_path() -> String {
     gif_path(GifList::FirstPage, &gif_locale())
 }
 
+/// What Discord web asks when "/gif" is filled in: twenty GIFs, as pictures.
+pub fn gif_command_path(query: &str) -> String {
+    format!("/gifs/search?q={}&media_format=webp&locale={}&limit=20", url_encode(query), url_encode(&gif_locale()))
+}
+
 /// The lists the GIF picker asks Discord for.
 enum GifList<'a> {
     /// Categories and the "Trending GIFs" tile's clip.

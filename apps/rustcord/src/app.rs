@@ -10,7 +10,7 @@ use crate::ui::lock_window::{LockWindow, Risky, Why};
 use discord::gateway::GatewayEvent;
 use discord::http::{ProfileAsk, ProfilePlace};
 use discord::model::{
-    AllowedMentions, Id, LocalMeta, Message, MessageReference, OutgoingMessage, ReactionEmoji,
+    channel_kind, AllowedMentions, Channel, Id, LocalMeta, Message, MessageReference, OutgoingMessage, ReactionEmoji,
 };
 use eframe::egui::{self, Pos2};
 use rencord::theme::Translation;
@@ -1017,8 +1017,6 @@ pub struct RustCord {
     /// "Remove Friend" picked on a profile, waiting for its confirmation:
     /// (who, their username).
     pub remove_friend: Option<(Id, String)>,
-    /// "Invite to Server" picked there: (channel the invite is for, who gets it).
-    pub profile_invites: Vec<(Id, Id)>,
     /// The in-game overlay (User Settings > Game Overlay); nothing runs
     /// while it is off or no game is in front.
     pub overlay: crate::overlay::Overlay,
@@ -1516,7 +1514,6 @@ impl RustCord {
             tag_picker: None,
             profile_more: None,
             remove_friend: None,
-            profile_invites: Vec::new(),
         };
 
         crate::ui::sidebar::keep_selections(&app.ctx, &app.last_channel);
@@ -2326,6 +2323,7 @@ impl RustCord {
         self.relationship_busy.clear();
         self.relationship_undo.clear();
         self.poll_undo.clear();
+        self.reopening.clear();
         self.settings_retry = None;
         // (A join Discord stopped was this account's, and so was the rest.)
         self.invites.stopped_at = None;
@@ -2616,10 +2614,10 @@ impl RustCord {
                 self.toast(crate::i18n::trf("Couldn't update reaction: {e}", &[("e", &error)]), true);
             }
             Event::MessageChanged { channel, msg, deleted, error } => self.message_changed(channel, msg, deleted, error),
-            Event::Search { query, filters, result, channels } => {
+            Event::Search { place, query, filters, result, channels } => {
                 self.store.learn_found(channels);
-                // Only the page and order asked last.
-                if self.search.as_ref().is_some_and(|s| s.0 == query) && self.search_sent.as_ref().is_none_or(|s| s.filters == filters) {
+                // Only the page and order asked last, where it was asked.
+                if self.search.as_ref().is_some_and(|s| s.0 == query) && self.search_sent.as_ref().is_none_or(|s| s.place() == place && s.filters == filters) {
                     if let (Some(sent), Ok((total, _))) = (self.search_sent.as_mut(), &result) {
                         sent.total = Some(*total);
                     }
@@ -2629,7 +2627,7 @@ impl RustCord {
                     self.ask_listed_scans(&listed);
                 } else {
                     // Its server or DM was left while it was on its way.
-                    self.search_result_left(query, &filters, result);
+                    self.search_result_left(place, query, &filters, result);
                 }
             }
             Event::Info(text) => self.toast(text, false),
@@ -2646,10 +2644,9 @@ impl RustCord {
             }
             // Shown under the Add Friend field, like Discord's form.
             Event::FriendRequest(r) => self.friend_request_result(r),
-            Event::Invite { channel, result } => {
+            Event::Invite { channel, to, result } => {
                 // One asked for from a profile's "Invite to Server" goes to them.
-                if let Some(at) = self.profile_invites.iter().position(|(c, _)| *c == channel) {
-                    let (_, user) = self.profile_invites.remove(at);
+                if let Some(user) = to {
                     self.send_profile_invite(user, result);
                 } else {
                     match self.invite.as_mut().filter(|m| m.channel == channel) {
@@ -2664,7 +2661,7 @@ impl RustCord {
             }
             Event::Ignored { user, on, result } => match result {
                 Ok(()) => {
-                    let known = self.store.relationships.entry(user).or_insert_with(|| discord::model::Relationship { id: user, kind: 0, user_ignored: false, nickname: None, user: None, since: None });
+                    let known = self.store.relationships.entry(user).or_insert_with(|| discord::model::Relationship { id: user, ..Default::default() });
                     known.user_ignored = on;
                     self.voice_warning_watch();
                     let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_default();
@@ -3117,7 +3114,7 @@ impl RustCord {
                     self.store.upsert_channel(&d);
                 }
                 if d["guild_id"].is_null() { self.history_contacts(false); }
-                if d["type"].as_u64() == Some(u64::from(discord::model::channel_kind::GROUP_DM)) {
+                if d["type"].as_u64() == Some(u64::from(channel_kind::GROUP_DM)) {
                     self.social_check();
                 }
             }
@@ -3125,6 +3122,9 @@ impl RustCord {
             // archived (Favorites' pruning).
             "THREAD_CREATE" | "THREAD_UPDATE" => {
                 self.store.upsert_channel(&d);
+                if name == "THREAD_CREATE" {
+                    self.store.post_made(&d);
+                }
                 if let Some(id) = Id::from_value(&d["id"]) {
                     if name == "THREAD_CREATE" && d["newly_created"] == true {
                         self.forum.post_created(Id::from_value(&d["parent_id"]), id);
@@ -3756,8 +3756,8 @@ impl RustCord {
         }
         if was_open {
             let thread_parent = parent_id.filter(|p| {
-                removed_kind.is_none_or(discord::model::channel_kind::is_thread)
-                    && self.store.channels.get(p).is_some_and(|c| c.kind != discord::model::channel_kind::GUILD_CATEGORY)
+                removed_kind.is_none_or(channel_kind::is_thread)
+                    && self.store.channels.get(p).is_some_and(|c| c.kind != channel_kind::GUILD_CATEGORY)
             });
             if let Some(parent) = thread_parent {
                 self.select_channel(Some(parent));
@@ -3854,7 +3854,7 @@ impl RustCord {
                     return;
                 }
                 let found = channel.and_then(|c| {
-                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || discord::model::channel_kind::is_forum(ch.kind) || discord::model::channel_kind::is_voice(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
+                    g.1.iter().copied().find(|id| self.store.channels.get(id).is_some_and(|ch| (ch.kind == 0 || channel_kind::is_forum(ch.kind) || channel_kind::is_voice(ch.kind)) && ch.name.as_deref().is_some_and(|n| n.to_lowercase().contains(c))))
                 });
                 if let Some(id) = found {
                     self.select_channel(Some(id));
@@ -3883,7 +3883,7 @@ impl RustCord {
             let name = name.to_lowercase();
             let pick = self.store.dm_list().iter().copied().find(|id| {
                 self.store.channels.get(id).is_some_and(|c| {
-                    c.kind == discord::model::channel_kind::DM && c.recipients.first().is_some_and(|u| u.username.to_lowercase().contains(&name))
+                    c.kind == channel_kind::DM && c.recipients.first().is_some_and(|u| u.username.to_lowercase().contains(&name))
                 })
             });
             self.current_guild = None;
@@ -3973,7 +3973,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             // unless it's clicked, and the demo refuses to).
             "voice-notice" => {
                 let me = self.store.me_id().map_or(0, |m| m.0);
-                let first = self.store.channels.values().find(|c| c.kind == discord::model::channel_kind::GUILD_VOICE).map(|c| c.id.0);
+                let first = self.store.channels.values().find(|c| c.kind == channel_kind::GUILD_VOICE).map(|c| c.id.0);
                 self.last_call = first.map(|channel| crate::ui::voice_notice::LastCall { user: me, channel });
                 return;
             }
@@ -4283,7 +4283,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         let dms: Vec<Id> = self.store.dm_list().to_vec();
         let pick = dms.into_iter().find(|id| {
             let Some(c) = self.store.channels.get(id) else { return false };
-            let Some(u) = c.recipients.first().filter(|_| c.kind == discord::model::channel_kind::DM) else { return false };
+            let Some(u) = c.recipients.first().filter(|_| c.kind == channel_kind::DM) else { return false };
             match dev.as_str() {
                 "dm-system" => u.system,
                 "dm-game" => self.store.presences.get(&u.id).is_some_and(|p| p.game().is_some()),
@@ -4324,7 +4324,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             return None;
         }
         let c = self.store.channels.get(&self.current_channel?)?;
-        (c.kind == discord::model::channel_kind::DM).then(|| c.recipients.first().cloned()).flatten()
+        (c.kind == channel_kind::DM).then(|| c.recipients.first().cloned()).flatten()
     }
 
     // ---- RustCord registry (the RustCord badge) ---------------------------------
@@ -4749,7 +4749,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// yours, nor one on screen (the popout, the full profile, the open DM's
     /// side panel), which would not ask for it again.
     fn trim_profiles(&mut self) {
-        let dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| c.kind == discord::model::channel_kind::DM).and_then(|c| c.recipients.first()).map(|u| u.id);
+        let dm = self.current_channel.and_then(|c| self.store.channels.get(&c)).filter(|c| c.kind == channel_kind::DM).and_then(|c| c.recipients.first()).map(|u| u.id);
         let shown = [self.store.me_id(), self.profile.as_ref().map(|p| p.user.id), self.full_profile.as_ref().map(|p| p.user.id), dm];
         let mut turns = self.profile_order.len();
         while self.profiles.len() > PROFILES_KEPT && turns > 0 {
@@ -4807,7 +4807,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     fn unread_snapshot(&self, ch: Id) -> Option<NewSince> {
         let last_read = self.store.read_states.get(&ch)?.last_read?;
         // (Muted or not: Discord marks what is new in either.)
-        self.store.channels.get(&ch).is_some_and(|c| self.store.has_news(c, None)).then_some(NewSince { channel: ch, last_read, bar: true })
+        self.store.channels.get(&ch).is_some_and(|c| channel_kind::is_text(c.kind) && self.store.has_news(c, None)).then_some(NewSince { channel: ch, last_read, bar: true })
     }
 
     /// Messages arriving in the open channel while RustCord isn't focused:
@@ -4855,17 +4855,28 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
                 self.send_read_mark(ch, false);
             }
         }
+        // A forum is read by looking at it.
+        let forum = |c: &Channel| channel_kind::is_forum(c.kind) && !self.store.is_hidden(c);
+        if let Some(ch) = self.current_channel.filter(|ch| self.store.channels.get(ch).is_some_and(forum) && self.facing(*ch)) {
+            let first = std::mem::take(&mut self.store.forum_fresh);
+            self.send_read_mark(ch, first);
+        }
+    }
+
+    /// Whether you are looking at `ch`: it is open, with RustCord in front.
+    fn facing(&self, ch: Id) -> bool {
+        // (Not while onboarding hides the chat.)
+        self.screen == Screen::Main && (self.current_channel == Some(ch) || self.split_thread() == Some(ch)) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat()
     }
 
     /// Whether what arrives in `ch` is read as it comes: the chat is open,
     /// down at its newest message, with RustCord in front. Not after "Mark
     /// Unread".
     fn reading(&self, ch: Id) -> bool {
-        // (Not while onboarding hides the chat.)
-        if self.screen != Screen::Main || (self.current_channel != Some(ch) && self.split_thread() != Some(ch)) || !self.ctx.input(|i| i.focused) || self.onboarding_covers_chat() {
+        if !self.facing(ch) {
             return false;
         }
-        // (Nor while reading history a jump left short of the newest message.)
+        // (Not while reading history a jump left short of the newest message.)
         if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
             return false;
         }
@@ -4877,17 +4888,27 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// `ch` is read up to its newest message: shown at once, and Discord is
     /// told a little later, as its web client does (see [`Command::Ack`]).
     fn send_read_mark(&mut self, ch: Id, at_once: bool) {
-        let Some(mark) = self.store.mark_read(ch) else { return };
+        // (A forum is read up to now, whichever post was the last.)
+        let forum = self.store.channels.get(&ch).is_some_and(|c| channel_kind::is_forum(c.kind));
+        let mark = if forum { self.store.mark_forum_read(ch, Id::from_timestamp_ms(now_ms())) } else { self.store.mark_read(ch) };
+        let Some(mark) = mark else { return };
+        self.tell_read(ch, mark, at_once);
+        // With the last of a forum's new posts the forum is read as well.
+        if let Some(forum) = self.store.forum_done(ch) {
+            if let Some(mark) = self.store.mark_read(forum) {
+                self.tell_read(forum, mark, false);
+            }
+        }
+    }
+
+    fn tell_read(&mut self, ch: Id, mark: crate::store::ReadMark, at_once: bool) {
         let open = self.current_channel == Some(ch) || self.split_thread() == Some(ch);
         let viewed = match mark.viewed {
             0 if open => Some(discord::http::viewed_day(now_ms())),
             0 => None,
             day => Some(day),
         };
-        // (A forum's "Mark As Read" says up to now, whichever post was the last.)
-        let forum = self.store.channels.get(&ch).is_some_and(|c| matches!(c.kind, discord::model::channel_kind::GUILD_FORUM | discord::model::channel_kind::GUILD_MEDIA));
-        let msg = if forum && at_once { Id::from_timestamp_ms(now_ms()) } else { mark.msg };
-        self.backend.send(Command::Ack { channel: ch, msg, viewed, flags: mark.flags, at_once: at_once || mark.mentioned });
+        self.backend.send(Command::Ack { channel: ch, msg: mark.msg, viewed, flags: mark.flags, at_once: at_once || mark.mentioned });
     }
 
     /// Request history for a channel if it's not loaded (or stale).
@@ -5087,6 +5108,15 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         self.send_prepared_with(channel, content, uploads, used, None);
     }
 
+    /// Text written elsewhere than in the message box (a notification, the
+    /// overlay, Game Mode): the box keeps its files, the message it replies to
+    /// and its /tts.
+    pub(crate) fn send_beside_box(&mut self, channel: Id, content: String) {
+        let (reply, tts) = (self.reply.take(), self.tts_next.take());
+        self.send_prepared(channel, content, Some(Vec::new()), None);
+        (self.reply, self.tts_next) = (reply, tts);
+    }
+
     /// [`send_prepared`](Self::send_prepared), or with `voice` a voice message: no text,
     /// Discord's voice message flag, and the one upload (the recording) described.
     pub fn send_prepared_with(&mut self, channel: Id, content: String, uploads: Option<Vec<discord::model::Upload>>, used: Option<Vec<String>>, voice: Option<discord::model::VoiceMessageMeta>) {
@@ -5102,10 +5132,11 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             self.new_since = None;
         }
         self.scroll_to_present(channel);
-        self.start_slowmode(channel);
         let nonce = new_nonce();
         let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let Some((out, reply)) = self.written(channel, content, uploads, voice, nonce) else { return };
+        // (Not for one that doesn't go out, such as "@silent" and nothing else.)
+        self.start_slowmode(channel);
         let uploading = out.uploads.len();
 
         let referenced = reply
@@ -6805,7 +6836,9 @@ impl eframe::App for RustCord {
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
         // (What the channel list follows besides the server itself.)
         if self.store.open_channel != self.current_channel || self.store.all_voice != self.voice_all_shown {
-            self.store.open_channel = self.current_channel;
+            if self.store.open_channel != self.current_channel {
+                self.store.channel_opened(self.current_channel);
+            }
             self.store.all_voice.clone_from(&self.voice_all_shown);
             self.store.version += 1;
         }

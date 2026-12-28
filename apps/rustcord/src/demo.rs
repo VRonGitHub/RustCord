@@ -46,6 +46,8 @@ const G_APPLIED: u64 = 30;
 const C_VEN_CAT: u64 = 21;
 const C_VEN_CHAT: u64 = 22;
 const C_THEMES: u64 = 23;
+/// An announcement channel ("Follow" in its header).
+const C_VEN_NEWS: u64 = 26;
 const C_MOD_ONLY: u64 = 24;
 /// A voice channel you see but can't join.
 const C_STAFF_VOICE: u64 = 25;
@@ -239,7 +241,7 @@ fn reaction_event(name: &str, channel: Id, msg: Id, user: u64, emoji: &str) -> (
 fn guild_of(channel: u64) -> Option<u64> {
     match channel {
         11..=19 | T_LIFETIMES => Some(G_RUST),
-        21..=24 => Some(G_VEN),
+        21..=24 | C_VEN_NEWS => Some(G_VEN),
         _ => None,
     }
 }
@@ -913,12 +915,13 @@ fn demo_ready() -> Value {
                     "status": 2, "privacy_level": 2, "entity_type": 3, "entity_metadata": { "location": "#plugins" },
                 }],
                 // A Community server (Discord's house badge before its name).
-                "features": ["COMMUNITY"],
+                "features": ["COMMUNITY", "NEWS"],
                 "roles": roles_json(G_VEN),
                 "channels": [
                     chan(C_VEN_CAT, 4, "Chat", None, 0),
                     chan(C_VEN_CHAT, 0, "chat", Some(C_VEN_CAT), 0),
                     chan(C_THEMES, 0, "themes", Some(C_VEN_CAT), 1),
+                    chan(C_VEN_NEWS, 5, "announcements", Some(C_VEN_CAT), 2),
                     mod_only,
                     staff_voice,
                 ],
@@ -943,6 +946,8 @@ fn demo_ready() -> Value {
         "read_state": [
             { "id": C_RENCORD.to_string(), "last_message_id": "1", "mention_count": 2 },
             { "id": DM_GROUP.to_string(), "last_message_id": "1", "mention_count": 1 },
+            // (Between #ideas' two posts: one of them is new.)
+            { "id": C_IDEAS.to_string(), "last_message_id": Id::from_timestamp_ms(history_now() - 5_400_000).to_string(), "mention_count": 0 },
         ],
         "presences": [
             { "user": { "id": FERRIS.to_string() }, "status": "online", "activities": [
@@ -956,6 +961,11 @@ fn demo_ready() -> Value {
             { "id": CLIPPY.to_string(), "type": 1, "user": user(CLIPPY) },
             { "id": CORRO.to_string(), "type": 3, "user": user(CORRO) },
             { "id": BLOCKED.to_string(), "type": 2, "user": user(BLOCKED) },
+            // Two of Discord's "Other requests".
+            { "id": "900000000000000601", "type": 3, "is_spam_request": true, "since": "2026-12-26T09:00:00+00:00",
+              "user": { "id": "900000000000000601", "username": "free.nitro.4u", "global_name": "FREE NITRO" } },
+            { "id": "900000000000000602", "type": 3, "user_ignored": true, "since": "2026-12-20T09:00:00+00:00",
+              "user": { "id": "900000000000000602", "username": "semicolon.fan", "global_name": "Semicolon Fan" } },
         ],
         "friend_suggestion_count": 1,
         "sessions": [{ "session_id": "all", "status": "online" }],
@@ -1614,6 +1624,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 em.emit(Event::Settings(demo_settings()));
                 em.emit(Event::Gateway(GatewayEvent::Connected));
                 dispatch(&em, "READY", ready());
+                dispatch(&em, "THREAD_LIST_SYNC", json!({ "guild_id": G_RUST.to_string(), "threads": forum_posts()["threads"], "members": [] }));
                 if !started {
                     started = true;
                     tokio::spawn(live_script(em.clone(), ids.clone(), state.clone()));
@@ -1835,7 +1846,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let total = hits.len() as u64;
                 let page: Vec<Message> = hits.into_iter().skip(filters.offset as usize).take(discord::http::SEARCH_PAGE as usize).collect();
                 let channels = found_channels(&page);
-                em.emit(Event::Search { query, filters, result: Ok((total, page)), channels });
+                em.emit(Event::Search { place: crate::backend::search_place(guild, channel, dms), query, filters, result: Ok((total, page)), channels });
             }
             Command::SearchMembers { guild, query, limit } if !blank() => {
                 let named = |m: &&Value| [&m["user"]["username"], &m["user"]["global_name"], &m["nick"]].iter().any(|n| n.as_str().is_some_and(|n| n.to_lowercase().starts_with(&query.to_lowercase())));
@@ -1940,7 +1951,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     em.emit(Event::GiftClaimed { code, result });
                 });
             }
-            Command::CreateInvite { channel, .. } => em.emit(Event::Invite { channel, result: Ok("https://discord.gg/rustcord-demo".into()) }),
+            Command::CreateInvite { channel, to, .. } => em.emit(Event::Invite { channel, to, result: Ok("https://discord.gg/rustcord-demo".into()) }),
             Command::SendInvite { user, .. } => em.emit(Event::InviteSent { user, result: Ok(()) }),
             Command::Ignore { user, on, .. } => em.emit(Event::Ignored { user, on, result: Ok(()) }),
             Command::Block { tag, .. } => em.emit(Event::Api { tag, result: Ok(Value::Null) }),
@@ -2213,6 +2224,23 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::Api { tag, path, .. } if path.starts_with("/users/@me/scheduled-messages/") => em.emit(Event::Api { tag, result: Ok(json!({})) }),
             // The sticker popout's lookups (#stickers).
+            // "/gif": the same few GIFs for whatever was typed (none for "nothing").
+            Command::Api { tag, path, .. } if path.starts_with("/gifs/search?") => {
+                let em = em.clone();
+                tokio::spawn(async move {
+                    sleep(Duration::from_millis(600)).await;
+                    let gifs = [("xT9IgG50Fb7Mi0prBC", 480, 270), ("JIX9t2j0ZTN9S", 500, 380), ("3oriO0OEd9QIDdllqo", 480, 480), ("l0MYt5jPR6QX5pnqM", 480, 266), ("26ufdipQqU2lhNA4g", 480, 270), ("5VKbvrjxpVJCM", 250, 250)];
+                    let found: Vec<Value> = gifs
+                        .iter()
+                        .filter(|_| !path.contains("q=nothing"))
+                        .map(|(id, w, h)| {
+                            let file = |name: &str| format!("https://media.giphy.com/media/{id}/{name}");
+                            json!({ "id": id, "title": "", "url": format!("https://giphy.com/gifs/{id}"), "src": file("giphy.webp"), "gif_src": file("giphy.gif"), "preview": file("giphy_s.gif"), "width": w, "height": h })
+                        })
+                        .collect();
+                    em.emit(Event::Api { tag, result: Ok(json!(found)) });
+                });
+            }
             Command::Api { tag, path, .. } if path.starts_with("/stickers/") || path.starts_with("/sticker-packs?") => {
                 em.emit(Event::Api { tag, result: sticker_api(&path) });
             }

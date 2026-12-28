@@ -828,7 +828,7 @@ mod linux {
             ("default", _) => return Some(TrayAction::Notification(target)),
             ("read", Some(o)) => (o.message, MessagePick::Read),
             ("react", Some(Offers { message, react: Some(emoji), .. })) => (message, MessagePick::React(emoji)),
-            ("inline-reply", Some(o)) => (o.message, MessagePick::Reply(answer?)),
+            ("inline-reply", Some(o)) if o.reply => (o.message, MessagePick::Reply(answer?)),
             _ => return None,
         };
         Some(TrayAction::Message { target: target?, message, pick })
@@ -861,6 +861,8 @@ mod linux {
         let connection = connection().await?;
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
+            .sender("org.freedesktop.Notifications")?
+            .path("/org/freedesktop/Notifications")?
             .interface("org.freedesktop.Notifications")?
             .build();
         let mut signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;

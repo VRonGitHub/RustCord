@@ -647,6 +647,26 @@ pub(super) fn paint_sticker(ui: &Ui, rect: egui::Rect, id: discord::model::Id, f
     }
 }
 
+/// A sticker in a list above the message box, as Discord draws it: the 40 px
+/// sticker (playing while highlighted), its name and what it matched, and its
+/// server or pack on the right.
+pub(super) fn paint_sticker_hit(ui: &Ui, p: &egui::Painter, t: &Theme, row: Rect, s: &StickerHit, highlighted: bool) {
+    let small = FontId::proportional(12.0);
+    let mid = row.center().y;
+    let pic = Rect::from_min_size(pos2(row.left() + 8.0, mid - 20.0), vec2(40.0, 40.0));
+    paint_sticker(ui, pic, s.id, s.format, highlighted && super::sticker_animation() != 2, None);
+    let x = pic.right() + 8.0;
+    let from = p.layout_no_wrap(s.from.clone(), small.clone(), t.interactive_normal);
+    let name_clip = Rect::from_min_max(row.min, pos2((row.right() - 8.0 - from.size().x - 16.0).max(x + 40.0), row.bottom()));
+    let np = p.with_clip_rect(name_clip);
+    let name_y = if s.similar.is_some() { mid - 7.0 } else { mid };
+    np.text(pos2(x, name_y), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), t.header_primary);
+    if let Some(similar) = &s.similar {
+        np.text(pos2(x, mid + 11.0), Align2::LEFT_CENTER, crate::i18n::trf("Similar to: {queryMatch}", &[("queryMatch", similar)]), small, t.interactive_normal);
+    }
+    p.with_clip_rect(row).galley(pos2(row.right() - 8.0 - from.size().x, mid - from.size().y / 2.0), from, t.interactive_normal);
+}
+
 // ---- poster frames (GIF / MP4 first frames) ---------------------------------
 
 const POSTER: &str = "#rcposter";
@@ -778,6 +798,7 @@ impl ImageLoader for Posters {
 
 /// A sticker the ":" list offers: its server's or pack's name, and the
 /// text it matched when that isn't its name ("Similar to: …").
+#[derive(Clone)]
 pub(super) struct StickerHit {
     pub id: Id,
     pub name: String,
@@ -852,19 +873,19 @@ impl EmojiItem {
 }
 
 /// A GIF in a grid.
-struct Tile {
+pub(super) struct Tile {
     /// What gets sent.
-    send: String,
-    still: String,
+    pub(super) send: String,
+    pub(super) still: String,
     /// The animation's key (`<file>#anim`).
-    moving: String,
-    w: f32,
-    h: f32,
+    pub(super) moving: String,
+    pub(super) w: f32,
+    pub(super) h: f32,
     fav: FavoriteGif,
 }
 
 impl Tile {
-    fn from_gif(g: &Gif) -> Self {
+    pub(super) fn from_gif(g: &Gif) -> Self {
         let picture = g.gif_src.as_deref().filter(|p| !p.is_empty() && !crate::video::clips_play());
         let src = picture.unwrap_or_else(|| g.animated()).to_string();
         // Without a still from Discord, the tile shows the clip's first frame
@@ -927,7 +948,7 @@ const HOVER_SETTLE: f64 = 0.14;
 /// (see [`crate::video::thumb_key`]). A clip not started yet waits while the
 /// grid scrolls, so flinging past fifty tiles doesn't decode fifty clips.
 /// Every clip asked for goes into `played`, to be let go with the picker.
-fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut Vec<String>) -> Option<String> {
+pub(super) fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, played: &mut Vec<String>) -> Option<String> {
     let ppp = ui.ctx().pixels_per_point();
     let key = crate::video::thumb_key(moving, rect.width() * ppp, rect.height() * ppp);
     if scrolling && !crate::video::known(&key) {

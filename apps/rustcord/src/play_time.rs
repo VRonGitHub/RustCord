@@ -139,6 +139,8 @@ const REPORT_LATE: i64 = REPORT_EVERY + 5 * 60 * 1000;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Session {
+    /// The account that told it.
+    account: u64,
     application_id: String,
     exe_path: String,
     /// Until when its time was told (Unix ms); None after a failed request.
@@ -168,18 +170,24 @@ pub struct Reports {
 }
 
 impl Reports {
-    /// The `POST /activities` bodies due now, each with its game's ID. `around`
-    /// is only asked when there are some.
-    pub fn due(&mut self, playing: Option<&Playing>, now: i64, around: impl Fn() -> Around) -> Vec<(String, Value)> {
+    /// The `POST /activities` bodies `account` is to send now, each with its
+    /// game's ID. `around` is only asked when there are some.
+    pub fn due(&mut self, account: u64, playing: Option<&Playing>, now: i64, around: impl Fn() -> Around) -> Vec<(String, Value)> {
         let first = !std::mem::replace(&mut self.read, true);
         if first {
             self.open = read(REPORTS_FILE);
         }
-        self.step(playing, now, first, around).inspect(|_| write(REPORTS_FILE, &self.open)).unwrap_or_default()
+        self.step(account, playing, now, first, around).inspect(|_| write(REPORTS_FILE, &self.open)).unwrap_or_default()
+    }
+
+    /// Drops what another account told: that isn't this one's to go on with.
+    fn only(&mut self, account: u64) {
+        self.open.retain(|s| s.account == account);
     }
 
     /// [`Self::due`] without its file: None when there is nothing to tell.
-    fn step(&mut self, playing: Option<&Playing>, now: i64, first: bool, around: impl Fn() -> Around) -> Option<Vec<(String, Value)>> {
+    fn step(&mut self, account: u64, playing: Option<&Playing>, now: i64, first: bool, around: impl Fn() -> Around) -> Option<Vec<(String, Value)>> {
+        self.only(account);
         let game = playing.and_then(|p| Some((p.application_id.as_deref()?, p)));
         let runs = |s: &Session| game.is_some_and(|(id, _)| s.application_id == id);
         let new = game.filter(|(id, _)| !self.open.iter().any(|s| s.application_id == *id));
@@ -202,7 +210,7 @@ impl Reports {
         });
         out.extend(self.open.iter_mut().filter(|s| now - s.sent >= REPORT_EVERY).map(|s| s.report(now, false, &around)));
         if let Some((id, p)) = new {
-            let mut session = Session { application_id: id.to_string(), exe_path: p.exe_path.clone(), told: Some(now), ..Default::default() };
+            let mut session = Session { account, application_id: id.to_string(), exe_path: p.exe_path.clone(), told: Some(now), ..Default::default() };
             out.push(session.report(now, false, &around));
             self.open.push(session);
         }
@@ -226,7 +234,8 @@ impl Reports {
     }
 
     /// Switched off: the ones running are closed.
-    pub fn stop(&mut self, now: i64, around: impl Fn() -> Around) -> Vec<(String, Value)> {
+    pub fn stop(&mut self, account: u64, now: i64, around: impl Fn() -> Around) -> Vec<(String, Value)> {
+        self.only(account);
         let open = std::mem::take(self).open;
         if open.is_empty() {
             return Vec::new();
@@ -348,28 +357,33 @@ mod tests {
         let around = || Around { share: true, voice_channel: None, session: Some("s".into()) };
         let solo = game(Some("1"), "solo");
         let mut reports = Reports { read: true, ..Default::default() };
-        assert_eq!(reports.step(None, 0, false, around), None);
-        assert_eq!(reports.step(Some(&game(None, "by-hand")), 0, false, around), None, "Discord doesn't know it");
+        assert_eq!(reports.step(7, None, 0, false, around), None);
+        assert_eq!(reports.step(7, Some(&game(None, "by-hand")), 0, false, around), None, "Discord doesn't know it");
         let brief = |r: Option<Vec<(String, Value)>>| {
             r.map(|all| all.iter().map(|(id, b)| (id.clone(), b["duration"].as_i64(), b["closed"].as_bool(), b["token"].as_str().map(String::from))).collect::<Vec<_>>())
         };
-        let start = reports.step(Some(&solo), 1000, false, around).expect("a report");
+        let start = reports.step(7, Some(&solo), 1000, false, around).expect("a report");
         assert_eq!(
             start[0].1,
             json!({"application_id": "1", "token": null, "duration": 0, "share_activity": true, "distributor": null, "closed": false, "exePath": "bin/solo.exe", "voice_channel_id": null, "session_id": "s", "media_session_id": null})
         );
         reports.answered("1", &Ok(json!({ "token": "t1" })));
-        assert_eq!(reports.step(Some(&solo), 1000 + 29 * MINUTE, false, around), None);
-        let half = brief(reports.step(Some(&solo), 1000 + 30 * MINUTE, false, around));
+        assert_eq!(reports.step(7, Some(&solo), 1000 + 29 * MINUTE, false, around), None);
+        let half = brief(reports.step(7, Some(&solo), 1000 + 30 * MINUTE, false, around));
         assert_eq!(half, Some(vec![("1".into(), Some(1800), Some(false), Some("t1".into()))]));
         // It failed: the next one starts counting afresh.
         reports.answered("1", &Err("no connection".into()));
-        let failed = brief(reports.step(Some(&solo), 1000 + 60 * MINUTE, false, around));
+        let failed = brief(reports.step(7, Some(&solo), 1000 + 60 * MINUTE, false, around));
         assert_eq!(failed, Some(vec![("1".into(), Some(0), Some(false), None)]));
         reports.answered("1", &Ok(json!({ "token": "t2" })));
         // Another game takes its place.
-        let next = brief(reports.step(Some(&game(Some("2"), "deep")), 1000 + 70 * MINUTE, false, around));
+        let next = brief(reports.step(7, Some(&game(Some("2"), "deep")), 1000 + 70 * MINUTE, false, around));
         assert_eq!(next, Some(vec![("1".into(), Some(600), Some(true), Some("t2".into())), ("2".into(), Some(0), Some(false), None)]));
+        // Another account: it starts anew there, with nothing of the first one's.
+        reports.answered("2", &Ok(json!({ "token": "t3" })));
+        let other = brief(reports.step(8, Some(&game(Some("2"), "deep")), 1000 + 71 * MINUTE, false, around));
+        assert_eq!(other, Some(vec![("2".into(), Some(0), Some(false), None)]));
+        assert_eq!(brief(reports.step(7, None, 1000 + 72 * MINUTE, false, around)), None, "nor does the first one end it");
     }
 
     /// Games left from RustCord's last run are told once more (a long gap
@@ -377,16 +391,16 @@ mod tests {
     #[test]
     fn sessions_from_before_are_picked_up() {
         let around = || Around { share: false, voice_channel: Some("5".into()), session: None };
-        let kept = |id: &str, told| Session { application_id: id.into(), told: Some(told), token: Some(format!("t{id}")), ..Default::default() };
+        let kept = |id: &str, told| Session { account: 7, application_id: id.into(), told: Some(told), token: Some(format!("t{id}")), ..Default::default() };
         let now = 100 * 60_000;
         let mut reports = Reports { open: vec![kept("1", now - 10 * 60_000), kept("2", 0)], read: true };
-        let told = reports.step(Some(&game(Some("1"), "solo")), now, true, around).expect("reports");
+        let told = reports.step(7, Some(&game(Some("1"), "solo")), now, true, around).expect("reports");
         let durations: Vec<_> = told.iter().map(|(id, b)| (id.as_str(), b["duration"].as_i64(), b["closed"].as_bool())).collect();
         assert_eq!(durations, [("1", Some(600), Some(false)), ("2", Some(0), Some(false))]);
         assert_eq!(told[0].1["voice_channel_id"], "5");
         assert_eq!(reports.open.iter().map(|s| s.application_id.as_str()).collect::<Vec<_>>(), ["1"]);
-        let closed = reports.stop(now + 60_000, around);
+        let closed = reports.stop(7, now + 60_000, around);
         assert_eq!((closed.len(), &closed[0].1["closed"], &closed[0].1["duration"]), (1, &json!(true), &json!(60)));
-        assert!(reports.open.is_empty() && reports.stop(now, around).is_empty());
+        assert!(reports.open.is_empty() && reports.stop(7, now, around).is_empty());
     }
 }

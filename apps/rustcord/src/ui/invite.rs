@@ -106,7 +106,7 @@ impl RustCord {
             opened_frame: self.ctx.cumulative_pass_nr(),
         };
         let invite = InviteRequest::Window { max_age: m.max_age, max_uses: m.max_uses, temporary: m.temporary, opening: true };
-        self.backend.send(Command::CreateInvite { channel, invite, location: source });
+        self.backend.send(Command::CreateInvite { channel, to: None, invite, location: source });
         self.invite = Some(m);
         // Discord orders the list by who you talk to most (its user affinities).
         self.api_get_once(AFFINITIES, "/users/@me/affinities/v2/users");
@@ -402,7 +402,7 @@ impl RustCord {
             m.copied = None;
             m.sent.clear();
             let invite = InviteRequest::Window { max_age, max_uses, temporary, opening: false };
-            self.backend.send(Command::CreateInvite { channel: m.channel, invite, location: m.source });
+            self.backend.send(Command::CreateInvite { channel: m.channel, to: None, invite, location: m.source });
         }
         if !close {
             self.invite = Some(m);

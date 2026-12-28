@@ -368,6 +368,8 @@ struct Card<'a> {
     /// When the post was made, as the gallery card says it.
     posted: String,
     unread: bool,
+    /// Made since you last looked at the forum.
+    new: bool,
     pinned: bool,
     locked: bool,
     /// The post open beside the list.
@@ -470,8 +472,15 @@ impl RustCord {
             }
         }
         let title_font = bold_font(20.0);
-        let title = super::elide_text_emoji(ui, c.title, &title_font, right - x - 8.0);
-        super::paint_text_emoji(ui, &clip, pos2(x, y + 12.0), &title, title_font, dim);
+        let badge = c.new.then(|| clip.layout_no_wrap(tr("NEW").to_uppercase(), bold_font(12.0), Color32::WHITE));
+        let room = badge.as_ref().map_or(0.0, |b| 8.0 + b.size().x + 16.0);
+        let title = super::elide_text_emoji(ui, c.title, &title_font, right - x - 8.0 - room);
+        let end = super::paint_text_emoji(ui, &clip, pos2(x, y + 12.0), &title, title_font, dim).right();
+        if let Some(b) = badge {
+            let r = Rect::from_min_size(pos2(end + 8.0, y + 2.0), vec2(b.size().x + 16.0, 16.0));
+            clip.rect_filled(r, 8.0, t.accent);
+            clip.galley(r.center() - b.size() / 2.0, b, Color32::WHITE);
+        }
         y += 30.0;
 
         // "Author: the first message", on one line.
@@ -1026,7 +1035,6 @@ impl RustCord {
     fn forum_card<'a>(&'a self, forum: &'a Channel, post: &'a Channel, title: &'a str, by_creation: bool, thumb_px: u32) -> Card<'a> {
         let first = self.forum.first.get(&post.id);
         let last = if by_creation { post.id } else { post.last_message_id.unwrap_or(post.id).max(post.id) };
-        let last_read = self.store.read_states.get(&post.id).and_then(|r| r.last_read);
         Card {
             title,
             tags: post.applied_tags.iter().filter_map(|id| forum.available_tags.iter().find(|g| g.id == *id)).collect(),
@@ -1039,7 +1047,8 @@ impl RustCord {
             messages: post.message_count.unwrap_or(0),
             when: ago(last.timestamp_ms()),
             posted: ago(post.id.timestamp_ms()),
-            unread: last_read.is_some_and(|r| post.last_message_id.is_some_and(|l| l > r)),
+            unread: self.store.post_unread(post),
+            new: self.store.post_is_new(post),
             pinned: post.flags & Channel::FLAG_PINNED != 0,
             locked: post.locked(),
             open: self.thread_panel == Some(post.id),

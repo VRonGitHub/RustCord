@@ -30,6 +30,8 @@ fn join_groups<const N: usize>(groups: [Vec<Row<ChannelAct>>; N]) -> Vec<Row<Cha
 pub enum ChannelAct {
     Thread(super::thread::ThreadAct),
     MarkRead,
+    /// Forget what MessageLogger kept of its messages.
+    ClearLog,
     Invite,
     CopyLink,
     OpenChat,
@@ -142,6 +144,11 @@ impl RustCord {
         }
     }
 
+    /// "Clear Message Log" while MessageLogger holds something of `ch`.
+    pub(super) fn clear_log_row<A>(&self, ch: Id, act: A) -> Option<Row<A>> {
+        self.has_message_log(ch).then(|| Row::Item { glyph: None, label: crate::i18n::tr("Clear Message Log").into(), sub: None, act, danger: true, enabled: true })
+    }
+
     /// The menu's rows for `ch`, from your permissions there and your
     /// notification settings. None once the channel is gone.
     fn channel_menu_rows(&self, ch: Id) -> Option<Vec<Row<ChannelAct>>> {
@@ -160,7 +167,8 @@ impl RustCord {
         let unread = self.store.is_unread(ch) || self.store.row_unread(ch) || self.store.mentions(ch) > 0;
         let favorite = self.store.is_favorite(ch);
 
-        let read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
+        let mut read = vec![Row::Item { glyph: None, label: crate::i18n::tr("Mark As Read").into(), sub: None, act: ChannelAct::MarkRead, danger: false, enabled: unread }];
+        read.extend(self.clear_log_row(ch, ChannelAct::ClearLog));
 
         // Add to Favorites: not for a server you're only previewing; with
         // Favorites categories, a submenu to pick where.
@@ -432,6 +440,7 @@ impl RustCord {
         match act {
             ChannelAct::Export => self.open_chat_export(ch),
             ChannelAct::Gallery => self.show_gallery(ch),
+            ChannelAct::ClearLog => self.clear_message_log(ch),
             ChannelAct::Thread(action) => self.thread_action(ch, action),
             // A category: each of its channels and threads, one ack each like Discord.
             ChannelAct::MarkRead if category => {
