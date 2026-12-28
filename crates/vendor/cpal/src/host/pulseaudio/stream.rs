@@ -104,7 +104,9 @@ impl StreamTrait for Stream {
             }
             StreamInner::Record(stream, _, handle) => {
                 block_on(stream.uncork()).map_err(Error::from)?;
-                block_on(stream.started()).map_err(Error::from)?;
+                // RustCord: don't wait for `started()`. A virtual microphone
+                // (EasyEffects, a noise filter) sends nothing until something
+                // feeds it, so waiting for its first bytes holds up the call.
                 handle.notify();
             }
         }

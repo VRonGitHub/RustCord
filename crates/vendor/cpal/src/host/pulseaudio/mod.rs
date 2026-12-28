@@ -3,7 +3,7 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     mem::discriminant,
-    sync::mpsc,
+    sync::{mpsc, Mutex},
     time::Duration,
 };
 
@@ -24,6 +24,11 @@ use crate::{
 };
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(2);
+
+// RustCord: one connection to the sound server for all hosts. Each client
+// starts its own reactor thread, and RustCord asks for the default host often
+// (device lists, calls, media), so a new connection each time would pile up.
+static CLIENT: Mutex<Option<pulseaudio::Client>> = Mutex::new(None);
 
 const MIN_SAMPLE_RATE: SampleRate = 1; // per `pa_sample_spec_valid()`
 
@@ -131,11 +136,18 @@ pub struct Host {
 
 impl Host {
     pub fn new() -> Result<Self, Error> {
+        let mut shared = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = shared.as_ref() {
+            return Ok(Self {
+                client: client.clone(),
+            });
+        }
         // `Client::from_env` does a blocking auth handshake with no socket timeout. If this never
         // returns, fall through to the next host with no other option than to leak the thread.
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let name = CString::new(format!("cpal-pulseaudio-{}", std::process::id())).unwrap();
+            // RustCord: RustCord's name in sound settings, not cpal's.
+            let name = CString::new("RustCord").unwrap();
             let _ = tx.send(pulseaudio::Client::from_env(&name));
         });
         let client = rx
@@ -151,6 +163,7 @@ impl Host {
                 ),
             })
             .and_then(|r| r.map_err(Error::from))?;
+        *shared = Some(client.clone());
 
         Ok(Self { client })
     }
@@ -174,11 +187,19 @@ impl HostTrait for Host {
             .map(|sink_info| Device::Sink {
                 client: self.client.clone(),
                 info: sink_info,
+                default: false,
             })
-            .chain(sources.into_iter().map(|source_info| Device::Source {
-                client: self.client.clone(),
-                info: source_info,
-            }))
+            .chain(
+                sources
+                    .into_iter()
+                    // RustCord: a sink's monitor ("Monitor of ...") is not a microphone.
+                    .filter(|source_info| !is_monitor_source(source_info))
+                    .map(|source_info| Device::Source {
+                        client: self.client.clone(),
+                        info: source_info,
+                        default: false,
+                    }),
+            )
             .collect::<Vec<_>>()
             .into_iter())
     }
@@ -193,6 +214,7 @@ impl HostTrait for Host {
         Some(Device::Source {
             client: self.client.clone(),
             info: source_info,
+            default: true,
         })
     }
 
@@ -206,8 +228,20 @@ impl HostTrait for Host {
         Some(Device::Sink {
             client: self.client.clone(),
             info: sink_info,
+            default: true,
         })
     }
+}
+
+/// RustCord: whether a source is the monitor of a sink. PipeWire and PulseAudio
+/// describe these as "Monitor of ...", and they are loopbacks, not microphones.
+fn is_monitor_source(info: &protocol::SourceInfo) -> bool {
+    info.monitor_of_sink_index.is_some()
+        || info
+            .description
+            .as_ref()
+            .is_some_and(|description| description.as_bytes().starts_with(b"Monitor of "))
+        || info.name.as_bytes().ends_with(b".monitor")
 }
 
 /// A PulseAudio sink or source.
@@ -216,10 +250,14 @@ pub enum Device {
     Sink {
         client: pulseaudio::Client,
         info: protocol::SinkInfo,
+        /// RustCord: the system default device, which the server places itself.
+        default: bool,
     },
     Source {
         client: pulseaudio::Client,
         info: protocol::SourceInfo,
+        /// RustCord: the system default device, which the server places itself.
+        default: bool,
     },
 }
 
@@ -323,7 +361,12 @@ impl DeviceTrait for Device {
         D: FnMut(&Data, &InputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        let Device::Source { client, info } = self else {
+        let Device::Source {
+            client,
+            info,
+            default,
+        } = self
+        else {
             return Err(Error::with_message(
                 ErrorKind::UnsupportedOperation,
                 "Device does not support input",
@@ -360,7 +403,14 @@ impl DeviceTrait for Device {
         let params = protocol::RecordStreamParams {
             sample_spec,
             channel_map,
-            source_index: Some(info.index),
+            // RustCord: leave the system default source to the server to place,
+            // so it can move the stream when the default changes.
+            source_index: if *default { None } else { Some(info.index) },
+            source_name: if *default {
+                Some(protocol::DEFAULT_SOURCE.to_owned())
+            } else {
+                None
+            },
             buffer_attr,
             flags: protocol::stream::StreamFlags {
                 // Start the stream suspended.
@@ -416,7 +466,12 @@ impl DeviceTrait for Device {
         D: FnMut(&mut Data, &OutputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
-        let Device::Sink { client, info } = self else {
+        let Device::Sink {
+            client,
+            info,
+            default,
+        } = self
+        else {
             return Err(Error::with_message(
                 ErrorKind::UnsupportedOperation,
                 "Device does not support output",
@@ -453,7 +508,14 @@ impl DeviceTrait for Device {
         let adjust_latency = matches!(config.buffer_size, BufferSize::Fixed(_));
 
         let params = protocol::PlaybackStreamParams {
-            sink_index: Some(info.index),
+            // RustCord: leave the system default sink to the server to place,
+            // so it can move the stream when the default changes.
+            sink_index: if *default { None } else { Some(info.index) },
+            sink_name: if *default {
+                Some(protocol::DEFAULT_SINK.to_owned())
+            } else {
+                None
+            },
             sample_spec,
             channel_map,
             buffer_attr,

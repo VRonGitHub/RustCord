@@ -55,7 +55,10 @@ egui-winit = { path = "crates/vendor/egui-winit" }
 epaint = { path = "crates/vendor/epaint" }
 # cpal 0.18.2 that gives silence for the microphone sound Windows flags as
 # silent, not what was left in the buffer (see process_input in
-# crates/vendor/cpal/src/host/wasapi/stream.rs; RustAudio/cpal#1376), and that
+# crates/vendor/cpal/src/host/wasapi/stream.rs; RustAudio/cpal#1376), that
 # still opens the default speaker and microphone after a sound device was
-# unplugged (see DeviceNews there; RustAudio/cpal#1402).
+# unplugged (see DeviceNews there; RustAudio/cpal#1402), and whose PulseAudio
+# host (PipeWire too, on Linux) shares one connection, leaves out monitor
+# sources, lets the server place System Default and doesn't wait for a virtual
+# microphone's first sound (see crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }

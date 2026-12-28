@@ -131,6 +131,9 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | libopus_sys (bundles libopus) | 0.3.3 | MIT; bundled libopus is BSD-3-Clause (Xiph.Org Foundation, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo) |
 | rtrb | 0.4.0 | MIT OR Apache-2.0 |
 | cpal | 0.18.2 | Apache-2.0 |
+| pulseaudio (Linux only, cpal's PulseAudio host) | 0.3.2 | MIT |
+| enum-primitive-derive (Linux only, through pulseaudio) | 0.3.0 | MIT |
+| futures (Linux only, through pulseaudio) | 0.3.34 | MIT OR Apache-2.0 |
 | nnnoiseless (RustCord addition: Voice Isolation) | 0.5.2 | BSD-3-Clause (RNNoise: Joe Neeman, Mozilla, Jean-Marc Valin, Xiph.Org Foundation, Mark Borgerding); its FFT crates easyfft, rustfft, realfft, num-complex, transpose, strength_reduce, primal-check, generic_singleton, array-init are MIT OR Apache-2.0 / MIT, anymap3 BlueOak-1.0.0 OR MIT OR Apache-2.0 |
 | sonora (RustCord addition: Echo Cancellation) | 0.3.0 | BSD-3-Clause (WebRTC's audio processing ported to Rust: The WebRTC Project Authors, Arun Raghavan and contributors, dignifiedquire; notice in the root `THIRD_PARTY_NOTICES.md`); with its crates sonora-aec3, sonora-agc2, sonora-ns, sonora-common-audio, sonora-fft and sonora-simd 0.3.0 (BSD-3-Clause); its helpers derive_more 2 (MIT), bytemuck 1 (Zlib OR Apache-2.0 OR MIT) and cpufeatures 0.3 (MIT OR Apache-2.0) were already in the graph |
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
@@ -151,8 +154,8 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | sha3, openmls_rust_crypto, openmls_basic_credential (tests) | 0.10.9, 0.5.1, 0.5.0 | MIT OR Apache-2.0, MIT, MIT |
 
 Licenses found in the complete Windows dependency graph: MIT OR Apache-2.0 (most RustCrypto,
-windows-rs, serde, rand, url crates), MIT (tokio, openmls family, davey, tracing, bytes,
-mio), Unicode-3.0 (ICU crates used by `url`/`idna`), BSD-3-Clause (curve25519-dalek,
+windows-rs, serde, rand, url, futures crates), MIT (tokio, openmls family, davey, tracing,
+bytes, mio, pulseaudio, enum-primitive-derive), Unicode-3.0 (ICU crates used by `url`/`idna`), BSD-3-Clause (curve25519-dalek,
 ed25519-dalek, x25519-dalek, subtle, nnnoiseless, the sonora crates, and the bundled libopus
 C sources), BSD-2-Clause
 (openh264, openh264-sys2 and the bundled OpenH264 C++ sources), Zlib OR Apache-2.0 OR MIT

@@ -323,10 +323,15 @@ each folder), changed so text looks as it does in Chrome and so the window costs
 ## cpal
 
 `crates/vendor/cpal` is [cpal](https://github.com/RustAudio/cpal) 0.18.2 (Apache-2.0, its licence
-text is in the folder), changed for Windows (`src/host/wasapi`) and without its examples: microphone sound Windows
-flags as silent is silence, a microphone also opens in formats it has to be converted to, a
-microphone Windows blocks is told apart from one that is missing, and the default speaker and
-microphone still open after a sound device was unplugged.
+text is in the folder), changed for Windows (`src/host/wasapi`) and Linux's PulseAudio host
+(`src/host/pulseaudio`) and without its examples: microphone sound Windows flags as silent is
+silence, a microphone also opens in formats it has to be converted to, a microphone Windows blocks
+is told apart from one that is missing, and the default speaker and microphone still open after a
+sound device was unplugged. On Linux, the PulseAudio host (which PipeWire answers too) shares one
+connection, shows RustCord in sound settings, leaves "Monitor of ..." sources out, leaves System
+Default to the server to place, doesn't wait for a virtual microphone's first sound, and falls back
+to ALSA when no sound server runs. It uses the pure-Rust `pulseaudio` 0.3 crate (MIT),
+`enum-primitive-derive` 0.3 (MIT) and `futures` 0.3 (MIT OR Apache-2.0); `libpulse` is not linked.
 
 ## Discord's artwork and fonts
 
