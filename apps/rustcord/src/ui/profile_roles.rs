@@ -145,6 +145,8 @@ struct Look {
     short: bool,
     /// Whether there's a +.
     add: bool,
+    /// The window of the + is open.
+    adding: bool,
     /// BetterRoleDot: a click on the dot copies its colour.
     copy_colour: bool,
     /// Developer Mode: "Copy Role ID" on a right-click.
@@ -215,6 +217,10 @@ fn add_button(ui: &Ui, t: &Theme, rect: Rect, look: &Look, label: bool) -> Respo
     super::a11y(&resp, WidgetType::Button, tr("Add role"));
     if label {
         ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), Align2::LEFT_CENTER, tr("Add role"), FontId::proportional(12.0), colour);
+        return resp;
+    }
+    // (Its window covers the place the tooltip would take.)
+    if look.adding {
         return resp;
     }
     resp.on_hover_text(tr("Add role"))
@@ -346,6 +352,7 @@ impl RustCord {
             edge,
             short: short && self.rencord.enabled(rencord::plugins::always_expand_roles::ID).is_none(),
             add: self.store.has_perm(guild, permissions::MANAGE_ROLES),
+            adding: self.add_role.as_ref().is_some_and(|open| open.user == user),
             copy_colour: self.rencord.enabled(rencord::plugins::better_role_dot::ID).is_some_and(|p| p.settings.bool("copyRoleColorInProfilePopout")),
             copy_id: self.developer_mode(),
         };

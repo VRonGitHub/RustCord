@@ -1590,12 +1590,18 @@ impl RustCord {
             let name_id = egui::Id::new("profile_editor_name");
             let can_name = edit.as_ref().is_some_and(|e| e.can_name);
             let typing = can_name && ui.memory(|m| m.has_focus(name_id));
+            // A long name ends with "…", with room for what sits beside it.
+            let staff = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default());
+            let badge_w = if kind == CardKind::Account { None } else { super::bot_badge_width(ui.painter(), &user) };
+            let room = name_rect.width() - badge_w.map_or(0.0, |w| w + 4.0) - if staff.is_some() { 20.0 } else { 0.0 };
+            let shown = super::elide_name(ui, &display, &name_font, Some(&user), room);
+            let cut = *shown != *display;
             let drawn = match edit.as_deref_mut() {
                 Some(e) if typing => {
                     let hint = if guild.is_some() { user.display_name() } else { &user.username };
                     ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
                 }
-                _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &display, name_font, &user, t.header_primary),
+                _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &shown, name_font, &user, t.header_primary),
             };
             if edit.is_some() && !can_name {
                 ui.interact(drawn, name_id, Sense::hover()).on_hover_text(crate::i18n::tr("You don't have permission to change your nickname in this server."));
@@ -1618,6 +1624,11 @@ impl RustCord {
                     ui.painter().hline(drawn.x_range(), drawn.bottom() - 2.0, Stroke::new(1.5_f32, t.header_primary));
                 }
                 out.expand |= resp.clicked();
+                if cut {
+                    resp.on_hover_text(&display);
+                }
+            } else if cut && edit.is_none() {
+                ui.interact(drawn, egui::Id::new(("profile_long_name", user.id.0, kind as u8)), Sense::hover()).on_hover_text(&display);
             }
             // An app's "APP" tag sits beside its name.
             let mut beside = drawn.right() + 4.0;
@@ -1627,7 +1638,7 @@ impl RustCord {
                 }
             }
             // Rencord's StaffTag.
-            if let Some((tag, color)) = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default()) {
+            if let Some((tag, color)) = staff {
                 let badge = Rect::from_min_size(pos2(beside, name_rect.center().y - 8.0), vec2(16.0, 16.0));
                 ui.painter().text(badge.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(15.0), color);
                 ui.interact(badge, ui.id().with(("staff", user.id)), Sense::hover()).on_hover_text(tag);
@@ -2288,7 +2299,7 @@ impl RustCord {
                 // The placeholder (14 px) on the box's middle, like Discord's;
                 // egui would set it at the top of the 16 px text's line.
                 if draft.is_empty() {
-                    let g = ui.painter().layout_no_wrap(hint, FontId::proportional(14.0), t.text_muted);
+                    let g = super::media_viewer::elided(ui, &hint, FontId::proportional(14.0), t.text_muted, text_rect.width());
                     ui.painter().with_clip_rect(text_rect).galley(pos2(text_rect.left(), bx.center().y - g.size().y / 2.0), g, t.text_muted);
                 }
                 let eb = Rect::from_min_size(pos2(bx.right() - 12.0 - edge - 32.0, bx.center().y - 16.0), vec2(32.0, 32.0));
