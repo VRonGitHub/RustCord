@@ -132,7 +132,8 @@ impl RustCord {
                 }
                 self.backend.send(Command::AddServer { request, captcha: Some(answer) });
             }
-            Challenged::Request(request) => {
+            Challenged::Request(mut request) => {
+                self.renew_role_change(&mut request);
                 self.backend.send(Command::ApiSolved { request, captcha: answer });
             }
         }

@@ -1333,7 +1333,6 @@
   "Couldn't redeem that code: {e}": "Nem sikerült beváltani a kódot: {e}",
   "Couldn't refresh that connection: {e}": "Nem sikerült frissíteni a kapcsolatot: {e}",
   "Couldn't remove the app": "Nem sikerült eltávolítani az alkalmazást",
-  "Couldn't remove the member": "Nem sikerült eltávolítani a tagot",
   "Couldn't remove the permission overwrite": "Nem sikerült eltávolítani a jogosultság-felülbírálást",
   "Couldn't remove the restrictions: {e}": "Nem sikerült eltávolítani a korlátozásokat: {e}",
   "Couldn't remove the tag": "Nem sikerült eltávolítani a címkét",

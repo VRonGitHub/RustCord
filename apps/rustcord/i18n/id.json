@@ -1328,7 +1328,6 @@
   "Couldn't redeem that code: {e}": "Gagal menukarkan kode itu: {e}",
   "Couldn't refresh that connection: {e}": "Gagal menyegarkan koneksi itu: {e}",
   "Couldn't remove the app": "Gagal menghapus aplikasi",
-  "Couldn't remove the member": "Tidak dapat menghapus anggota",
   "Couldn't remove the permission overwrite": "Gagal menghapus penimpaan izin",
   "Couldn't remove the restrictions: {e}": "Gagal menghapus pembatasan: {e}",
   "Couldn't remove the tag": "Gagal menghapus tag",

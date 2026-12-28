@@ -1326,7 +1326,6 @@
   "Couldn't redeem that code: {e}": "Nu s-a putut răscumpăra acel cod: {e}",
   "Couldn't refresh that connection: {e}": "Nu s-a putut reîmprospăta acea conexiune: {e}",
   "Couldn't remove the app": "Nu s-a putut elimina aplicația",
-  "Couldn't remove the member": "Membrul nu a putut fi eliminat",
   "Couldn't remove the permission overwrite": "Nu s-a putut elimina suprascrierea permisiunii",
   "Couldn't remove the restrictions: {e}": "Nu s-au putut elimina restricțiile: {e}",
   "Couldn't remove the tag": "Nu s-a putut elimina tagul",

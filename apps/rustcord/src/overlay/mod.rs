@@ -357,7 +357,7 @@ impl RustCord {
         }
         // A chat that stays on screen in game keeps its messages: after a
         // reconnect too, and with another channel open in the window.
-        if let Some(channel) = self.overlay_chat_shown().filter(|c| self.store.messages.get(c).is_none_or(|m| !m.loaded || m.stale)) {
+        if let Some(channel) = self.overlay_chat_shown().filter(|c| self.store.messages.get(c).is_none_or(|m| !m.loaded || m.stale.is_some())) {
             self.ensure_loaded(channel);
         }
         let hash = self.overlay_hash();

@@ -1331,7 +1331,6 @@
   "Couldn't redeem that code: {e}": "Bu kod kullanılamadı: {e}",
   "Couldn't refresh that connection: {e}": "Bu bağlantı yenilenemedi: {e}",
   "Couldn't remove the app": "Uygulama kaldırılamadı",
-  "Couldn't remove the member": "Üye kaldırılamadı",
   "Couldn't remove the permission overwrite": "İzin geçersiz kılması kaldırılamadı",
   "Couldn't remove the restrictions: {e}": "Kısıtlamalar kaldırılamadı: {e}",
   "Couldn't remove the tag": "Etiket kaldırılamadı",

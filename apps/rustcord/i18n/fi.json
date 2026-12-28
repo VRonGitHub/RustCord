@@ -1332,7 +1332,6 @@
   "Couldn't redeem that code: {e}": "Koodin lunastaminen epäonnistui: {e}",
   "Couldn't refresh that connection: {e}": "Yhteyden päivittäminen epäonnistui: {e}",
   "Couldn't remove the app": "Sovelluksen poistaminen epäonnistui",
-  "Couldn't remove the member": "Jäsentä ei voitu poistaa",
   "Couldn't remove the permission overwrite": "Käyttöoikeuden ohituksen poistaminen epäonnistui",
   "Couldn't remove the restrictions: {e}": "Rajoitusten poistaminen epäonnistui: {e}",
   "Couldn't remove the tag": "Tunnisteen poistaminen epäonnistui",

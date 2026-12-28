@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "Не удалось активировать этот код: {e}",
   "Couldn't refresh that connection: {e}": "Не удалось обновить это подключение: {e}",
   "Couldn't remove the app": "Не удалось удалить приложение",
-  "Couldn't remove the member": "Не удалось удалить участника",
   "Couldn't remove the permission overwrite": "Не удалось удалить переопределение прав",
   "Couldn't remove the restrictions: {e}": "Не удалось снять ограничения: {e}",
   "Couldn't remove the tag": "Не удалось удалить тег",

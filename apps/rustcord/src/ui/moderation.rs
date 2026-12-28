@@ -12,7 +12,7 @@
 use super::button::Look as Btn;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::role_changes::NextChange;
+use crate::role_changes::{Change, NextChange};
 use crate::store::{RoleRank, Store};
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Channel, Id, User};
@@ -24,6 +24,7 @@ use eframe::egui::text::{LayoutJob, TextFormat};
 use reqwest::Method;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 // Discord's permission bits the menu needs that `permissions` doesn't name.
 const KICK_MEMBERS: u64 = 1 << 1;
@@ -74,6 +75,8 @@ pub struct ModState {
     timeouts: HashMap<(Id, Id), i64>,
     /// Members already looked up this session.
     fetched: HashSet<(Id, Id)>,
+    /// When the Members page last searched.
+    pub(super) searched: Option<Instant>,
     /// Mod View, when open (mod_view.rs).
     pub view: Option<ModView>,
 }
@@ -152,10 +155,10 @@ pub(super) enum Dialog {
 /// A request in flight and what its answer changes.
 enum Op {
     /// The member's roles and timeout, for the menu.
-    Fetch { guild: Id },
+    Fetch { guild: Id, asked: Instant },
     Nick { guild: Id, user: Id },
     /// A role given or taken (already shown; put back if it fails).
-    Role { guild: Id, user: Id, role: Id, add: bool },
+    Role { guild: Id, user: Id, change: Change },
     Timeout { guild: Id, user: Id, until: Option<i64>, name: String },
     Kick { guild: Id, user: Id, name: String },
     Ban { guild: Id, user: Id, name: String },
@@ -624,7 +627,7 @@ impl RustCord {
             {
                 // Their roles decide what you may do; the timeout, which row shows.
                 self.moderation.fetched.insert(key);
-                self.mod_send(Op::Fetch { guild }, Method::GET, format!("/guilds/{guild}/members/{}", user.id), None, "");
+                self.mod_fetch(guild, user.id);
             }
         }
         self.context_menu = None;
@@ -751,16 +754,14 @@ impl RustCord {
 
     fn mod_done(&mut self, op: Op, v: Value) {
         match op {
-            Op::Fetch { guild } => self.mod_remember(guild, &v),
+            Op::Fetch { guild, asked } => self.mod_remember(guild, &v, asked),
             Op::Nick { guild, user } => {
-                if v.get("user").is_some() {
-                    self.store.remember_member(guild, &v);
-                }
+                self.store.remember_nickname(guild, &v);
                 // (The dialog closing on the new name says it, as on Discord.)
                 let nick = v["nick"].clone();
                 self.mod_edit_search(guild, user, |m| m["nick"] = nick);
             }
-            Op::Role { guild, user, role, add } => {
+            Op::Role { guild, user, change: (role, add) } => {
                 self.mod_edit_search(guild, user, |m| {
                     let Some(roles) = m["roles"].as_array_mut() else { return };
                     roles.retain(|r| Id::from_value(r) != Some(role));
@@ -768,7 +769,8 @@ impl RustCord {
                         roles.push(json!(role.to_string()));
                     }
                 });
-                self.store.role_change_answered(guild, user, true);
+                self.ss_role_changed(guild, role, &[user], add);
+                self.store.role_change_answered(guild, user, (role, add), true);
                 self.ask_role_change(guild, user);
             }
             Op::Timeout { guild, user, until, name } => {
@@ -841,7 +843,7 @@ impl RustCord {
 
     fn mod_failed(&mut self, op: Op, e: String) {
         let what = match op {
-            Op::Fetch { guild } => {
+            Op::Fetch { guild, .. } => {
                 // Mod View: no member object, so they aren't in the server.
                 if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.member.is_none()) {
                     v.gone = true;
@@ -850,10 +852,10 @@ impl RustCord {
                 return;
             }
             Op::Nick { .. } => "change the nickname",
-            Op::Role { guild, user, add, .. } => {
-                self.store.role_change_answered(guild, user, false);
+            Op::Role { guild, user, change } => {
+                self.store.role_change_answered(guild, user, change, false);
                 self.ask_role_change(guild, user);
-                if add {
+                if change.1 {
                     "give that role"
                 } else {
                     "remove that role"
@@ -897,10 +899,11 @@ impl RustCord {
         self.toast(trf("Couldn't {what}: {e}", &[("what", &tr(what)), ("e", &e)]), true);
     }
 
-    /// Take a member object's roles, nickname and timeout.
-    fn mod_remember(&mut self, guild: Id, m: &Value) {
+    /// Take a member object's roles, nickname and timeout, from the answer to
+    /// what was asked for at `asked`.
+    fn mod_remember(&mut self, guild: Id, m: &Value, asked: Instant) {
         let Some(user) = Id::from_value(&m["user"]["id"]) else { return };
-        self.store.remember_member(guild, m);
+        self.store.remember_answered_member(guild, m, asked);
         if let Some(v) = self.moderation.view.as_mut().filter(|v| v.guild == guild && v.user.id == user) {
             v.member = Some(m.clone());
         }
@@ -910,12 +913,13 @@ impl RustCord {
         };
     }
 
-    /// The Members page's search was answered: as new as RustCord has them.
-    /// (The gateway keeps them current from there, the answer itself not.)
+    /// The Members page's search was answered: the store has them from there
+    /// (the gateway keeps them current there, not in the answer).
     pub(crate) fn member_search_answered(&mut self, tag: &str, found: &Value) {
         let Some(guild) = tag.strip_prefix(MEMBER_SEARCH).and_then(|id| id.parse().ok()).map(Id) else { return };
+        let Some(asked) = self.moderation.searched else { return };
         for hit in found["members"].as_array().into_iter().flatten() {
-            self.mod_remember(guild, &hit["member"]);
+            self.mod_remember(guild, &hit["member"], asked);
         }
     }
 
@@ -937,7 +941,11 @@ impl RustCord {
     /// Mod View: ask for the member object (their roles, timeout, join date).
     pub(crate) fn mod_view_fetch(&mut self, guild: Id, user: Id) {
         self.moderation.fetched.insert((guild, user));
-        self.mod_send(Op::Fetch { guild }, Method::GET, format!("/guilds/{guild}/members/{user}"), None, "");
+        self.mod_fetch(guild, user);
+    }
+
+    fn mod_fetch(&mut self, guild: Id, user: Id) {
+        self.mod_send(Op::Fetch { guild, asked: Instant::now() }, Method::GET, format!("/guilds/{guild}/members/{user}"), None, "");
     }
 
     /// What you may do to `user` in `guild`: (kick, ban, time out, timed out
@@ -978,7 +986,7 @@ impl RustCord {
     /// The request that gives `user` a role or takes it, as Discord's web
     /// client makes it: all their roles go out, as they will be. (Where
     /// RustCord isn't sure of them, the one alone: none may get lost.)
-    pub(super) fn role_request(&self, guild: Id, user: Id, change: &NextChange) -> (Method, String, Option<Value>) {
+    fn role_request(&self, guild: Id, user: Id, change: &NextChange) -> (Method, String, Option<Value>) {
         let NextChange { role, add, roles } = change;
         let linked = || self.store.guilds.get(&guild).is_some_and(|g| g.guild.roles.iter().any(|r| r.id == *role && r.is_linked()));
         // A linked role is left this way, by whoever has it: only your own.
@@ -995,7 +1003,7 @@ impl RustCord {
     }
 
     /// Give `user` a role (or take it), shown at once and put back if Discord
-    /// says no: the member menu's Roles rows, a profile's roles.
+    /// says no: the member menu's Roles rows, a profile's roles, Server Settings.
     pub(crate) fn mod_set_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
         if self.store.change_role(guild, user, role, add) {
             self.ask_role_change(guild, user);
@@ -1006,7 +1014,16 @@ impl RustCord {
     fn ask_role_change(&mut self, guild: Id, user: Id) {
         let Some(change) = self.store.next_role_change(guild, user) else { return };
         let (method, path, body) = self.role_request(guild, user, &change);
-        self.mod_send(Op::Role { guild, user, role: change.role, add: change.add }, method, path, body, "");
+        self.mod_send(Op::Role { guild, user, change: (change.role, change.add) }, method, path, body, "");
+    }
+
+    /// A request that waited for a captcha goes out again: a role change made
+    /// anew, as others may have changed that member's roles meanwhile.
+    pub(super) fn renew_role_change(&self, request: &mut crate::backend::ApiRequest) {
+        let Some(&(_, Op::Role { guild, user, .. })) = self.moderation.pending.iter().find(|(tag, _)| *tag == request.tag) else { return };
+        if let Some(change) = self.store.next_role_change(guild, user) {
+            (request.method, request.path, request.body) = self.role_request(guild, user, &change);
+        }
     }
 
     /// Whether the role hierarchy lets you hand out `role` (managed and linked

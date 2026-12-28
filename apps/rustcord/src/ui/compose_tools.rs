@@ -2355,7 +2355,7 @@ impl RustCord {
             match r {
                 Ok(v) => {
                     if let Some(g) = Id::from_value(&v["guild_id"]) {
-                        self.store.remember_member(g, &v);
+                        self.store.remember_nickname(g, &v);
                     }
                     let text = match v["nick"].as_str() {
                         Some(n) => crate::i18n::trf("Your nickname on this server has been changed to {nickname}.", &[("nickname", &n)]),

@@ -80,8 +80,10 @@ pub struct ChannelMessages {
     pub loaded: bool,
     pub loading: bool,
     pub has_more: bool,
-    /// Loaded before a reconnect; refetch the latest page when viewed.
-    pub stale: bool,
+    /// Loaded before a reconnect, up to this message (0: there was none):
+    /// what came meanwhile is missing after it. The newest page is asked for
+    /// when the channel is viewed.
+    pub stale: Option<Id>,
     /// Showing the page cached on disk until the fresh one arrives.
     pub from_cache: bool,
     pub error: Option<String>,
@@ -95,6 +97,33 @@ pub struct ChannelMessages {
     /// The newest messages from before such a jump, for Jump To Present
     /// while nothing has arrived since (Discord web's cached present).
     pub present: Vec<Message>,
+    /// Messages only RustCord has (see `keep_message`), older than others that
+    /// aren't loaded: back in their places with the pages they belong to.
+    apart: Vec<Message>,
+}
+
+impl ChannelMessages {
+    /// A page of the history between two messages, with the ones kept apart
+    /// from there.
+    fn with_apart(&mut self, page: Vec<Message>, from: Id, to: Id) -> Vec<Message> {
+        let (mut back, apart) = std::mem::take(&mut self.apart).into_iter().partition(|m| (from..=to).contains(&m.id));
+        self.apart = apart;
+        drop_deleted(&mut back, &page, from, to);
+        merge_page(back, page)
+    }
+}
+
+/// The oldest and the newest message of a page.
+fn ends(page: &[Message]) -> (Option<Id>, Option<Id>) {
+    let ids = || page.iter().map(|m| m.id);
+    (ids().min(), ids().max())
+}
+
+/// `page` is all there is between two messages: others in `list` from there
+/// have been deleted meanwhile.
+fn drop_deleted(list: &mut Vec<Message>, page: &[Message], from: Id, to: Id) {
+    let gone = |m: &Message| (from..=to).contains(&m.id) && m.in_history() && !m.meta.deleted && !page.iter().any(|p| p.id == m.id);
+    list.retain(|m| !gone(m));
 }
 
 /// Messages a history page asks for, as Discord web asks: the newest, older
@@ -251,6 +280,21 @@ pub struct MemberInfo {
     pub roles: Vec<Id>,
     /// The display name style they set for this server.
     pub styles: Option<DisplayNameStyle>,
+    /// When RustCord last heard something new about them.
+    pub changed: Option<Instant>,
+}
+
+impl MemberInfo {
+    /// Of a member object, in whatever names the member.
+    fn read(m: &Value) -> Self {
+        Self { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m), changed: None }
+    }
+
+    /// Whether `now` says nothing new. (Not everything that has a member
+    /// tells their style.)
+    pub(crate) fn same(&self, now: &Self) -> bool {
+        self.nick == now.nick && self.roles == now.roles && (now.styles.is_none() || self.styles == now.styles)
+    }
 }
 
 /// A member object's own display name style (`display_name_styles`).
@@ -281,7 +325,7 @@ fn parse_list_item(v: &Value) -> Option<ListItem> {
 /// A member list row's member, as the shared member cache keeps them.
 fn list_member(item: &Option<ListItem>) -> Option<(Id, MemberInfo)> {
     match item {
-        Some(ListItem::Member { user, nick, roles, styles, .. }) => Some((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone() })),
+        Some(ListItem::Member { user, nick, roles, styles, .. }) => Some((user.id, MemberInfo { nick: nick.clone(), roles: roles.clone(), styles: styles.clone(), changed: None })),
         _ => None,
     }
 }
@@ -1033,6 +1077,7 @@ impl Store {
         self.my_member.clear();
         // (Discord web forgets them; RustCord shows them till it hears anew.)
         self.old_members = self.members.keys().copied().collect();
+        self.role_changes_told();
         self.members_requested.clear();
         self.absent.clear();
         self.join_requests.clear();
@@ -1185,7 +1230,12 @@ impl Store {
 
         if reconnect {
             for cm in self.messages.values_mut() {
-                cm.stale = true;
+                match cm.stale {
+                    // (Not opened since the last one: messages are missing
+                    // after what came in between as well.)
+                    Some(known) => cm.list.retain(|m| m.id <= known || m.meta.pending || m.meta.failed),
+                    None => cm.stale = Some(cm.list.iter().rev().find(|m| m.in_history()).map_or(Id(0), |m| m.id)),
+                }
                 // (What arrived while disconnected isn't in it.)
                 cm.present.clear();
             }
@@ -1388,6 +1438,7 @@ impl Store {
         // Its members and member lists: kept for good before, a server left.
         self.members.retain(|(g, _), _| *g != id);
         self.old_members.retain(|(g, _)| *g != id);
+        self.role_changes.retain(|(g, _), _| *g != id);
         self.members_requested.retain(|(g, _)| *g != id);
         self.absent.retain(|(g, _)| *g != id);
         self.member_lists.retain(|(g, _), _| *g != id);
@@ -3247,13 +3298,48 @@ impl Store {
         let Some(uid) = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"])) else { return };
         self.note_timeout(guild, uid, m);
         self.absent.remove(&(guild, uid));
-        self.keep_member(guild, uid, MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
+        self.keep_member(guild, uid, MemberInfo::read(m));
+    }
+
+    /// Remember a member object from the answer to a request made at `asked`:
+    /// what was heard since is newer.
+    pub fn remember_answered_member(&mut self, guild: Id, m: &Value, asked: Instant) {
+        let Some(user) = read::<User>(&m["user"]) else { return };
+        let uid = user.id;
+        self.users.entry(uid).or_insert(user);
+        if !self.told_since(guild, uid, asked) {
+            self.note_timeout(guild, uid, m);
+            self.absent.remove(&(guild, uid));
+            self.keep_answered_member(guild, uid, MemberInfo::read(m));
+        }
+    }
+
+    /// Discord's answer to a new nickname: that alone, as what the gateway
+    /// says of the rest may be newer.
+    pub fn remember_nickname(&mut self, guild: Id, m: &Value) {
+        let user = Id::from_value(&m["user"]["id"]);
+        match user.and_then(|user| self.members.get_mut(&(guild, user))) {
+            Some(known) => known.nick = m["nick"].as_str().map(String::from),
+            None => self.remember_member(guild, m),
+        }
     }
 
     /// A fetched profile's member of `guild`: the newest RustCord has of them
     /// then (the gateway keeps it current from there).
     pub fn remember_profile_member(&mut self, guild: Id, user: Id, m: &discord::model::ProfileMember) {
-        self.keep_member(guild, user, MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
+        self.keep_answered_member(guild, user, MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone(), changed: None });
+    }
+
+    /// Whether something new was heard about a member after `asked`: an answer
+    /// to what was asked for then may be older.
+    pub fn told_since(&self, guild: Id, user: Id, asked: Instant) -> bool {
+        self.members.get(&(guild, user)).and_then(|m| m.changed).is_some_and(|at| at > asked)
+    }
+
+    pub(crate) fn member_changed(&mut self, guild: Id, user: Id) {
+        if let Some(m) = self.members.get_mut(&(guild, user)) {
+            m.changed = Some(Instant::now());
+        }
     }
 
     /// Keep a member object's timeout. One that doesn't mention it changes
@@ -3356,8 +3442,7 @@ impl Store {
         if let Ok(m) = User::deserialize(&member["user"]) {
             if !m.username.is_empty() {
                 if let Some(g) = Id::from_value(&v["guild_id"]) {
-                    let info = MemberInfo { nick: member["nick"].as_str().map(str::to_string), roles: ids(&member["roles"]), styles: member_styles(member) };
-                    self.keep_member(g, m.id, info);
+                    self.keep_member(g, m.id, MemberInfo::read(member));
                 }
                 self.users.insert(m.id, m);
             }
@@ -3715,7 +3800,7 @@ impl Store {
         let mut victims: Vec<(Instant, Id)> = self
             .messages
             .iter()
-            .filter(|(id, cm)| **id != channel && !cm.loading && !cm.list.iter().any(keep_message))
+            .filter(|(id, cm)| **id != channel && !cm.loading && cm.apart.is_empty() && !cm.list.iter().any(keep_message))
             .map(|(id, cm)| (cm.viewed.unwrap_or(now), *id))
             .collect();
         victims.sort();
@@ -3777,14 +3862,17 @@ impl Store {
     /// `channel` holds messages kept after they were deleted, or earlier
     /// versions of edited ones (MessageLogger's).
     pub fn has_logged(&self, channel: Id) -> bool {
-        self.messages.get(&channel).is_some_and(|cm| cm.list.iter().any(|m| m.meta.deleted || !m.meta.edit_history.is_empty()))
+        let logged = |m: &Message| m.meta.deleted || !m.meta.edit_history.is_empty();
+        self.messages.get(&channel).is_some_and(|cm| cm.list.iter().chain(&cm.apart).any(logged))
     }
 
     pub fn forget_logged(&mut self, channel: Id) {
         if let Some(cm) = self.messages.get_mut(&channel) {
-            cm.list.retain(|m| !m.meta.deleted);
-            for m in &mut cm.list {
-                m.meta.edit_history.clear();
+            for list in [&mut cm.list, &mut cm.apart] {
+                list.retain(|m| !m.meta.deleted);
+                for m in list {
+                    m.meta.edit_history.clear();
+                }
             }
         }
     }
@@ -3875,7 +3963,7 @@ impl Store {
         match page {
             Page::Latest => self.add_history(channel, None, size, msgs),
             Page::Before(b) => self.add_history(channel, Some(b), size, msgs),
-            Page::After(_) => self.add_newer(channel, size, msgs),
+            Page::After(a) => self.add_newer(channel, a, size, msgs),
             Page::Around(target) => self.add_around(channel, target, msgs),
         }
         self.place_notes(channel);
@@ -3899,7 +3987,7 @@ impl Store {
             Some(first) => note.id > first || !cm.has_more,
             None => !cm.loading,
         };
-        let shown = self.messages.get_mut(&channel).filter(|cm| cm.loaded && !cm.from_cache && !cm.newer && !cm.stale);
+        let shown = self.messages.get_mut(&channel).filter(|cm| cm.loaded && !cm.from_cache && !cm.newer && cm.stale.is_none());
         let rest = match shown {
             Some(cm) => {
                 let (placed, rest) = waiting.into_iter().partition(|note| fits(cm, note));
@@ -3923,25 +4011,29 @@ impl Store {
         let cm = self.messages.entry(channel).or_default();
         cm.loading = false;
         cm.error = None;
+        // (Nothing around it: what's loaded stays, or the newest page is next.)
+        let (Some(page_first), Some(page_last)) = ends(&msgs) else { return };
         let (half, first_after) = (JUMP_PAGE / 2, JUMP_PAGE / 2 + JUMP_PAGE % 2);
         let mut ids: Vec<Id> = msgs.iter().map(|m| m.id).chain([target]).collect();
         ids.sort_unstable();
         ids.dedup();
         let at = ids.binary_search(&target).unwrap_or(0);
         let older = at + 1 >= first_after;
-        let newer = msgs.len().saturating_sub(at) >= half && msgs.first().map(|m| m.id) != last;
+        let newer = msgs.len().saturating_sub(at) >= half && Some(page_last) != last;
+        msgs = cm.with_apart(msgs, if older { page_first } else { Id(0) }, if newer { page_last } else { Id(u64::MAX) });
         // It joins what's loaded when that reaches the newest message and
         // the two meet (or the page reaches the newest message itself).
+        // (Not a list with messages missing, from before a reconnect.)
+        let reaches_newest = cm.loaded && !cm.from_cache && !cm.newer;
         let first = cm.list.iter().find(|m| m.in_history()).map(|m| m.id);
-        let meets = msgs.first().is_some_and(|m| first.is_some_and(|f| m.id >= f));
-        let joins = (!newer || meets) && cm.loaded && !cm.from_cache && !cm.newer;
+        let joins = (!newer || first.is_some_and(|f| page_last >= f)) && reaches_newest && cm.stale.is_none();
         if joins {
-            if msgs.last().is_none_or(|m| cm.list.first().is_none_or(|f| m.id < f.id)) {
+            if cm.list.first().is_none_or(|f| page_first < f.id) {
                 cm.has_more = older;
             }
             cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
         } else {
-            if newer && !cm.newer && cm.loaded && !cm.from_cache {
+            if newer && reaches_newest && cm.stale.is_none() {
                 let sent = cm.list.iter().filter(|m| !(m.meta.pending || m.meta.failed));
                 let n = sent.clone().count();
                 cm.present = sent.skip(n.saturating_sub(PRESENT_KEPT)).cloned().collect();
@@ -3949,19 +4041,21 @@ impl Store {
             if !newer {
                 cm.present.clear();
             }
-            cm.list.retain(|m| m.meta.pending || m.meta.failed);
+            // (With what came in while the page was on its way, if that goes
+            // under it.)
+            cm.list.retain(|m| m.meta.pending || m.meta.failed || (!newer && reaches_newest && m.id > page_last));
             cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
             cm.has_more = older;
             cm.newer = newer;
         }
         cm.loaded = true;
         cm.from_cache = false;
-        cm.stale = false;
+        cm.stale = None;
     }
 
     /// A page of messages after the newest a jump loaded. Once one comes back
     /// short (or with the channel's newest), the list reaches the present.
-    fn add_newer(&mut self, channel: Id, size: usize, mut msgs: Vec<Message>) {
+    fn add_newer(&mut self, channel: Id, after: Id, size: usize, mut msgs: Vec<Message>) {
         self.learn_page(&mut msgs);
         let last = self.channels.get(&channel).and_then(|c| c.last_message_id);
         let Some(cm) = self.messages.get_mut(&channel) else { return };
@@ -3973,6 +4067,8 @@ impl Store {
         }
         let empty = msgs.is_empty();
         let full = msgs.len() >= size;
+        let to = ends(&msgs).1.filter(|_| full).unwrap_or(Id(u64::MAX));
+        let msgs = cm.with_apart(msgs, after, to);
         cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
         let newest = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id);
         let behind = last.is_some_and(|l| newest.is_none_or(|n| n < l));
@@ -4018,7 +4114,7 @@ impl Store {
             msgs.sort_unstable_by_key(|m| m.id);
             cm.present = msgs;
             cm.loading = false;
-            cm.stale = false;
+            cm.stale = None;
             return;
         }
         // The disk-cached page is replaced by the real one (it may have
@@ -4029,22 +4125,36 @@ impl Store {
             cm.loaded = false;
         }
         let full = msgs.len() >= size;
-        // The newest page after a while offline: if more was missed than it
-        // holds, what was loaded before no longer joins on, and goes (Discord
-        // web starts the list again). Only what RustCord alone has stays.
-        if before.is_none() && cm.loaded && full {
-            let newest = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id);
-            if newest.is_some_and(|n| msgs.iter().all(|m| m.id > n)) {
-                cm.list.retain(keep_message);
+        let (oldest, newest) = ends(&msgs);
+        // (A page that isn't full has the channel's first message.)
+        let from = oldest.filter(|_| full).unwrap_or_default();
+        if before.is_none() && cm.loaded {
+            // The newest page after a while offline: if more was missed than
+            // it holds, what was loaded before no longer joins on, and goes
+            // (Discord web starts the list again). What came in since does.
+            let known = cm.stale.or_else(|| cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id));
+            if full && known.is_none_or(|known| from > known) {
+                let since = cm.stale.and_then(|known| cm.list.iter().find(|m| m.in_history() && m.id > known));
+                let first = since.map_or(from, |m| m.id.min(from));
+                let mut gone = std::mem::take(&mut cm.list);
+                cm.list = gone.split_off(gone.partition_point(|m| m.id < first));
+                // Only what RustCord alone has stays, for the pages it's from.
+                gone.retain(keep_message);
+                cm.apart = merge_page(std::mem::take(&mut cm.apart), gone);
                 cm.has_more = true;
+            } else if cm.stale.is_some() {
+                drop_deleted(&mut cm.list, &msgs, from, newest.unwrap_or_default());
             }
         }
         if before.is_some() || !cm.loaded {
             cm.has_more = full;
         }
+        msgs = cm.with_apart(msgs, from, before.unwrap_or(Id(u64::MAX)));
         cm.loaded = true;
         cm.loading = false;
-        cm.stale = false;
+        if before.is_none() {
+            cm.stale = None;
+        }
         cm.error = None;
         cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
     }
@@ -5456,7 +5566,7 @@ mod tests {
         assert_eq!(ends(&store), (2002, 2200));
         assert_eq!(store.messages[&ch].list.iter().filter(|m| m.is_ephemeral()).map(|m| m.id.0).collect::<Vec<_>>(), [2005]);
         // After a lost connection: with the page loaded anew, which may replace the list.
-        store.messages.get_mut(&ch).unwrap().stale = true;
+        store.messages.get_mut(&ch).unwrap().stale = Some(Id(2200));
         store.insert_note(note(2203));
         assert_eq!(ends(&store).1, 2200);
         store.add_page(ch, Page::Latest, 50, even(1052..=1101));
@@ -5519,6 +5629,102 @@ mod tests {
         store.add_history(ch, None, 16, rpage(101..=116));
         let cm = &store.messages[&ch];
         assert_eq!((cm.list[0].id, cm.list.len(), cm.has_more), (Id(101), 16, true));
+    }
+
+    /// The channel's messages, by number.
+    fn listed(store: &Store, ch: Id) -> Vec<u64> {
+        store.messages[&ch].list.iter().map(|m| m.id.0).collect()
+    }
+
+    #[test]
+    fn what_comes_in_after_a_reconnect_doesnt_hide_what_was_missed() {
+        let ch = Id(9);
+        let live = |id| Message { id: Id(id), channel_id: ch, ..Default::default() };
+        let offline = |store: &mut Store| {
+            store.me = Some(User::default());
+            store.load_ready(&json!({}));
+        };
+        let mut store = Store::default();
+        store.add_page(ch, Page::Latest, 10, rpage(1..=10));
+        // Thirty messages later the connection is back, and two come in.
+        offline(&mut store);
+        store.insert_message(live(41));
+        store.insert_message(live(42));
+        store.add_page(ch, Page::Latest, 10, rpage(33..=42));
+        assert_eq!(listed(&store, ch), (33..=42).collect::<Vec<_>>());
+        assert!(store.messages[&ch].has_more);
+        store.add_page(ch, Page::Before(Id(33)), 20, rpage(13..=32));
+        assert_eq!(listed(&store, ch), (13..=42).collect::<Vec<_>>());
+        // More came in since than a page has: they join on as well.
+        offline(&mut store);
+        (61..=75).for_each(|id| assert!(store.insert_message(live(id))));
+        store.add_page(ch, Page::Latest, 10, rpage(66..=75));
+        assert_eq!(listed(&store, ch), (61..=75).collect::<Vec<_>>());
+        // Nothing missed but that one was deleted.
+        offline(&mut store);
+        store.add_page(ch, Page::Latest, 10, page(&[76, 75, 74, 73, 71, 70, 69, 68, 67, 66]));
+        assert_eq!(listed(&store, ch), (61..=76).filter(|id| *id != 72).collect::<Vec<_>>());
+        // Two connections lost before it's opened: what's missing starts at the first.
+        offline(&mut store);
+        store.insert_message(live(101));
+        offline(&mut store);
+        store.insert_message(live(151));
+        store.add_page(ch, Page::Latest, 10, rpage(142..=151));
+        assert_eq!(listed(&store, ch), (142..=151).collect::<Vec<_>>());
+        // A channel that had no messages, and has many now.
+        let mut store = Store::default();
+        store.add_page(ch, Page::Latest, 10, Vec::new());
+        offline(&mut store);
+        store.add_page(ch, Page::Latest, 10, rpage(11..=20));
+        assert!(store.messages[&ch].has_more);
+    }
+
+    #[test]
+    fn a_jump_after_a_reconnect_leaves_no_hole_either() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(300)), ..Default::default() });
+        store.add_page(ch, Page::Latest, 10, rpage(91..=100));
+        store.me = Some(User::default());
+        store.load_ready(&json!({}));
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(300)), ..Default::default() });
+        store.insert_message(Message { id: Id(300), channel_id: ch, ..Default::default() });
+        store.add_page(ch, Page::Around(Id(200)), 30, rpage(185..=214));
+        assert_eq!(listed(&store, ch), (185..=214).collect::<Vec<_>>());
+        let cm = &store.messages[&ch];
+        assert!(cm.newer && cm.has_more && cm.stale.is_none() && cm.present.is_empty());
+        // Nothing around it: all stays, for the newest page to come.
+        let mut store = Store::default();
+        store.add_page(ch, Page::Around(Id(200)), 30, Vec::new());
+        assert!(!store.messages[&ch].loaded && !store.messages[&ch].loading);
+        store.add_page(ch, Page::Latest, 10, rpage(91..=100));
+        store.add_page(ch, Page::Around(Id(200)), 30, Vec::new());
+        assert!(store.messages[&ch].has_more);
+        assert_eq!(listed(&store, ch).len(), 10);
+    }
+
+    #[test]
+    fn messages_only_rustcord_has_come_back_with_their_page() {
+        let ch = Id(9);
+        let mut store = Store::default();
+        store.add_page(ch, Page::Latest, 10, rpage(1..=10));
+        for (id, edited) in [(4, false), (6, true), (8, true)] {
+            let m = store.message_mut(ch, Id(id)).unwrap();
+            m.meta.deleted = !edited;
+            m.meta.edit_history.extend(edited.then(|| discord::model::PastEdit { content: String::new(), timestamp: None }));
+        }
+        store.add_page(ch, Page::Latest, 10, rpage(41..=50));
+        assert_eq!(listed(&store, ch), (41..=50).collect::<Vec<_>>(), "no gap in between that nobody would see");
+        assert!(store.has_logged(ch));
+        store.add_page(ch, Page::Before(Id(41)), 20, rpage(21..=40));
+        assert_eq!(listed(&store, ch).len(), 30);
+        // The deleted one is missing in it, and the one edited last was deleted since.
+        store.add_page(ch, Page::Before(Id(21)), 20, rpage(1..=20).into_iter().filter(|m| m.id != Id(4) && m.id != Id(8)).collect());
+        assert_eq!(listed(&store, ch), (1..=50).filter(|id| *id != 8).collect::<Vec<_>>());
+        assert!(store.message(ch, Id(4)).unwrap().meta.deleted);
+        assert_eq!(store.message(ch, Id(6)).unwrap().meta.edit_history.len(), 1);
+        store.forget_logged(ch);
+        assert!(!store.has_logged(ch));
     }
 
     #[test]

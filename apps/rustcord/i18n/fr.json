@@ -1331,7 +1331,6 @@
   "Couldn't redeem that code: {e}": "Impossible d'utiliser ce code : {e}",
   "Couldn't refresh that connection: {e}": "Impossible d'actualiser cette connexion : {e}",
   "Couldn't remove the app": "Impossible de retirer l'appli",
-  "Couldn't remove the member": "Impossible de retirer le membre",
   "Couldn't remove the permission overwrite": "Impossible de retirer la modification de permissions",
   "Couldn't remove the restrictions: {e}": "Impossible de lever les restrictions : {e}",
   "Couldn't remove the tag": "Impossible de supprimer le tag",

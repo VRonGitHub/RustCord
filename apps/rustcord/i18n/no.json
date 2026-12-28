@@ -1327,7 +1327,6 @@
   "Couldn't redeem that code: {e}": "Kunne ikke løse inn den koden: {e}",
   "Couldn't refresh that connection: {e}": "Kunne ikke oppdatere den tilkoblingen: {e}",
   "Couldn't remove the app": "Kunne ikke fjerne appen",
-  "Couldn't remove the member": "Kunne ikke fjerne medlemmet",
   "Couldn't remove the permission overwrite": "Kunne ikke fjerne tillatelsesoverstyringen",
   "Couldn't remove the restrictions: {e}": "Kunne ikke fjerne begrensningene: {e}",
   "Couldn't remove the tag": "Kunne ikke fjerne taggen",

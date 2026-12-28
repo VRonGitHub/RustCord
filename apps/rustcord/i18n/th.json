@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "แลกรหัสนั้นไม่ได้: {e}",
   "Couldn't refresh that connection: {e}": "รีเฟรชการเชื่อมต่อนั้นไม่ได้: {e}",
   "Couldn't remove the app": "ลบแอปไม่ได้",
-  "Couldn't remove the member": "นำสมาชิกออกไม่ได้",
   "Couldn't remove the permission overwrite": "ลบการแทนที่การอนุญาตไม่ได้",
   "Couldn't remove the restrictions: {e}": "ลบข้อจำกัดไม่ได้: {e}",
   "Couldn't remove the tag": "ลบแท็กไม่ได้",

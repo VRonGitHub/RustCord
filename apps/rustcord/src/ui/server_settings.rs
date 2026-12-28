@@ -8,7 +8,6 @@ use super::button::Look as Btn;
 use super::toggle_switch;
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
-use crate::role_changes::NextChange;
 use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, rgb, POPOUT_SHADOW, Theme};
 use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
@@ -634,7 +633,6 @@ enum Pending {
     /// With the places the moved roles had, should Discord refuse.
     MoveRoles(Vec<(Id, i64)>),
     AddRoleMembers(Id, Vec<Id>),
-    RemoveRoleMember(Id, Id),
     UploadEmoji,
     RenameEmoji,
     DeleteEmoji(Id),
@@ -664,7 +662,6 @@ impl Pending {
             Pending::DeleteRole(_) => "Couldn't delete the role",
             Pending::MoveRoles(_) => "Couldn't move the role",
             Pending::AddRoleMembers(..) => "Couldn't add the members",
-            Pending::RemoveRoleMember(..) => "Couldn't remove the member",
             Pending::UploadEmoji => "Couldn't upload the emoji",
             Pending::RenameEmoji => "Couldn't rename the emoji",
             Pending::DeleteEmoji(_) => "Couldn't delete the emoji",
@@ -1300,6 +1297,23 @@ impl RustCord {
         }
     }
 
+    /// `users` were given a role or lost it: the list on its page, and how many
+    /// have it (Discord web counts along as well, it doesn't ask again).
+    pub(super) fn ss_role_changed(&mut self, g: Id, role: Id, users: &[Id], add: bool) {
+        if let Some(list) = self.ss_list_mut(&tag_role_members(g, role)) {
+            list.retain(|u| Id::from_value(u).is_some_and(|u| !users.contains(&u)));
+            if add {
+                list.extend(users.iter().map(|u| json!(u.to_string())));
+            }
+        }
+        if let Some(Ok(counts)) = self.api_results.get_mut(&tag_counts(g)) {
+            if let Some(count) = counts.get_mut(role.to_string()) {
+                let (n, more) = (count.as_u64().unwrap_or(0), users.len() as u64);
+                *count = json!(if add { n + more } else { n.saturating_sub(more) });
+            }
+        }
+    }
+
     /// The emoji pickers read the store: give it the list you just changed.
     fn ss_sync_store_emojis(&mut self, g: Id) {
         let Some(Ok(Value::Array(list))) = self.api_result(&tag_emojis(g)) else { return };
@@ -1433,15 +1447,8 @@ impl RustCord {
             }
             Pending::AddRoleMembers(role, users) => {
                 let Some(g) = guild else { return };
-                if let Some(list) = self.ss_list_mut(&tag_role_members(g, role)) {
-                    list.extend(users.iter().map(|u| json!(u.to_string())));
-                }
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
-            }
-            Pending::RemoveRoleMember(role, user) => {
-                let Some(g) = guild else { return };
-                self.ss_list_remove(&tag_role_members(g, role), |u| Id::from_value(u) == Some(user));
-                self.api(&tag_counts(g), Method::GET, format!("/guilds/{g}/roles/member-counts"), None);
+                self.ss_role_changed(g, role, &users, true);
+                users.iter().for_each(|user| self.store.role_given(g, *user, role));
             }
             Pending::UploadEmoji | Pending::RenameEmoji => {
                 let Some(g) = guild else { return };
@@ -1675,10 +1682,7 @@ impl RustCord {
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
-                let left = |m: &crate::store::MemberInfo| m.roles.iter().copied().filter(|r| *r != role).collect();
-                let roles = self.store.members.get(&(g, user)).filter(|_| self.store.knows_member(g, user)).map(left);
-                let (method, path, body) = self.role_request(g, user, &NextChange { role, add: false, roles });
-                self.ss_send(st, Pending::RemoveRoleMember(role, user), method, path, body);
+                self.mod_set_role(g, user, role, false);
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };

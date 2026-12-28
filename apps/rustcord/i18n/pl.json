@@ -1331,7 +1331,6 @@
   "Couldn't redeem that code: {e}": "Nie udało się zrealizować tego kodu: {e}",
   "Couldn't refresh that connection: {e}": "Nie udało się odświeżyć tego połączenia: {e}",
   "Couldn't remove the app": "Nie udało się usunąć aplikacji",
-  "Couldn't remove the member": "Nie udało się usunąć członka",
   "Couldn't remove the permission overwrite": "Nie udało się usunąć nadpisania uprawnień",
   "Couldn't remove the restrictions: {e}": "Nie udało się usunąć ograniczeń: {e}",
   "Couldn't remove the tag": "Nie udało się usunąć tagu",

@@ -1189,8 +1189,10 @@ const MISSED_CALL: u8 = 253;
 
 /// Discord's NEW line colour (--background-feedback-notification).
 const NEW_RED: Color32 = Color32::from_rgb(210, 45, 57);
-/// The height of the line with the date over a day's first message.
+/// The height of the date over a day's first message, and where in it the
+/// line is.
 const DATE_LINE: f32 = 36.0;
+const DATE_LINE_AT: f32 = 24.0;
 /// Discord's ChatCheckIcon (Mark As Read), in white.
 const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12.66 21.98c.4-.03.56-.51.28-.8l-.06-.06a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l2.53-2.52a3 3 0 0 1 .64-.5c.14-.07.24-.2.27-.34a10 10 0 1 0-18.24 3.32c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12c.22 0 .44 0 .66-.02Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 0 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
 
@@ -3863,7 +3865,7 @@ impl RustCord {
                         new_anchor = Some((m.id, own));
                     }
                     if first_new == Some(m.id) {
-                        line_at = Some(y + 8.0);
+                        line_at = Some(y + if new_day && day.is_some() { DATE_LINE_AT } else { 8.0 });
                     }
                     if let Some((_, _, off, _)) = restoring.filter(|r| restore_ready && r.1 == m.id) {
                         restore_to = Some(own + off);
@@ -4030,7 +4032,13 @@ impl RustCord {
                         ui.scroll_with_delta_animation(vec2(0.0, -(target - viewport.top())), egui::style::ScrollAnimation::none());
                         self.scroll_restore.set(None);
                         ui.ctx().request_repaint();
-                    } else if !restore_ready && cm.loaded && !cm.loading && !cm.from_cache {
+                    } else if restore_ready {
+                        // Folded away since, or hidden by a filter: the one
+                        // shown after it.
+                        let after = listed.iter().map(|(id, _)| Id(*id)).find(|id| *id > msg);
+                        self.scroll_restore.set(after.map(|m| (ch, m, 0.0, 2)));
+                        ui.ctx().request_repaint();
+                    } else if cm.loaded && !cm.loading && !cm.from_cache {
                         // Not loaded: the page around it, as for a jump. Not in
                         // that either (deleted): the message after it.
                         let after = cm.list.iter().find(|m| m.id > msg).map(|m| m.id);
@@ -4193,8 +4201,7 @@ impl RustCord {
     fn divider(&self, ui: &mut Ui, label: &str, unread: bool) {
         let t = &self.theme;
         let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), DATE_LINE), Sense::hover());
-        let rect = Rect::from_min_size(whole.min + vec2(0.0, 16.0), vec2(whole.width(), 16.0));
-        let (left, right, y) = (rect.left() + 16.0, rect.right() - 14.0, rect.top() + 8.0);
+        let (left, right, y) = (whole.left() + 16.0, whole.right() - 14.0, whole.top() + DATE_LINE_AT);
         let (text, line) = if unread { (NEW_RED, NEW_RED) } else { (t.text_muted, t.bg_hover) };
         let galley = ui.painter().layout_no_wrap(label.to_string(), bold_font(12.0), text);
         let (w, c) = (galley.size().x, (left + right) / 2.0);

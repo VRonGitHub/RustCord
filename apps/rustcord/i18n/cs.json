@@ -1332,7 +1332,6 @@
   "Couldn't redeem that code: {e}": "Nepodařilo se uplatnit tento kód: {e}",
   "Couldn't refresh that connection: {e}": "Nepodařilo se obnovit toto propojení: {e}",
   "Couldn't remove the app": "Nepodařilo se odebrat aplikaci",
-  "Couldn't remove the member": "Člena se nepodařilo odebrat",
   "Couldn't remove the permission overwrite": "Nepodařilo se odebrat přepsání oprávnění",
   "Couldn't remove the restrictions: {e}": "Nepodařilo se odebrat omezení: {e}",
   "Couldn't remove the tag": "Nepodařilo se odebrat štítek",

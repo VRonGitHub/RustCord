@@ -1331,7 +1331,6 @@
   "Couldn't redeem that code: {e}": "No se pudo canjear ese código: {e}",
   "Couldn't refresh that connection: {e}": "No se pudo actualizar esa conexión: {e}",
   "Couldn't remove the app": "No se pudo quitar la aplicación",
-  "Couldn't remove the member": "No se pudo eliminar al miembro",
   "Couldn't remove the permission overwrite": "No se pudo quitar la sobrescritura de permisos",
   "Couldn't remove the restrictions: {e}": "No se pudieron eliminar las restricciones: {e}",
   "Couldn't remove the tag": "No se pudo eliminar la etiqueta",

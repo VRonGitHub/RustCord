@@ -1331,7 +1331,6 @@
   "Couldn't redeem that code: {e}": "Det gick inte att lösa in den koden: {e}",
   "Couldn't refresh that connection: {e}": "Det gick inte att uppdatera den anslutningen: {e}",
   "Couldn't remove the app": "Det gick inte att ta bort appen",
-  "Couldn't remove the member": "Det gick inte att ta bort medlemmen",
   "Couldn't remove the permission overwrite": "Det gick inte att ta bort behörighetsåsidosättningen",
   "Couldn't remove the restrictions: {e}": "Det gick inte att ta bort begränsningarna: {e}",
   "Couldn't remove the tag": "Det gick inte att ta bort taggen",

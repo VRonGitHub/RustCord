@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "해당 코드를 사용할 수 없었어요: {e}",
   "Couldn't refresh that connection: {e}": "해당 연결을 새로 고칠 수 없었어요: {e}",
   "Couldn't remove the app": "앱을 제거할 수 없었어요",
-  "Couldn't remove the member": "멤버를 제거할 수 없어요",
   "Couldn't remove the permission overwrite": "권한 덮어쓰기를 제거할 수 없었어요",
   "Couldn't remove the restrictions: {e}": "제한을 해제할 수 없었어요: {e}",
   "Couldn't remove the tag": "태그를 제거할 수 없었어요",

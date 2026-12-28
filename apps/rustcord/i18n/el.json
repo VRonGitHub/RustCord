@@ -1332,7 +1332,6 @@
   "Couldn't redeem that code: {e}": "Δεν ήταν δυνατή η εξαργύρωση αυτού του κωδικού: {e}",
   "Couldn't refresh that connection: {e}": "Δεν ήταν δυνατή η ανανέωση αυτής της σύνδεσης: {e}",
   "Couldn't remove the app": "Δεν ήταν δυνατή η αφαίρεση της εφαρμογής",
-  "Couldn't remove the member": "Δεν ήταν δυνατή η αφαίρεση του μέλους",
   "Couldn't remove the permission overwrite": "Δεν ήταν δυνατή η αφαίρεση της παράκαμψης άδειας",
   "Couldn't remove the restrictions: {e}": "Δεν ήταν δυνατή η αφαίρεση των περιορισμών: {e}",
   "Couldn't remove the tag": "Δεν ήταν δυνατή η αφαίρεση του tag",

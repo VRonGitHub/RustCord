@@ -676,9 +676,6 @@ pub struct RustCord {
     pub dm_panel_of: Option<Id>,
     /// The page requests are said to come from (see `open_page`).
     pub page_noted: crate::open_page::OpenPage,
-    /// (user, server) whose member changed (GUILD_MEMBER_UPDATE) while their
-    /// server profile was being fetched: the answer's member is the older.
-    member_changed: HashSet<(Id, Id)>,
     /// User panel mic / headphone buttons.
     pub self_mute: bool,
     pub self_deaf: bool,
@@ -1349,7 +1346,6 @@ impl RustCord {
             profile_asked: HashMap::new(),
             dm_panel_of: None,
             page_noted: Default::default(),
-            member_changed: HashSet::new(),
             self_mute,
             self_deaf,
             custom_status_dialog: None,
@@ -2171,7 +2167,6 @@ impl RustCord {
         self.profiles.clear();
         self.profile_order.clear();
         self.profile_asked.clear();
-        self.member_changed.clear();
         self.guild_profiles.clear();
         self.api_results.clear();
         self.compose.command_picker = None;
@@ -2482,7 +2477,12 @@ impl RustCord {
                         cm.loading = false;
                     }
                     if let Some((c, msg, attempt)) = self.pending_jump.filter(|(c, _, _)| *c == channel) {
-                        self.jump_to_message(c, msg, attempt);
+                        if attempt == 0 || matches!(page, Page::Around(_)) {
+                            self.jump_to_message(c, msg, attempt);
+                        } else {
+                            // (Its page didn't load, and you read on instead.)
+                            self.pending_jump = None;
+                        }
                     }
                     // Keep the newest messages (all of today's that are loaded)
                     // on disk for the next time (not history a jump went back to).
@@ -2822,9 +2822,10 @@ impl RustCord {
                 self.set_status(&status, None);
             }
             Event::Profile { user, guild, mut result } => {
-                if let Some(asked) = self.profile_asked.get_mut(&(user, guild)) {
+                let asked = self.profile_asked.get_mut(&(user, guild)).map(|asked| {
                     asked.waiting = false;
-                }
+                    asked.at
+                });
                 let before = self.profiles.get(&(user, guild)).and_then(|r| r.as_ref().ok());
                 match &mut result {
                     Ok(p) => p.completed_with(before),
@@ -2841,7 +2842,7 @@ impl RustCord {
                     }
                 }
                 if let (Some(g), Ok(p)) = (guild, &mut result) {
-                    if self.member_changed.remove(&(user, g)) {
+                    if asked.is_some_and(|at| self.store.told_since(g, user, at)) {
                         // The gateway's member is the newer one.
                         if let (Some(m), Some(info)) = (p.guild_member.as_mut(), self.store.members.get(&(g, user))) {
                             (m.nick, m.roles, m.display_name_styles) = (info.nick.clone(), info.roles.clone(), info.styles.clone());
@@ -2850,7 +2851,7 @@ impl RustCord {
                         self.store.remember_profile_member(g, user, member);
                     } else {
                         // Not (or no longer) in the server: no roles of theirs kept.
-                        self.store.members.remove(&(g, user));
+                        self.store.member_left(g, user);
                     }
                 }
                 if self.profiles.insert((user, guild), result).is_none() {
@@ -3220,9 +3221,6 @@ impl RustCord {
                                 None => discord::model::ProfileMember::deserialize(&d).ok(),
                             };
                         }
-                        if self.profile_asked.get(&(user, Some(g))).is_some_and(|a| a.waiting) {
-                            self.member_changed.insert((user, g));
-                        }
                     }
                 }
                 self.store.member_update(&d);
@@ -3231,7 +3229,7 @@ impl RustCord {
             // Someone left (or was removed from) a server: their roles there go.
             "GUILD_MEMBER_REMOVE" => {
                 if let (Some(g), Some(user)) = (Id::from_value(&d["guild_id"]), Id::from_value(&d["user"]["id"])) {
-                    self.store.members.remove(&(g, user));
+                    self.store.member_left(g, user);
                     if let Some(Ok(p)) = self.profiles.get_mut(&(user, Some(g))) {
                         p.guild_member = None;
                     }
@@ -4903,7 +4901,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
         // (Not while reading history a jump left short of the newest message,
         // nor while last time's page is shown and the new one is on its way.)
-        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer && !cm.from_cache && !cm.stale) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
+        if self.unread_marker.contains_key(&ch) || !self.store.messages.get(&ch).is_some_and(|cm| cm.loaded && !cm.newer && !cm.from_cache && cm.stale.is_none()) || self.store.channels.get(&ch).is_some_and(|c| self.store.is_hidden(c)) {
             return false;
         }
         // Scrolled up reading history: Discord marks it read only once you're
@@ -4954,7 +4952,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if cm.loading || cm.error.is_some() {
             return;
         }
-        if !cm.loaded || cm.stale {
+        if !cm.loaded || cm.stale.is_some() {
             cm.loading = true;
             // A jump into it: only the page around that message, as on
             // Discord web, and none of the newest ones first.
@@ -4988,7 +4986,9 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     /// when it's far back (see `ChannelMessages::newer`).
     pub fn jump_to_message(&mut self, channel: Id, msg: Id, attempt: u8) {
         let Some(cm) = self.store.messages.get(&channel) else { return };
-        if cm.list.iter().any(|m| m.id == msg) {
+        // (From before a reconnect: the page around it, as what's loaded there
+        // may go with the newest page.)
+        if cm.stale.is_none() && cm.list.iter().any(|m| m.id == msg) {
             self.pending_jump = None;
             self.ctx.data_mut(|d| d.insert_temp(egui::Id::new(("jump_to", channel.0)), (msg, 0.0f64, false)));
             self.ctx.request_repaint();
@@ -5049,7 +5049,11 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if let Some(cm) = self.store.messages.get_mut(&channel) {
             cm.error = None;
         }
-        self.ensure_loaded(channel);
+        match self.pending_jump.filter(|(c, _, _)| *c == channel) {
+            // (A jump whose page didn't load, with others there.)
+            Some((_, msg, _)) if self.store.messages.get(&channel).is_some_and(|cm| cm.loaded) => self.jump_to_message(channel, msg, 0),
+            _ => self.ensure_loaded(channel),
+        }
     }
 
     // ---- sending ------------------------------------------------------------

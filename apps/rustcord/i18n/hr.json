@@ -1326,7 +1326,6 @@
   "Couldn't redeem that code: {e}": "Nije uspjelo iskorištavanje tog koda: {e}",
   "Couldn't refresh that connection: {e}": "Nije uspjelo osvježavanje te veze: {e}",
   "Couldn't remove the app": "Nije uspjelo uklanjanje aplikacije",
-  "Couldn't remove the member": "Član se nije mogao ukloniti",
   "Couldn't remove the permission overwrite": "Nije uspjelo uklanjanje nadjačavanja dozvola",
   "Couldn't remove the restrictions: {e}": "Nije uspjelo uklanjanje ograničenja: {e}",
   "Couldn't remove the tag": "Nije uspjelo uklanjanje taga",

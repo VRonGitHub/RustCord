@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "Този код не можа да бъде осребрен: {e}",
   "Couldn't refresh that connection: {e}": "Тази връзка не можа да бъде обновена: {e}",
   "Couldn't remove the app": "Приложението не можа да бъде премахнато",
-  "Couldn't remove the member": "Членът не можа да бъде премахнат",
   "Couldn't remove the permission overwrite": "Замената на разрешения не можа да бъде премахната",
   "Couldn't remove the restrictions: {e}": "Ограниченията не можаха да бъдат премахнати: {e}",
   "Couldn't remove the tag": "Тагът не можа да бъде премахнат",

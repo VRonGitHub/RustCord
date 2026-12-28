@@ -1333,7 +1333,6 @@
   "Couldn't redeem that code: {e}": "无法兑换该代码：{e}",
   "Couldn't refresh that connection: {e}": "无法刷新该连接：{e}",
   "Couldn't remove the app": "无法移除 APP",
-  "Couldn't remove the member": "无法移除成员",
   "Couldn't remove the permission overwrite": "无法移除权限覆写",
   "Couldn't remove the restrictions: {e}": "无法移除限制：{e}",
   "Couldn't remove the tag": "无法移除标签",

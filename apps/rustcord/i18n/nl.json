@@ -1320,7 +1320,6 @@
   "Couldn't redeem that code: {e}": "Kon die code niet inwisselen: {e}",
   "Couldn't refresh that connection: {e}": "Kon die verbinding niet vernieuwen: {e}",
   "Couldn't remove the app": "Kon de app niet verwijderen",
-  "Couldn't remove the member": "Kan het lid niet verwijderen",
   "Couldn't remove the permission overwrite": "Kon de machtigingsoverschrijving niet verwijderen",
   "Couldn't remove the restrictions: {e}": "Kon de beperkingen niet opheffen: {e}",
   "Couldn't remove the tag": "Kon de tag niet verwijderen",

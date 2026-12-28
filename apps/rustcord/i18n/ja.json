@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "そのコードを引き換えできませんでした: {e}",
   "Couldn't refresh that connection: {e}": "その接続を更新できませんでした: {e}",
   "Couldn't remove the app": "アプリを削除できませんでした",
-  "Couldn't remove the member": "メンバーを削除できませんでした",
   "Couldn't remove the permission overwrite": "権限の上書きを削除できませんでした",
   "Couldn't remove the restrictions: {e}": "制限を解除できませんでした: {e}",
   "Couldn't remove the tag": "タグを削除できませんでした",

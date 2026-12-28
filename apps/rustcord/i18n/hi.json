@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "वह कोड रिडीम नहीं कर पाए: {e}",
   "Couldn't refresh that connection: {e}": "वह कनेक्शन रिफ़्रेश नहीं कर पाए: {e}",
   "Couldn't remove the app": "ऐप हटा नहीं पाए",
-  "Couldn't remove the member": "मेम्बर को हटाया नहीं जा सका",
   "Couldn't remove the permission overwrite": "परमिशन ओवरराइट हटा नहीं पाए",
   "Couldn't remove the restrictions: {e}": "पाबंदियाँ हटा नहीं पाए: {e}",
   "Couldn't remove the tag": "टैग हटा नहीं पाए",

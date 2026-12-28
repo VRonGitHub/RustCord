@@ -345,6 +345,9 @@ impl RustCord {
         let q = search.trim().to_lowercase();
         let mut shown = 0;
         for user in ids {
+            if self.store.taking_role(g, user, role) {
+                continue;
+            }
             let (name, username) = self.role_member_names(g, user);
             if !q.is_empty() && !name.to_lowercase().contains(&q) && !username.to_lowercase().contains(&q) {
                 continue;

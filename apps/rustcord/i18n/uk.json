@@ -1334,7 +1334,6 @@
   "Couldn't redeem that code: {e}": "Не вдалося активувати цей код: {e}",
   "Couldn't refresh that connection: {e}": "Не вдалося оновити це з'єднання: {e}",
   "Couldn't remove the app": "Не вдалося видалити програму",
-  "Couldn't remove the member": "Не вдалося вилучити учасника",
   "Couldn't remove the permission overwrite": "Не вдалося видалити перевизначення дозволів",
   "Couldn't remove the restrictions: {e}": "Не вдалося зняти обмеження: {e}",
   "Couldn't remove the tag": "Не вдалося видалити тег",

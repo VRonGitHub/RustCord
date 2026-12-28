@@ -1330,7 +1330,6 @@
   "Couldn't redeem that code: {e}": "Der Code konnte nicht eingelöst werden: {e}",
   "Couldn't refresh that connection: {e}": "Diese Verknüpfung konnte nicht aktualisiert werden: {e}",
   "Couldn't remove the app": "Die App konnte nicht entfernt werden",
-  "Couldn't remove the member": "Das Mitglied konnte nicht entfernt werden",
   "Couldn't remove the permission overwrite": "Die Berechtigungsüberschreibung konnte nicht entfernt werden",
   "Couldn't remove the restrictions: {e}": "Die Einschränkungen konnten nicht aufgehoben werden: {e}",
   "Couldn't remove the tag": "Tag konnte nicht entfernt werden",
