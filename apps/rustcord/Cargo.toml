@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+# Android runs the shared library's `android_main` (see src/lib.rs), so the
+# crate needs a library target next to the desktop binary.
+[lib]
+crate-type = ["cdylib"]
+
 [dependencies]
 discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
@@ -15,7 +20,10 @@ chrono = "0.4"
 # The PC's time zone for the client identity (already in the graph through chrono).
 iana-time-zone = "0.1"
 directories = "5"
-eframe = "0.29"
+# Android: the native-activity backend (a regular Activity with an IME, which
+# a text-heavy client like this one wants), so the same eframe runs on a
+# phone. The feature is inert on desktop.
+eframe = { version = "0.29", features = ["android-native-activity"] }
 # (Not its "file" feature: no picture is read from a file:// address, and a
 # message must never be able to make RustCord open one.)
 # Text on picture uploads and the Windows tray icon, also used by egui.
@@ -199,3 +207,8 @@ windows-core = "0.58"
 # The login page's WebView2 events (a process that stopped, a page that
 # didn't load), at the version wry uses.
 webview2-com = "=0.39.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The Activity Android runs RustCord in (winit 0.30's android-native-activity
+# backend; already in the lock at this version through winit).
+android-activity = "0.6"

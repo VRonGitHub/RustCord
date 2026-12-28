@@ -6,3 +6,28 @@
 # follow this setting.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Android cross-compilation through the NDK r27c. The clang wrappers pick the
+# right sysroot, libc and default libraries per target; the API level in their
+# names is the app's minimum (26 = Android 8.0, where cpal's AAudio backend
+# lives). The env section feeds the same compilers to the cc crate, so C
+# dependencies (BoringSSL, zstd, OpenH264) build with the NDK too.
+[env]
+CC_aarch64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android26-clang.cmd"
+CXX_aarch64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android26-clang++.cmd"
+AR_aarch64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
+CC_armv7-linux-androideabi = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/armv7a-linux-androideabi26-clang.cmd"
+CXX_armv7-linux-androideabi = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/armv7a-linux-androideabi26-clang++.cmd"
+AR_armv7-linux-androideabi = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
+CC_x86_64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android26-clang.cmd"
+CXX_x86_64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android26-clang++.cmd"
+AR_x86_64-linux-android = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe"
+
+[target.aarch64-linux-android]
+linker = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android26-clang.cmd"
+
+[target.armv7-linux-androideabi]
+linker = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/armv7a-linux-androideabi26-clang.cmd"
+
+[target.x86_64-linux-android]
+linker = "C:/Users/ASNAL/AppData/Local/Android/android-ndk-r27c/toolchains/llvm/prebuilt/windows-x86_64/bin/x86_64-linux-android26-clang.cmd"
