@@ -2164,6 +2164,10 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 sleep(Duration::from_millis(300)).await;
                 em.emit(Event::Api { tag, result: roles.map_err(|e| e.to_string()) });
             }
+            Command::Api { tag, path, body: None, .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/member-ids") => {
+                sleep(Duration::from_millis(400)).await;
+                em.emit(Event::Api { tag, result: Ok(json!([FERRIS.to_string()])) });
+            }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/roles/member-counts") => {
                 em.emit(Event::Api { tag, result: Ok(json!({ "17": 1, "18": 1, "19": 1, "40": 1 })) });
             }

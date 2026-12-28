@@ -113,6 +113,8 @@ pub enum UiAction {
     OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect, fake: bool },
     /// An emoji in a message clicked: its popout.
     OpenEmoji { emoji: super::emoji_popout::Clicked, message: Id, anchor: Rect },
+    /// A role's mention: who has it (None: @everyone).
+    OpenRole { guild: Id, role: Option<Id>, anchor: Rect },
     AudioToggle(String),
     AudioSeek(String, f32),
     /// Play a track that isn't playing yet from this far in.
@@ -2828,6 +2830,7 @@ impl RustCord {
             UiAction::OpenTag { guild, pos } => self.open_tag_popout(guild, pos),
             UiAction::OpenSticker { sticker, channel, message, anchor, fake } => self.open_sticker_popout(sticker, channel, message, anchor, fake),
             UiAction::OpenEmoji { emoji, message, anchor } => self.open_emoji_popout(emoji, message, anchor),
+            UiAction::OpenRole { guild, role, anchor } => self.open_role_popout(guild, role, anchor),
         }
     }
 
@@ -7004,20 +7007,30 @@ impl RustCord {
                         }
                     }
                     Inline::Role(role) => {
-                        let name = self.store.role_name(self.guild_of(m), *role).unwrap_or_else(|| "deleted-role".into());
+                        let guild = self.guild_of(m);
+                        let known = self.store.role_name(guild, *role);
+                        let clickable = known.is_some();
+                        let name = known.unwrap_or_else(|| "deleted-role".into());
                         // Coloured roles tint their mention.
-                        let rc = self.store.role_color(self.guild_of(m), &[*role]).filter(|c| *c != 0).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
-                        let gradient = self.store.role_gradient(self.guild_of(m), &[*role]).and_then(|c| super::role_style::RoleGradient::new(c, t.light));
-                        let r = role_chip(ui, t, None, format!("@{name}"), size, rc, gradient, false);
+                        let rc = self.store.role_color(guild, &[*role]).filter(|c| *c != 0).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+                        let gradient = self.store.role_gradient(guild, &[*role]).and_then(|c| super::role_style::RoleGradient::new(c, t.light));
+                        let r = role_chip(ui, t, None, format!("@{name}"), size, rc, gradient, clickable);
                         whole(ui, r.rect, format!("@{name}"));
+                        if let Some(guild) = guild.filter(|_| clickable && r.clicked()) {
+                            actions.push(UiAction::OpenRole { guild, role: Some(*role), anchor: r.rect });
+                        }
                     }
                     Inline::Game(game) => {
                         let (name, icon) = self.game_named(m, *game);
                         drawn.set(game_chip(ui, t, &name, icon, size).rect);
                     }
                     Inline::Everyone(word) => {
-                        let r = mention_chip_with(ui, t, None, word.to_string(), size, None, false);
+                        let guild = self.guild_of(m).filter(|_| *word == "@everyone");
+                        let r = mention_chip_with(ui, t, None, word.to_string(), size, None, guild.is_some());
                         whole(ui, r.rect, word.to_string());
+                        if let Some(guild) = guild.filter(|_| r.clicked()) {
+                            actions.push(UiAction::OpenRole { guild, role: None, anchor: r.rect });
+                        }
                     }
                     Inline::Command(name) => {
                         let chip = mention_chip(ui, t, format!("/{name}"), size, None);
@@ -7966,7 +7979,7 @@ impl RustCord {
         };
         ui.interact(hit, egui::Id::new(("slowmode_tip", ch.0)), Sense::hover()).on_hover_text(tip);
         // Ticks once a second while it counts (and once more when the red fades).
-        if let Some(d) = left {
+        if let Some(d) = left.filter(|_| self.slowmode_counts(ch)) {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(u64::from(d.subsec_millis()) + 1));
         }
         if let Some((_, at)) = flash {

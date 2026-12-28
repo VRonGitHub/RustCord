@@ -286,6 +286,16 @@ pub enum RailDrag {
 /// `RustCord::trim_once_settled`.
 static SETTLE_AT_MS: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
 
+/// What slowmode has you wait for in a channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlowWait {
+    /// Your message to get there. The time starts then, not while its files
+    /// are still uploading.
+    Sending,
+    /// This moment.
+    Until(Instant),
+}
+
 pub struct RustCord {
     pub ctx: egui::Context,
     pub backend: Backend,
@@ -374,14 +384,17 @@ pub struct RustCord {
     /// A keyboard zoom not written to prefs.json yet (since when).
     pub zoom_unsaved: Option<Instant>,
 
+    /// Channels a notification was shown about, and whether they have been
+    /// unread since: once read, it's taken away.
+    pub notified: HashMap<Id, bool>,
     /// Each channel's unsent message, kept in nav.json.
     pub drafts: HashMap<Id, String>,
     /// The open message box's channel and a hash of its draft last frame:
     /// a change marks nav.json for writing.
     pub draft_seen: (Id, u64),
-    /// Slowmode: when you may send in a channel again (Discord's
+    /// Slowmode: what your next message in a channel waits for (Discord's
     /// SlowmodeStore guess: the channel's interval from your last message).
-    pub slowmode_ends: HashMap<Id, Instant>,
+    pub slowmode_ends: HashMap<Id, SlowWait>,
     /// A message held back by slowmode: the timer shows red for a second.
     pub slowmode_flash: Option<(Id, Instant)>,
     pub reply: Option<ReplyTarget>,
@@ -683,6 +696,10 @@ pub struct RustCord {
     pub sound_files: Vec<(String, std::sync::Arc<[u8]>)>,
     /// An emoji's popout (clicked in a message).
     pub emoji_popout: Option<crate::ui::emoji_popout::EmojiPopout>,
+    /// Who has a role, beside its mention.
+    pub role_popout: Option<crate::ui::role_popout::RolePopout>,
+    /// When Discord was last asked who has a role (server, role).
+    pub role_members_asked: HashMap<(Id, Id), Instant>,
     /// Server name dropdown: (server, frame it opened).
     pub server_menu: Option<(Id, u64)>,
     /// The member right-click menu and the moderation dialogs (kick, ban, timeout…).
@@ -1182,6 +1199,7 @@ impl RustCord {
             zoom_unsaved: None,
             drafts: nav.as_ref().map(|n| n.drafts.iter().cloned().collect()).unwrap_or_default(),
             draft_seen: (Id(0), 0),
+            notified: HashMap::new(),
             slowmode_ends: HashMap::new(),
             slowmode_flash: None,
             reply: None,
@@ -1339,6 +1357,8 @@ impl RustCord {
             sound_dialog: None,
             sound_files: Vec::new(),
             emoji_popout: None,
+            role_popout: None,
+            role_members_asked: HashMap::new(),
             server_menu: None,
             moderation: Default::default(),
             guild_menu: None,
@@ -1663,6 +1683,7 @@ impl RustCord {
         // Its notification (with its sender's avatar) goes too, those on
         // their way never show, and clicking one opens nothing.
         crate::tray::clear_notifications();
+        self.notified.clear();
         self.ctx.forget_all_images();
         crate::diagnostics::release_unused_memory();
         let nav = crate::features::load_nav(crate::features::nav_file(next).as_deref());
@@ -1928,6 +1949,7 @@ impl RustCord {
                         self.select_channel(Some(channel));
                     }
                 }
+                TrayAction::Message { target, message, pick } => self.message_picked(ctx, target, message, pick),
                 TrayAction::Quit => self.quit(ctx),
                 TrayAction::Restart => self.restart(ctx),
                 // Linux: the desktop's notification-area host went away or
@@ -2578,6 +2600,11 @@ impl RustCord {
                 self.toast(crate::i18n::trf(if pinned { "Couldn't pin the message: {error}" } else { "Couldn't unpin the message: {error}" }, &[("error", &error)]), true);
             }
             // (You wrote there from another device a moment ago.)
+            Event::MessageSent { channel } => {
+                if let Some(ms) = self.slowmode_interval(channel) {
+                    self.slowmode_wait(channel, ms);
+                }
+            }
             Event::Cooldown { channel, ms } => {
                 if self.store.channels.get(&channel).is_some_and(|c| !self.store.bypasses_slowmode(c)) {
                     self.slowmode_wait(channel, ms);
@@ -3261,16 +3288,6 @@ impl RustCord {
                 let pings = self.store.pings_me(&msg);
                 // "Only you can see this" replies never make a channel unread.
                 let ephemeral = msg.flags & (1 << 6) != 0;
-                // (Someone accepting your friend request: its text is your own note,
-                // so the alert says what happened instead. A voice message has no text,
-                // and Discord's alert says what it is.)
-                let text = if msg.kind == 67 {
-                    crate::i18n::tr("Accepted your friend request.").to_string()
-                } else if msg.content.is_empty() && msg.is_voice_message() {
-                    crate::i18n::tr("Sent a voice message").to_string()
-                } else {
-                    msg.content.clone()
-                };
                 let suppress_sound = self.rencord.enabled(rencord::plugins::one_ping_per_dm::ID).is_some_and(|plugin| {
                     self.store.channels.get(&channel).is_some_and(|c| rencord::plugins::one_ping_per_dm::suppress(
                         c.kind, self.store.is_unread(channel),
@@ -3278,7 +3295,7 @@ impl RustCord {
                         msg.mention_everyone, &plugin.settings,
                     ))
                 });
-                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| (msg.guild_id, self.store.nick_in(None, Some(channel), author).unwrap_or_else(|| crate::streamer::author(&msg).into_owned()), text, msg.author.avatar_or_default(128)));
+                let alert = (self.store.should_alert(&msg) && !ephemeral).then(|| self.notification_about(&msg));
                 if let Some(c) = self.store.channels.get_mut(&channel).filter(|_| !ephemeral) {
                     c.last_message_id = Some(msg.id);
                 }
@@ -3311,8 +3328,8 @@ impl RustCord {
                 } else if pings {
                     self.store.read_states.entry(channel).or_default().mentions += 1;
                 }
-                if let Some((guild, who, text, avatar)) = alert {
-                    self.message_alert(guild, channel, author, &who, &text, avatar, suppress_sound);
+                if let Some(notification) = alert {
+                    self.message_alert(author, notification, suppress_sound);
                 }
             }
             // Your settings changed (here or in another Discord app).
@@ -5026,26 +5043,41 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
 
     /// How long until slowmode lets you send in `channel` again.
     pub fn slowmode_left(&self, channel: Id) -> Option<Duration> {
-        let end = *self.slowmode_ends.get(&channel)?;
-        end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())
-    }
-
-    /// A message went out: slowmode's wait starts (100 ms over the
-    /// channel's interval, as Discord counts it), unless you bypass it.
-    fn start_slowmode(&mut self, channel: Id) {
-        let Some(c) = self.store.channels.get(&channel) else { return };
-        if c.rate_limit_per_user == 0 || self.store.bypasses_slowmode(c) {
-            self.slowmode_ends.remove(&channel);
-            return;
+        match *self.slowmode_ends.get(&channel)? {
+            SlowWait::Sending => self.slowmode_interval(channel).map(Duration::from_millis),
+            SlowWait::Until(end) => end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()),
         }
-        self.slowmode_wait(channel, u64::from(c.rate_limit_per_user) * 1000);
     }
 
-    /// Slowmode lets you write in `channel` again in `ms`.
+    /// Whether slowmode's wait in `channel` runs: not while your message is
+    /// still on its way (files uploading, a captcha).
+    pub fn slowmode_counts(&self, channel: Id) -> bool {
+        matches!(self.slowmode_ends.get(&channel), Some(SlowWait::Until(_)))
+    }
+
+    /// How long slowmode makes you wait between messages in `channel`, in
+    /// milliseconds. None without slowmode, or if you bypass it.
+    fn slowmode_interval(&self, channel: Id) -> Option<u64> {
+        let c = self.store.channels.get(&channel)?;
+        (c.rate_limit_per_user > 0 && !self.store.bypasses_slowmode(c)).then(|| u64::from(c.rate_limit_per_user) * 1000)
+    }
+
+    /// A message is on its way in `channel`: the next one waits, and
+    /// slowmode's time starts once Discord has this one.
+    fn start_slowmode(&mut self, channel: Id) {
+        if self.slowmode_interval(channel).is_some() {
+            self.slowmode_ends.insert(channel, SlowWait::Sending);
+        } else {
+            self.slowmode_ends.remove(&channel);
+        }
+    }
+
+    /// Slowmode lets you write in `channel` again in `ms` (and 100 ms, as
+    /// Discord counts it).
     fn slowmode_wait(&mut self, channel: Id, ms: u64) {
         let now = Instant::now();
-        self.slowmode_ends.retain(|_, end| *end > now);
-        self.slowmode_ends.insert(channel, now + Duration::from_millis(ms + 100));
+        self.slowmode_ends.retain(|_, wait| !matches!(wait, SlowWait::Until(end) if *end <= now));
+        self.slowmode_ends.insert(channel, SlowWait::Until(now + Duration::from_millis(ms + 100)));
     }
 
     /// Send a message as it is: with `uploads`, or the message box's files
@@ -5842,9 +5874,8 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
 
     /// A DM or a mention arrived: the Windows notification and the sound
     /// (Settings → Notifications), unless you're looking at that channel.
-    /// `avatar` is the sender's, still and 128 px, as Discord web's
-    /// notifications ask for it.
-    fn message_alert(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str, avatar: String, suppress_sound: bool) {
+    fn message_alert(&mut self, author: Id, notification: crate::tray::Notification, suppress_sound: bool) {
+        let Some(crate::tray::NotificationTarget { guild, channel, .. }) = notification.target else { return };
         let muted = self.store.channel_muted(channel) || guild.is_some_and(|g| self.store.guild_muted(g));
         let blocked = self.store.relationships.get(&author).is_some_and(|r| r.kind == 2 || r.user_ignored);
         if muted || blocked || self.store.my_status == "dnd" || self.prefs.quiet.now() {
@@ -5859,20 +5890,14 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             return;
         }
         // In game, the overlay shows it (Game Overlay > Notifications > Messages).
-        if self.overlay_message(guild, channel, author, who, text) {
+        if self.overlay_message(author, &notification) {
             return;
         }
         if !self.prefs.desktop_notifications {
             return;
         }
-        let title = match guild.and_then(|g| self.store.guilds.get(&g)) {
-            Some(g) => format!("{who} (#{}, {})", self.store.channel_name(channel), g.guild.name),
-            None => who.to_string(),
-        };
-        let body = self.readable_mentions(guild, channel, text);
-        let body = if body.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { body };
-        let target = crate::tray::NotificationTarget { account: self.account, guild, channel };
-        crate::tray::notify(crate::tray::Notification { title, text: body, avatar: Some(avatar), target: Some(target) });
+        crate::tray::notify(notification);
+        self.notified.insert(channel, false);
         // Discord flashes the taskbar button along with the notification
         // ("Enable Taskbar Flashing"); not while RustCord is the window in use.
         if self.prefs.taskbar_flashing && !self.ctx.input(|i| i.focused) {
@@ -6305,6 +6330,10 @@ impl Perf {
 impl RustCord {
     /// Mark a pending message as failed (its row turns red with "retry").
     pub(crate) fn send_failed(&mut self, channel: Id, nonce: &str) {
+        // (Slowmode doesn't count a message that never arrived.)
+        if self.slowmode_ends.get(&channel) == Some(&SlowWait::Sending) {
+            self.slowmode_ends.remove(&channel);
+        }
         if let Some(cm) = self.store.messages.get_mut(&channel) {
             for m in cm.list.iter_mut() {
                 if m.meta.pending && m.nonce_string().as_deref() == Some(nonce) {
@@ -6854,6 +6883,7 @@ impl eframe::App for RustCord {
             }
         }
         self.tray_actions(ctx);
+        self.close_read_notifications();
         // Custom Keybinds' toggles pressed (in any app).
         let pressed = crate::hotkey::take_toggles();
         if pressed.any() && self.screen == Screen::Main && !self.recording_toggle_key() {

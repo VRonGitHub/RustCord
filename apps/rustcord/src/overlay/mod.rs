@@ -486,7 +486,7 @@ impl RustCord {
                     self.show_window(ctx);
                 }
             }
-            Action::Send { channel, text } => self.overlay_send(ctx, channel, text),
+            Action::Send { channel, text } => self.send_from_outside(ctx, channel, text),
             Action::Reply(channel) => self.overlay_open_channel(ctx, channel),
             Action::OpenChat(channel) => {
                 self.overlay.chat = Some(channel);
@@ -525,11 +525,12 @@ impl RustCord {
         self.overlay.sent = None;
     }
 
-    /// A message typed in the overlay chat: sent as RustCord's message box
-    /// sends one (its typed emoji and mentions turned into Discord's), but
-    /// without the box's files. One that can't go now (slowmode, too long)
-    /// goes into RustCord's message box instead, which says why.
-    fn overlay_send(&mut self, ctx: &egui::Context, channel: Id, text: String) {
+    /// A message typed in the overlay chat, or into a notification: sent as
+    /// RustCord's message box sends one (its typed emoji and mentions turned
+    /// into Discord's), but without the box's files. One that can't go now
+    /// (slowmode, too long) goes into RustCord's message box instead, which
+    /// says why.
+    pub(crate) fn send_from_outside(&mut self, ctx: &egui::Context, channel: Id, text: String) {
         let nitro = self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2);
         let too_long = text.encode_utf16().count() > if nitro { 4000 } else { 2000 };
         if too_long || self.slowmode_left(channel).is_some() {
@@ -556,19 +557,14 @@ impl RustCord {
 
     /// In game, a message notification goes to the overlay (Game Overlay >
     /// Notifications > Messages) rather than to Windows: true when it did.
-    pub fn overlay_message(&mut self, guild: Option<Id>, channel: Id, author: Id, who: &str, text: &str) -> bool {
+    pub fn overlay_message(&mut self, author: Id, n: &crate::tray::Notification) -> bool {
         let prefs = &self.voice_ui.prefs;
         if !prefs.game_overlay || !prefs.overlay_notify_messages || self.overlay.window.is_none() {
             return false;
         }
-        let title = match guild.and_then(|g| self.store.guilds.get(&g)) {
-            Some(g) => format!("{who} (#{}, {})", self.store.channel_name(channel), g.guild.name),
-            None => who.to_string(),
-        };
-        let body = self.readable_mentions(guild, channel, text);
-        let body = if body.trim().is_empty() { tr("Sent an attachment").to_string() } else { body };
+        let Some(channel) = n.target.map(|t| t.channel) else { return false };
         let avatar = self.store.users.get(&author).map(avatar_url).map(|u| self.overlay_image(u, AVATAR_PX, true));
-        self.overlay.notice(NoticeKind::Message { channel }, title, body, avatar);
+        self.overlay.notice(NoticeKind::Message { channel }, n.whole_title(), n.text.clone(), avatar);
         true
     }
 

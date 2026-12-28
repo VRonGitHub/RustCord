@@ -177,6 +177,8 @@ windows = { version = "0.58", features = [
     "Media_Ocr", "Graphics_Imaging", "Globalization", "Foundation_Collections",
     # Windows' own voice, for Rencord's VcNarrator (src/narrator.rs).
     "Media_SpeechSynthesis",
+    # Windows' own notifications (src/tray/toast.rs).
+    "Data_Xml_Dom", "UI_Notifications",
     "Win32_System_WinRT",
     "Win32_Foundation",
     # Windows' spell checker (the message box's spell checking).

@@ -246,6 +246,15 @@ pub fn unregister_uninstaller() {
     }
 }
 
+/// The name and icon Windows shows on RustCord's notifications go (RustCord
+/// writes them: apps/rustcord/src/tray/toast.rs).
+pub fn remove_from_notifications() {
+    // SAFETY: removes only the key RustCord wrote under the user's hive.
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from("Software\\Classes\\AppUserModelId\\RustCord"));
+    }
+}
+
 /// Whether RustCord keeps itself up to date (on unless turned off, in the
 /// installer or in RustCord's Settings → About).
 pub fn auto_update() -> bool {

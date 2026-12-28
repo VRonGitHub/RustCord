@@ -455,6 +455,8 @@ pub enum Event {
     /// Discord refused a reaction RustCord already shows (`add`: what was
     /// asked for): it goes back to what it was.
     ReactFailed { channel: Id, msg: Id, emoji: ReactionEmoji, add: bool, burst: bool, error: String },
+    /// Your message in `channel` is out: slowmode counts from here.
+    MessageSent { channel: Id },
     /// `channel`'s slowmode keeps you from writing for another `ms` (Discord
     /// says so when it is told that you're typing).
     Cooldown { channel: Id, ms: u64 },
@@ -990,8 +992,17 @@ async fn api_request(http: Http, em: Emitter, request: Box<ApiRequest>, captcha:
 
 /// Send one message; a captcha Discord demands for it goes to the person.
 async fn send_message(http: &Http, msg: OutgoingMessage, em: &Emitter) {
-    let Err(e) = http.send_message(&msg).await else { return };
+    let channel = msg.channel_id;
+    let e = match http.send_message(&msg).await {
+        Ok(_) => return em.emit(Event::MessageSent { channel }),
+        Err(e) => e,
+    };
     let error = format!("{e:#}");
+    // (You wrote there from another device: the timer says how long to wait.)
+    if let Some(wait) = discord::http::ApiError::slowmode(&e) {
+        em.emit(Event::SendFailed { channel, nonce: msg.nonce, error: crate::i18n::tr("Slowmode is enabled.").into() });
+        return em.emit(Event::Cooldown { channel, ms: wait.as_millis() as u64 });
+    }
     // Once per message, and not for uploads, whose files would have to be sent again.
     match crate::captcha_view::Challenge::from_error(&error) {
         Some(challenge) if msg.captcha.is_none() && msg.uploads.is_empty() => em.emit(Event::SendCaptcha { msg: Box::new(msg), challenge }),

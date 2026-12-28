@@ -29,7 +29,14 @@ pub struct ApiError {
     pub status: u16,
     pub code: Option<u64>,
     pub message: String,
+    /// How long until Discord would take it (slowmode).
+    pub retry_after: Option<Duration>,
 }
+
+/// Discord's code for a message the channel's slowmode holds back.
+const SLOWMODE: u64 = 20016;
+/// Its code for a published message edited too often.
+const PUBLISHED_EDITS: u64 = 20022;
 
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -43,6 +50,25 @@ impl ApiError {
     /// Discord's error code behind `e`, if Discord refused the request.
     pub fn code_of(e: &anyhow::Error) -> Option<u64> {
         e.downcast_ref::<ApiError>().and_then(|a| a.code)
+    }
+
+    /// How long the channel's slowmode still keeps you from writing, if that
+    /// is why Discord refused the message.
+    pub fn slowmode(e: &anyhow::Error) -> Option<Duration> {
+        e.downcast_ref::<ApiError>().filter(|a| a.code == Some(SLOWMODE)).map(|a| a.retry_after.unwrap_or_default())
+    }
+
+    /// The refusals among the 429s that are about this one message rather
+    /// than the pace of requests: nothing else waits for them, and the
+    /// message isn't sent again by itself, as in Discord's client.
+    fn final_429(answer: &Value) -> Option<ApiError> {
+        let code = answer["code"].as_u64().filter(|c| [SLOWMODE, PUBLISHED_EDITS].contains(c))?;
+        Some(ApiError {
+            status: 429,
+            code: Some(code),
+            message: answer["message"].as_str().unwrap_or("too soon").to_string(),
+            retry_after: answer["retry_after"].as_f64().filter(|s| s.is_finite() && *s > 0.0).map(|s| Duration::from_secs_f64(s.min(604_800.0))),
+        })
     }
 }
 
@@ -711,10 +737,14 @@ pub fn rate_limit_count() -> u64 {
 
 /// A 429: count it, and hold its route (or, for Discord's global limit, every
 /// request) for as long as Discord asks; the caller then tries again. Says
-/// what Discord asked for.
-async fn rate_limited(route: &str, resp: wreq::Response) -> String {
+/// what Discord asked for, or gives the error of a message it won't take
+/// ([`ApiError::final_429`]).
+async fn rate_limited(route: &str, resp: wreq::Response) -> std::result::Result<String, ApiError> {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
     let v: Value = resp.json().await.unwrap_or(Value::Null);
+    if let Some(refused) = ApiError::final_429(&v) {
+        return Err(refused);
+    }
     // A 429 without Discord's JSON comes from the network in front of it
     // (Cloudflare), which limits by address: everything waits, and without a
     // `Retry-After` for a good while, since pressing on is what gets banned.
@@ -725,7 +755,7 @@ async fn rate_limited(route: &str, resp: wreq::Response) -> String {
     guard::rate_limited();
     log::warn!("rate limited{} on {route}, retrying in {secs}s", if global { " (global)" } else { "" });
     ratelimit::limited(route, secs, global);
-    format!("rate limited{}: retry in {secs:.1} s", if global { " (everything)" } else { "" })
+    Ok(format!("rate limited{}: retry in {secs:.1} s", if global { " (everything)" } else { "" }))
 }
 
 /// Send `req` and read its answer, noting both in the Request Log. A 429
@@ -742,8 +772,9 @@ async fn answer(req: wreq::RequestBuilder, route: &str, trace: &mut Option<Sent>
     let status = resp.status();
     ratelimit::update(route, resp.headers());
     if status == StatusCode::TOO_MANY_REQUESTS {
-        let wait = rate_limited(route, resp).await;
-        Sent::done(trace, Some(429), 0, Some(wait));
+        let limited = rate_limited(route, resp).await;
+        Sent::done(trace, Some(429), 0, Some(limited.as_ref().map_or_else(ToString::to_string, Clone::clone)));
+        limited?;
         return Ok(None);
     }
     match resp.text().await {
@@ -1220,7 +1251,7 @@ impl Http {
     /// the session was live then (see [`Http::set_session_live`]).
     fn authorization(&self) -> Result<(Option<String>, bool)> {
         if self.login_refused() {
-            return Err(ApiError { status: 401, code: Some(0), message: "401: Unauthorized".into() }.into());
+            return Err(ApiError { status: 401, code: Some(0), message: "401: Unauthorized".into(), retry_after: None }.into());
         }
         Ok((self.token(), self.login.live.load(std::sync::atomic::Ordering::Relaxed)))
     }
@@ -1318,8 +1349,9 @@ impl Http {
             ratelimit::update(&route, resp.headers());
 
             if status == StatusCode::TOO_MANY_REQUESTS {
-                let wait = rate_limited(&route, resp).await;
-                Sent::done(&mut trace, Some(429), 0, Some(wait));
+                let limited = rate_limited(&route, resp).await;
+                Sent::done(&mut trace, Some(429), 0, Some(limited.as_ref().map_or_else(ToString::to_string, Clone::clone)));
+                limited?;
                 continue;
             }
             if status == StatusCode::NO_CONTENT {
@@ -1354,7 +1386,7 @@ impl Http {
                 if is_dead_login(status, code) {
                     self.refused_with(token.as_deref(), live);
                 }
-                return Err(ApiError { status: status.as_u16(), code, message }.into());
+                return Err(ApiError { status: status.as_u16(), code, message, retry_after: None }.into());
             }
             return Ok(if text.is_empty() {
                 Value::Null
@@ -1402,7 +1434,7 @@ impl Http {
                 if is_dead_login(status, code) {
                     self.refused_with(token.as_deref(), live);
                 }
-                return Err(ApiError { status: status.as_u16(), code, message }.into());
+                return Err(ApiError { status: status.as_u16(), code, message, retry_after: None }.into());
             }
             return Ok(if text.is_empty() { Value::Null } else { serde_json::from_str(&text)? });
         }
@@ -2265,6 +2297,20 @@ fn log_voice_message(message: &Value) {
 
 #[cfg(test)]
 mod tests {
+    /// Slowmode's 429 is the end of that message (and says how long to
+    /// wait); the pace of requests' 429 is only a pause.
+    #[test]
+    fn a_message_slowmode_refuses_is_not_sent_again() {
+        let slowmode = json!({ "message": "This action cannot be performed due to slowmode rate limit.", "code": 20016, "retry_after": 7.5, "global": false });
+        let e: anyhow::Error = ApiError::final_429(&slowmode).expect("final").into();
+        assert_eq!(ApiError::slowmode(&e), Some(Duration::from_millis(7500)));
+        assert_eq!(e.to_string(), "Discord returned 429: This action cannot be performed due to slowmode rate limit.");
+        let edits: anyhow::Error = ApiError::final_429(&json!({ "message": "Too many edits", "code": 20022, "retry_after": 3.0 })).expect("final").into();
+        assert_eq!(ApiError::slowmode(&edits), None);
+        assert!(ApiError::final_429(&json!({ "message": "You are being rate limited.", "retry_after": 0.3, "global": false })).is_none());
+        assert!(ApiError::final_429(&Value::Null).is_none());
+    }
+
     use super::*;
 
     #[test]
@@ -2799,7 +2845,7 @@ mod tests {
 
     #[test]
     fn api_errors_keep_their_text_and_code() {
-        let e: anyhow::Error = ApiError { status: 400, code: Some(STRANGER_REQUEST_NEEDS_CONFIRMATION), message: "Confirm it".into() }.into();
+        let e: anyhow::Error = ApiError { status: 400, code: Some(STRANGER_REQUEST_NEEDS_CONFIRMATION), message: "Confirm it".into(), retry_after: None }.into();
         assert_eq!(ApiError::code_of(&e), Some(80013));
         assert_eq!(format!("{e:#}"), "Discord returned 400: Confirm it");
         // Through added context too.

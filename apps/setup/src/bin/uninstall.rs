@@ -123,6 +123,7 @@ fn main() {
                 let _ = std::fs::remove_file(link);
             }
             unregister_uninstaller();
+            remove_from_notifications();
         }
         if opts.delete_data {
             delete_user_data();
