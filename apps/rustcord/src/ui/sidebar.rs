@@ -3457,7 +3457,8 @@ impl RustCord {
                 ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
             }
             if let Some(sub) = &sub {
-                let doing = sub.paint(ui, &painter, pos2(inner.left() + 52.0, inner.center().y + 9.0), t.text_muted, super::LineSize::SMALL);
+                let at = pos2(inner.left() + 52.0, inner.center().y + 9.0);
+                let doing = sub.paint_within(ui, &painter, at, painter.clip_rect().right() - at.x, t.text_muted, super::LineSize::SMALL);
                 sub.tip(ui, doing, &resp);
             }
             mention_badge(ui, pos2(inner.right() - 16.0, inner.center().y), mentions);
@@ -3887,7 +3888,7 @@ impl RustCord {
             let y = sub_y + line_dy;
             match doing {
                 Some(doing) => {
-                    doing.fit(ui, area.right() - left, super::LineSize::SMALL).paint(ui, &line, pos2(left, y), t.interactive_normal, super::LineSize::SMALL);
+                    doing.paint_within(ui, &line, pos2(left, y), area.right() - left, t.interactive_normal, super::LineSize::SMALL);
                 }
                 None => {
                     let mut x = left;

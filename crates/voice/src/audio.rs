@@ -150,9 +150,14 @@ impl Gate {
     /// microphone itself, not only what is sent: otherwise the send gate's lead-in and the
     /// voice effects' echo would play what they picked up meanwhile once it is let go.
     fn hold_mute(&self, held: bool) {
-        self.held_mute.store(held, Ordering::Release);
+        self.close_microphone(&self.held_mute, held);
+    }
+    /// Closes the microphone by one of its switches, or opens it again: without what was
+    /// picked up before (the generation goes up first, see `Capture::process`).
+    fn close_microphone(&self, switch: &AtomicBool, closed: bool) {
         self.capture_generation.fetch_add(1, Ordering::AcqRel);
-        if !held {
+        switch.store(closed, Ordering::Release);
+        if !closed {
             self.flush.store(true, Ordering::Release);
         }
     }
@@ -286,12 +291,9 @@ impl Audio {
     /// never drops what you hear. Deafening implies muting.
     pub fn set_controls(&self, muted: bool, deafened: bool) {
         let muted = muted || deafened;
-        if self.gate.muted.swap(muted, Ordering::AcqRel) != muted {
-            // A quick mute/unmute may happen between callbacks: invalidate partial PCM too.
-            self.gate.capture_generation.fetch_add(1, Ordering::AcqRel);
-            if !muted {
-                self.gate.flush.store(true, Ordering::Release);
-            }
+        // (A quick mute/unmute may happen between callbacks: that drops partial PCM too.)
+        if self.gate.muted.load(Ordering::Acquire) != muted {
+            self.gate.close_microphone(&self.gate.muted, muted);
         }
         if self.gate.deafened.swap(deafened, Ordering::AcqRel) != deafened {
             self.gate.playback_generation.fetch_add(1, Ordering::AcqRel);
@@ -1357,12 +1359,13 @@ impl Capture {
     where
         f32: cpal::FromSample<T>,
     {
+        // (In this order: once it is open, the generation it opened with is seen too.)
+        let open = gate.capture();
         let generation = gate.capture_generation.load(Ordering::Acquire);
-        if generation != self.media_generation {
+        // The first buffer after a change goes: it was in part picked up before that, so
+        // while you were muted.
+        if !open || generation != self.media_generation {
             self.media_generation = generation;
-            self.reset();
-        }
-        if !gate.capture() {
             self.reset();
             return;
         }
@@ -1849,6 +1852,9 @@ mod tests {
         assert!(captured.pop().is_err(), "deafen implies mute");
         assert_eq!(rendered, [0.0; 2]);
         audio.set_controls(false, false);
+        // (What was picked up before you unmuted.)
+        capture.process(&[0.75_f32; 961], 1, &audio.gate);
+        assert!(captured.pop().is_err());
         capture.process(&[0.25_f32; 961], 1, &audio.gate);
         assert_eq!(captured.pop().unwrap(), [0.25; 960]);
         audio.gate.stopped.store(true, Ordering::Release);
@@ -1874,12 +1880,16 @@ mod tests {
         // ...isn't joined to what comes after it, and the send gate and effects start anew.
         gate.hold_mute(false);
         assert!(gate.capture() && gate.flush.swap(false, Ordering::AcqRel));
+        // Nor is the buffer sent that was being filled as the key came up.
+        capture.process(&[0.75_f32; 1920], 1, &gate);
+        assert!(captured.pop().is_err());
         capture.process(&[0.5_f32; 961], 1, &gate);
         assert_eq!(captured.pop().unwrap(), [0.5; 960]);
         // A press that came and went before the worker looked still drops what it heard.
         capture.process(&[0.75_f32; 480], 1, &gate);
         gate.hold_mute(false);
         assert!(gate.flush.swap(false, Ordering::AcqRel));
+        capture.process(&[0.75_f32; 480], 1, &gate);
         capture.process(&[0.5_f32; 961], 1, &gate);
         assert_eq!(captured.pop().unwrap(), [0.5; 960]);
         // Letting go doesn't unmute you.

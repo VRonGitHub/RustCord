@@ -2224,9 +2224,8 @@ impl RustCord {
                             ui.add_space(16.0);
                             let size = super::LineSize::LARGE;
                             let (r, row) = ui.allocate_exact_size(vec2(ui.available_width().max(0.0), 22.0), Sense::hover());
-                            let line = line.fit(ui, r.width() - 8.0, size);
                             let shade = ui.painter().add(Shape::Noop);
-                            let doing = line.paint(ui, &ui.painter_at(r), pos2(r.left() + 4.0, r.center().y), t.text_normal, size);
+                            let doing = line.paint_within(ui, &ui.painter_at(r), pos2(r.left() + 4.0, r.center().y), r.width() - 8.0, t.text_normal, size);
                             line.tip(ui, doing, &row);
                             if let Some(voice) = super::InVoice::of(&self.store, u.id, None).filter(|_| doing.width() > 0.0) {
                                 let around = Rect::from_x_y_ranges(doing.left() - 4.0..=doing.right() + 4.0, r.y_range());

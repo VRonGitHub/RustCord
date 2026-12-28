@@ -2828,12 +2828,24 @@ pub fn paint_styled_name(
     rect
 }
 
-/// A name cut with "…" to fit `max_w`, as [`paint_styled_name`] draws it for
-/// `user` in `font` (as `Painter::text` does without one).
+/// A name cut with "…" to fit `max_w`, measured as [`paint_styled_name`] draws
+/// it for `user` in `font` (as `Painter::text` does without one).
 pub fn elide_name<'a>(ui: &Ui, name: &'a str, font: &FontId, user: Option<&discord::model::User>, max_w: f32) -> std::borrow::Cow<'a, str> {
-    let Some(user) = user else { return elide_text_emoji(ui, name, font, max_w) };
-    let spacing = name_spacing(user, font.size) * name.chars().count() as f32;
-    elide_text_emoji(ui, name, &name_font(user, font.clone()), max_w - spacing)
+    let width = |text: &str| {
+        let job = match user {
+            Some(user) => name_job(text, &name_font(user, font.clone()), name_spacing(user, font.size), |_, _| Color32::PLACEHOLDER),
+            None => egui::text::LayoutJob::simple_singleline(text.into(), font.clone(), Color32::PLACEHOLDER),
+        };
+        ui.fonts(|f| f.layout_job(job)).size().x
+    };
+    // (Half a pixel of slack for rounding.)
+    if width(name) <= max_w + 0.5 {
+        return name.into();
+    }
+    let cut = |end: usize| format!("{}…", name[..end].trim_end());
+    let ends: Vec<usize> = name.char_indices().map(|(at, _)| at).collect();
+    let fit = ends.partition_point(|&end| width(&cut(end)) <= max_w);
+    cut(fit.checked_sub(1).map_or(0, |last| ends[last])).into()
 }
 
 /// How wide [`paint_tag_chip`] draws a server tag.
@@ -3667,6 +3679,39 @@ mod arabic_text_tests {
                     }
                 });
             });
+        }
+    }
+
+    /// A name cut with "…" is never drawn wider than allowed, nor cut where
+    /// it fits: its emoji and wide signs are the fonts' own there.
+    #[cfg(windows)]
+    #[test]
+    fn a_cut_name_is_drawn_as_wide_as_measured() {
+        use eframe::egui::{self, pos2, Align2, Color32};
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let font = crate::style::medium(16.0);
+        let dots = ctx.fonts(|f| f.glyph_width(&font, '…')).ceil();
+        let someone = discord::model::User::default();
+        for name in ["Alexander the Great", "neko｜｜misaki｜🎮🎮", "\u{627}\u{62e}\u{631} \u{62d}\u{628}\u{627}\u{64a}\u{629}"] {
+            for user in [None, Some(&someone)] {
+                let _ = ctx.run(Default::default(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (at, painter) = (pos2(10.0, 50.0), ui.painter());
+                        let drawn = |text: &str| match user {
+                            Some(user) => super::paint_styled_name(painter, at, Align2::LEFT_CENTER, text, font.clone(), user, Color32::WHITE).width(),
+                            None => painter.text(at, Align2::LEFT_CENTER, text, font.clone(), Color32::WHITE).width(),
+                        };
+                        let full = drawn(name);
+                        assert_eq!(super::elide_name(ui, name, &font, user, full), name);
+                        for max_w in (0..).map(|k| dots + k as f32 * 0.5).take_while(|&w| w + 0.5 < full) {
+                            let shown = super::elide_name(ui, name, &font, user, max_w);
+                            assert!(shown.ends_with('…') && drawn(&shown) <= max_w, "{name:?} in {max_w}: {shown:?} drawn {} wide", drawn(&shown));
+                        }
+                    });
+                });
+            }
         }
     }
 

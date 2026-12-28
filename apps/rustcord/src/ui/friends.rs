@@ -668,7 +668,7 @@ impl RustCord {
                     painter.text(pos2(right + 5.0, name_y + 1.0), Align2::LEFT_CENTER, crate::streamer::username(&row.user), FontId::proportional(14.0), t.text_muted);
                 }
                 let line = self.row_sub(&row.user, &status);
-                let doing = line.paint(ui, &painter, sub_pos, t.text_muted, super::LineSize::LARGE);
+                let doing = line.paint_within(ui, &painter, sub_pos, text_right - sub_pos.x, t.text_muted, super::LineSize::LARGE);
                 line.tip(ui, doing, &resp);
             }
             // A suggestion: what you call them (a contact's name), as in Discord.

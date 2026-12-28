@@ -212,7 +212,8 @@ impl RustCord {
                             self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);
                         }
                         if let Some(sub) = &sub {
-                            let doing = sub.paint(ui, &painter, pos2(av.right() + 12.0, inner.center().y + 9.0), t.text_muted, super::LineSize::SMALL);
+                            let at = pos2(av.right() + 12.0, inner.center().y + 9.0);
+                            let doing = sub.paint_within(ui, &painter, at, painter.clip_rect().right() - at.x, t.text_muted, super::LineSize::SMALL);
                             sub.tip(ui, doing, &resp);
                         }
                         ui.set_opacity(opacity);

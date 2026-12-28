@@ -185,7 +185,7 @@ impl SubLine {
     /// `text-overflow: ellipsis`): the custom status's when it has one, what
     /// they're doing otherwise. The room is what `paint` leaves the text
     /// beside the line's other pieces.
-    pub fn fit(mut self, ui: &Ui, max_w: f32, size: Size) -> SubLine {
+    fn fit(mut self, ui: &Ui, max_w: f32, size: Size) -> SubLine {
         let font = medium(size.text);
         let wide = |text: &str| ui.fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x) + GAP;
         let shrinks = self.shrinks(size);
@@ -220,9 +220,14 @@ impl SubLine {
         self
     }
 
-    /// Paints it with its left edge at `pos` (vertically centred on `pos.y`).
-    /// Where what they're doing stands, for [`SubLine::tip`].
-    pub fn paint(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, color: Color32, size: Size) -> Rect {
+    /// Paints it no wider than `max_w`, with its left edge at `pos`
+    /// (vertically centred on `pos.y`). Where what they're doing stands, for
+    /// [`SubLine::tip`].
+    pub fn paint_within(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, max_w: f32, color: Color32, size: Size) -> Rect {
+        self.clone().fit(ui, max_w, size).paint(ui, painter, pos, color, size)
+    }
+
+    fn paint(&self, ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, color: Color32, size: Size) -> Rect {
         let font = medium(size.text);
         let nowhere = Rect::from_min_size(pos, vec2(0.0, 0.0));
         let write = |x: f32, text: &str, color: Color32| paint_text_emoji(ui, painter, pos2(x, pos.y), text, font.clone(), color).right();
@@ -263,7 +268,7 @@ impl SubLine {
         place
     }
 
-    /// Pointing at what they're doing (`place`, from [`SubLine::paint`])
+    /// Pointing at what they're doing (`place`, from [`SubLine::paint_within`])
     /// names the voice channel, or lists it all where more is going on than
     /// shows. `row`: what the line is part of.
     pub fn tip(&self, ui: &Ui, place: Rect, row: &Response) {

@@ -3883,7 +3883,7 @@ impl Store {
             Some(first) => note.id > first || !cm.has_more,
             None => !cm.loading,
         };
-        let shown = self.messages.get_mut(&channel).filter(|cm| cm.loaded && !cm.from_cache && !cm.newer);
+        let shown = self.messages.get_mut(&channel).filter(|cm| cm.loaded && !cm.from_cache && !cm.newer && !cm.stale);
         let rest = match shown {
             Some(cm) => {
                 let (placed, rest) = waiting.into_iter().partition(|note| fits(cm, note));
@@ -5439,6 +5439,12 @@ mod tests {
         store.add_page(ch, Page::Before(Id(2102)), 50, even(1001..=1050));
         assert_eq!(ends(&store), (2002, 2200));
         assert_eq!(store.messages[&ch].list.iter().filter(|m| m.is_ephemeral()).map(|m| m.id.0).collect::<Vec<_>>(), [2005]);
+        // After a lost connection: with the page loaded anew, which may replace the list.
+        store.messages.get_mut(&ch).unwrap().stale = true;
+        store.insert_note(note(2203));
+        assert_eq!(ends(&store).1, 2200);
+        store.add_page(ch, Page::Latest, 50, even(1052..=1101));
+        assert_eq!(ends(&store).1, 2203);
         // Nor does one hide that messages are missing between what was loaded and a page.
         store.insert_note(note(2301));
         store.add_page(ch, Page::Latest, 50, even(1121..=1170));
