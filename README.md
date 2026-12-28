@@ -593,9 +593,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   RustCord makes the game's window one pixel taller while you stream it (Voice & Video → Fix Frozen
   Fullscreen Games)
 - Soundboard: every server's sounds and Discord's, and you hear the ones others play
-- Push to Talk (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle Screen Share /
-  Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or the middle
-  button (Windows)
+- Push to Talk and Push to Mute (with Discord's sounds), and Toggle Mute / Toggle Deafen / Toggle
+  Screen Share / Toggle Streamer Mode keybinds that work in any app, also on Mouse 4, Mouse 5 or
+  the middle button (Windows)
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of RustCord's own, nothing added to the game (Windows; new on
   Linux and macOS)

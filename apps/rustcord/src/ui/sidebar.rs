@@ -2999,7 +2999,7 @@ impl RustCord {
                             }
                             let mut flags = self.store.voice_flags_in(*id, uid);
                             if Some(uid) == self.store.me_id() && self.voice.as_ref().is_some_and(|v| v.channel == *id) {
-                                flags.muted = self.self_mute || self.self_deaf || flags.server_mute;
+                                flags.muted = self.mic_off() || flags.server_mute;
                                 flags.deafened = self.self_deaf || flags.server_deaf;
                             }
                             // Marks on the right, right-most first.
@@ -3922,7 +3922,7 @@ impl RustCord {
         };
         let (server_mute, server_deaf) = self.server_muted_me();
         for (which, glyph, on, tip, kind, more) in [
-            (0, icon::MIC, self.self_mute || self.self_deaf || server_mute, if server_mute { "Server Muted" } else if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
+            (0, icon::MIC, self.mic_off() || server_mute, if server_mute { "Server Muted" } else if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
             (1, icon::HEADPHONES, self.self_deaf || server_deaf, if server_deaf { "Server Deafened" } else if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
         ] {
             let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));

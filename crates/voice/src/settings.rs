@@ -246,6 +246,19 @@ pub fn set_push_to_talk(mode: Option<bool>) {
     PUSH_TO_TALK.store(value, Ordering::Release);
 }
 
+/// Push to Mute's shortcut is held.
+static HELD_MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Push to Mute: `true` while its shortcut is held. Calls send nothing meanwhile, as
+/// while you are muted; nobody is told, as with Discord's.
+pub fn set_held_mute(held: bool) {
+    HELD_MUTE.store(held, Ordering::Release);
+}
+
+pub(crate) fn held_mute() -> bool {
+    HELD_MUTE.load(Ordering::Acquire)
+}
+
 /// The call's send threshold: the input sensitivity, or with Push to Talk a level
 /// nothing reaches (key up) or everything does (key held).
 pub(crate) fn call_threshold_db() -> i16 {

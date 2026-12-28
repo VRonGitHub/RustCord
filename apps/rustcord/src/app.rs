@@ -6455,6 +6455,8 @@ enum DevAction {
     Send(String),
     Paste,
     VoiceMessage(f32),
+    /// Clyde's note of a call left because you were alone in it.
+    Clyde,
 }
 
 static DEV_ACTION: std::sync::Mutex<Option<DevAction>> = std::sync::Mutex::new(None);
@@ -6644,6 +6646,10 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         ("send", _) => dev_action(DevAction::Send(rest.replace("|n|", "\n"))),
         // `voice-message 3`: the open channel's microphone button held for 3 s (VoiceMessages).
         ("voice-message", [secs, ..]) => dev_action(DevAction::VoiceMessage(*secs)),
+        ("clyde", _) => dev_action(DevAction::Clyde),
+        // `globalkey 135`: F24 counts as held (in any app); `globalkey 0`: let go.
+        #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+        ("globalkey", [vk, ..]) => crate::hotkey::DEV_KEY.store(*vk as u32, std::sync::atomic::Ordering::Release),
         ("shot", _) => {
             if let Ok(mut to) = SHOT.lock() {
                 *to = Some(rest.trim().to_string());
@@ -6993,6 +6999,7 @@ impl eframe::App for RustCord {
                     }
                 }
                 DevAction::VoiceMessage(secs) => self.dev_voice_message(ctx, ch, secs),
+                DevAction::Clyde => self.clyde_left_the_call(ch),
             }
         }
         self.perf.add("events", frame_start);

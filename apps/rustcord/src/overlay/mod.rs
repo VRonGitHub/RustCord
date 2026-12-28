@@ -637,7 +637,7 @@ impl RustCord {
             let w = prefs.overlay_widgets.get(kind);
             (w.on, w.pinned, w.clickable, w.x.to_bits(), w.y.to_bits(), w.right, w.bottom).hash(&mut h);
         }
-        (self.overlay.unlocked, self.self_mute, self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
+        (self.overlay.unlocked, self.mic_off(), self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
         for n in &self.overlay.notices {
             n.id.hash(&mut h);
         }
@@ -695,7 +695,7 @@ impl RustCord {
         let nick = discord::looks::name(user).or(nick);
         let flags = self.store.voice_flags_in(channel, user);
         let (muted, deafened, streaming) =
-            if me { (self.self_mute || self.self_deaf, self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel)) } else { (flags.muted, flags.deafened, flags.streaming) };
+            if me { (self.mic_off(), self.self_deaf, self.go_live.as_ref().is_some_and(|g| g.channel == channel)) } else { (flags.muted, flags.deafened, flags.streaming) };
         let cut = nick.is_none() && profile.is_some_and(crate::streamer::cuts_name);
         MemberRef { id: user, name: nick.or_else(|| profile.map(User::display_name)).unwrap_or(""), cut, speaking: self.is_speaking(user), muted, deafened, streaming, me }
     }
@@ -741,7 +741,7 @@ impl RustCord {
                 guild_name,
                 guild_icon: icon_url.map(|u| self.overlay_image(u, 64, false)),
                 members,
-                muted: self.self_mute || self.self_deaf,
+                muted: self.mic_off(),
                 deafened: self.self_deaf,
                 camera: self.camera.on.is_some(),
                 live: self.go_live.is_some(),

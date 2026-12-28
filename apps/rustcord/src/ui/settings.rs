@@ -750,7 +750,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::System, 0, &["Automatically open RustCord when your computer starts up", "Safe Mode", "Open Discord Links in RustCord"]),
     (SettingsTab::System, 2, &["Back Up Settings", "Restore Settings"]),
     (SettingsTab::System, 3, &["Single games", "Save memory in the tray"]),
-    (SettingsTab::System, 4, &["Push to Talk"]),
+    (SettingsTab::System, 4, KEYBINDS),
     (SettingsTab::Language, 0, &["Time format"]),
     (SettingsTab::RegisteredGames, 0, &["Detect Running Games", "Add my games to Recent Activity"]),
     (SettingsTab::GameOverlay, 0, &["Enable Overlay", "Only show in games", "Overlay Position"]),
@@ -760,6 +760,9 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::Experimental, 0, &["Spam Warnings", "Request Log"]),
     (SettingsTab::About, 0, &["Update automatically", "Check for new versions", "Get beta updates"]),
 ];
+
+/// System → Custom Keybinds (the shortcuts for any app are Windows only).
+const KEYBINDS: &[&str] = if cfg!(windows) { &["Push to Talk", "Push to Mute", "Toggle Mute", "Toggle Deafen", "Toggle Screen Share", "Toggle Streamer Mode"] } else { &["Push to Talk"] };
 
 /// Those of `tab`: the section and the name.
 fn singles(tab: SettingsTab) -> impl Iterator<Item = (usize, &'static str)> {
@@ -4172,7 +4175,7 @@ impl RustCord {
         self.settings_open && self.ctx.data(|d| d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
     }
 
-    /// One of Custom Keybinds' toggles (Windows): a key with or without Shift,
+    /// One of Custom Keybinds' shortcuts (Windows): a key with or without Shift,
     /// Ctrl and Alt, or mouse buttons, watched while it is set (`hotkey.rs`).
     #[cfg(windows)]
     fn toggle_keybind_row(&mut self, ui: &mut Ui, t: &Theme, which: crate::hotkey::Toggle) {
@@ -4181,12 +4184,14 @@ impl RustCord {
         let recording = ui.data(|d| d.get_temp::<Toggle>(rec_id)) == Some(which);
         let combo = self.voice_ui.prefs.toggle_key(which);
         let title = match which {
+            Toggle::PushToMute => "Push to Mute",
             Toggle::Mute => "Toggle Mute",
             Toggle::Deafen => "Toggle Deafen",
             Toggle::ScreenShare => "Toggle Screen Share",
             Toggle::StreamerMode => "Toggle Streamer Mode",
         };
         let mut set: Option<Option<(u32, u32)>> = None;
+        mark_sought(ui, t, crate::i18n::tr(title));
         ui.horizontal(|ui| {
             ui.set_height(40.0);
             ui.label(RichText::new(crate::i18n::tr(title)).font(crate::style::medium(16.0)).color(t.header_primary));
@@ -4224,8 +4229,9 @@ impl RustCord {
                 }
             });
         });
-        // Discord's descriptions, under the two that need one.
+        // Discord's descriptions, under the ones that need one.
         match which {
+            Toggle::PushToMute => note(ui, t, "Hold to temporarily disable your microphone while in voice activity mode."),
             Toggle::ScreenShare => note(ui, t, "Toggle to start/stop streaming in your current voice channel. Streams can only be started with this keybind if RustCord recognizes the game you are currently playing (Settings → Registered Games → Detect Running Games)."),
             Toggle::StreamerMode => note(ui, t, "Toggle to enable/disable Streamer Mode."),
             Toggle::Mute | Toggle::Deafen => {}

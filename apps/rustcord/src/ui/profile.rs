@@ -2445,7 +2445,6 @@ impl RustCord {
         if Some(user.id) != self.store.me_id() && !user.bot {
             self.api_get_once(&format!("note:{}", user.id), format!("/users/@me/notes/{}", user.id));
         }
-        let t = self.theme.clone();
         let bg = self.popout_background(user.id, None);
         // Discord's redesigned sidebar: a card floating 8 px in from the chat
         // (2 px padding inside), "View Full Profile" pinned at its foot.
@@ -2498,7 +2497,9 @@ impl RustCord {
             if resp.hovered() { overlay(0.2) } else { overlay(0.12) },
             Stroke::new(1.0_f32, crate::style::rgba(151, 151, 159, 10)),
         );
-        ui.painter().text(button.center(), Align2::CENTER_CENTER, crate::i18n::tr("View Full Profile"), crate::style::medium(16.0), t.header_primary);
+        // (In the profile's own text colour: it may be a light one.)
+        let ink = self.card_text_theme(user.id, None).header_primary;
+        ui.painter().text(button.center(), Align2::CENTER_CENTER, crate::i18n::tr("View Full Profile"), crate::style::medium(16.0), ink);
         full_profile |= resp.clicked();
         for a in actions {
             if let UiAction::Reveal(id, k) = a {

@@ -119,6 +119,7 @@
   "Please confirm you're not a robot.": "Please confirm you’re not a robot.",
   "Plugin disabled after an error.": "Plugin disabled after an error.",
   "Prevents a member from using text, voice, or other interactions.": "Prevents a member from using text, voice or other interactions.",
+  "Push to Mute": "Push-to-mute",
   "Push to Talk": "Push-to-talk",
   "Read & Agree to Server Rules": "Read & agree to Server rules",
   "Received — {n}": "Received – {n}",

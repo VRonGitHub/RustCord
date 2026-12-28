@@ -188,13 +188,16 @@ fn bitrate_limit(premium_tier: u8, vip: bool) -> u32 {
     }
 }
 
+/// How long alone in a one-to-one call RustCord stays in it, in minutes.
+const ALONE_MINUTES: u32 = 5;
+
 fn alone_remaining(since: &mut Option<Instant>, alone: bool, now: Instant) -> Option<Duration> {
     if !alone {
         *since = None;
         return None;
     }
     let elapsed = now.saturating_duration_since(*since.get_or_insert(now));
-    Some(Duration::from_secs(300).saturating_sub(elapsed))
+    Some(Duration::from_secs(60 * u64::from(ALONE_MINUTES)).saturating_sub(elapsed))
 }
 
 #[test]
@@ -441,10 +444,12 @@ pub struct VoicePrefs {
     /// voice activity. The key is a Windows virtual-key code (0: not set yet).
     pub push_to_talk: bool,
     pub ptt_key: u32,
-    /// System > Custom Keybinds: Toggle Mute, Toggle Deafen, Toggle Screen
-    /// Share and Toggle Streamer Mode (Windows), a virtual key (a mouse button
-    /// too) with `overlay::MOD_*` modifier bits, as recorded by
+    /// System > Custom Keybinds: Push to Mute, Toggle Mute, Toggle Deafen,
+    /// Toggle Screen Share and Toggle Streamer Mode (Windows), a virtual key (a
+    /// mouse button too) with `overlay::MOD_*` modifier bits, as recorded by
     /// `hotkey::toggle_combo_pressed`; key 0: not set.
+    pub push_to_mute_key: u32,
+    pub push_to_mute_mods: u32,
     pub toggle_mute_key: u32,
     pub toggle_mute_mods: u32,
     pub toggle_deafen_key: u32,
@@ -549,6 +554,8 @@ impl Default for VoicePrefs {
             sound_uses: Default::default(),
             push_to_talk: false,
             ptt_key: 0,
+            push_to_mute_key: 0,
+            push_to_mute_mods: 0,
             toggle_screen_share_key: 0,
             toggle_screen_share_mods: 0,
             toggle_streamer_mode_key: 0,
@@ -617,6 +624,8 @@ impl VoicePrefs {
         // (Keybinds, chat previews and the hide-camera question aren't voice settings.)
         self.message_previews_off = old.message_previews_off;
         self.skip_hide_own_video_alert = old.skip_hide_own_video_alert;
+        self.push_to_mute_key = old.push_to_mute_key;
+        self.push_to_mute_mods = old.push_to_mute_mods;
         self.toggle_mute_key = old.toggle_mute_key;
         self.toggle_mute_mods = old.toggle_mute_mods;
         self.toggle_deafen_key = old.toggle_deafen_key;
@@ -645,6 +654,7 @@ impl VoicePrefs {
     /// A toggle keybind as (key, modifiers), `None` while not set.
     pub fn toggle_key(&self, which: crate::hotkey::Toggle) -> Option<(u32, u32)> {
         let (key, mods) = match which {
+            crate::hotkey::Toggle::PushToMute => (self.push_to_mute_key, self.push_to_mute_mods),
             crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods),
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods),
@@ -657,6 +667,7 @@ impl VoicePrefs {
     pub fn set_toggle_key(&mut self, which: crate::hotkey::Toggle, combo: Option<(u32, u32)>) {
         let (key, mods) = combo.unwrap_or((0, 0));
         match which {
+            crate::hotkey::Toggle::PushToMute => (self.push_to_mute_key, self.push_to_mute_mods) = (key, mods),
             crate::hotkey::Toggle::Mute => (self.toggle_mute_key, self.toggle_mute_mods) = (key, mods),
             crate::hotkey::Toggle::Deafen => (self.toggle_deafen_key, self.toggle_deafen_mods) = (key, mods),
             crate::hotkey::Toggle::ScreenShare => (self.toggle_screen_share_key, self.toggle_screen_share_mods) = (key, mods),
@@ -1267,14 +1278,23 @@ impl RustCord {
             && self.store.channels.get(&v.channel).is_some_and(|c| c.kind == discord::model::channel_kind::DM)
             && self.calls.get(&v.channel).is_some_and(|call| call.ringing.is_empty())
             && self.store.me_id().is_some_and(|me| self.store.voice.get(&v.channel).is_some_and(|users| users.as_slice() == [me]));
+        let channel = v.channel;
         match alone_remaining(&mut v.alone_since, eligible, Instant::now()) {
             Some(Duration::ZERO) => {
                 self.leave_voice();
                 self.toast(crate::i18n::tr("RustCord left the call because you were alone for 5 minutes."), false);
+                self.clyde_left_the_call(channel);
             }
             Some(after) => self.ctx.request_repaint_after(after),
             None => {}
         }
+    }
+
+    /// Discord's note from Clyde in the chat of a call it ended because you
+    /// were alone in it (the toast is long gone when you're back).
+    pub(crate) fn clyde_left_the_call(&mut self, channel: Id) {
+        let text = "It appears you've been by yourself in this call for more than {number} minutes. The bandwidth patrol has asked me to disconnect you to save bandwidth. That stuff doesn't grow on trees!";
+        self.only_you_see(channel, discord::model::User::clyde(), crate::i18n::trf(text, &[("number", &ALONE_MINUTES)]));
     }
 
     /// Every five seconds while online: what Spotify is playing goes into your
@@ -1794,6 +1814,13 @@ impl RustCord {
     pub fn server_muted_me(&self) -> (bool, bool) {
         let f = self.voice.as_ref().zip(self.store.me_id()).map(|(v, me)| self.store.voice_flags_in(v.channel, me)).unwrap_or_default();
         (f.server_mute || f.server_deaf, f.server_deaf)
+    }
+
+    /// Nothing goes out of your microphone: you muted or deafened yourself, or
+    /// hold Push to Mute in a call. For what shows it; what Discord is told
+    /// leaves the held one out, as its own app does.
+    pub fn mic_off(&self) -> bool {
+        self.self_mute || self.self_deaf || (self.voice.is_some() && crate::hotkey::push_to_mute_held())
     }
 
     /// The mic button (user panel, call view): unmuting while deafened

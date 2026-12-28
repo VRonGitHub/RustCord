@@ -1267,7 +1267,8 @@ pub(crate) async fn run(
                         invalidate_camera(source);
                     }
                 }
-                let control = *controls.borrow();
+                let mut control = *controls.borrow();
+                control.muted |= crate::settings::held_mute();
                 if control.bitrate != encoder_bitrate {
                     encoder_bitrate = control.bitrate;
                     encoder.set_bitrate(Bitrate::Bits(encoder_bitrate)).map_err(|_| "Opus bitrate configuration failed")?;

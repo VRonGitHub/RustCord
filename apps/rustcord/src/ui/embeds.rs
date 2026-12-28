@@ -318,7 +318,7 @@ impl RustCord {
         // that would be left with nothing (no text, stickers, components,
         // forward or poll).
         let keeps_something = !m.content.is_empty() || !m.sticker_items.is_empty() || !m.components.is_empty() || !m.message_snapshots.is_empty() || m.poll.is_some();
-        let can_suppress = (me == Some(m.author.id) || guild.is_some_and(|g| self.store.has_perm(g, 1 << 13))) && m.author.id != Id(1) && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
+        let can_suppress = (me == Some(m.author.id) || guild.is_some_and(|g| self.store.has_perm(g, 1 << 13))) && m.author.id != discord::model::CLYDE && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
         // Discord's accessories box: 2 px above its first item, 4 px between
         // items, 2 px below the last.
         let mut shown = 0usize;

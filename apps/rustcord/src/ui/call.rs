@@ -559,7 +559,7 @@ impl RustCord {
                     .unwrap_or_else(|| rgb(TILE_COLORS[(id.0 >> 22) as usize % TILE_COLORS.len()]));
                 let color2 = theme.map(|(_, b)| rgb(b));
                 let flags = self.store.voice_flags_in(channel, id);
-                let (muted, deafened) = if Some(id) == me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
+                let (muted, deafened) = if Some(id) == me { (self.mic_off(), self.self_deaf) } else { (flags.muted, flags.deafened) };
                 let me_tile = Some(id) == me;
                 let live = !ringing && if me_tile { self.go_live.as_ref().is_some_and(|g| g.channel == channel) } else { flags.streaming || self.watching.iter().any(|w| w.channel == channel && w.streamer == id) };
                 let speaking = !ringing && self.is_speaking(id);
@@ -935,7 +935,7 @@ impl RustCord {
         use super::voice_menu::{chevron, left_half, right_half, VoiceMenuKind, MUTED_RED};
         self.voice_ui.menu_drawn = ui.ctx().cumulative_pass_nr();
         let server_mute = self.server_muted_me().0;
-        let muted = self.self_mute || self.self_deaf || server_mute;
+        let muted = self.mic_off() || server_mute;
         let cy = bar.center().y;
         let (btn, gap, pad) = (40.0, 8.0, 4.0);
         let group1_w = btn + 20.0 + gap + btn + pad * 2.0;
@@ -1700,7 +1700,7 @@ impl RustCord {
                 }
                 if presence == Presence::InCall {
                     let flags = self.store.voice_flags_in(channel, *id);
-                    let (muted, deafened) = if is_me { (self.self_mute || self.self_deaf, self.self_deaf) } else { (flags.muted, flags.deafened) };
+                    let (muted, deafened) = if is_me { (self.mic_off(), self.self_deaf) } else { (flags.muted, flags.deafened) };
                     if muted || deafened {
                         let badge = pos2(av.right() - 8.0, av.bottom() - 8.0);
                         p.circle_filled(badge, 12.0, Color32::BLACK);

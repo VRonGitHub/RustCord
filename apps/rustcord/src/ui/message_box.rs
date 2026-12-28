@@ -298,6 +298,15 @@ impl RustCord {
     fn preview_message(&mut self, channel: Id, draft: &str) {
         let Some(me) = self.store.me.clone() else { return };
         let content = self.outgoing_text(draft.trim(), channel);
+        // (Back from old messages first: a new one doesn't go under those.)
+        self.scroll_to_present(channel);
+        self.only_you_see(channel, me, content);
+    }
+
+    /// A message of this computer's own at the end of a chat, if it's loaded:
+    /// "Only you can see this", with its Dismiss. (Nothing of it goes to
+    /// Discord, nor counts as unread.)
+    pub(crate) fn only_you_see(&mut self, channel: Id, author: discord::model::User, content: String) {
         let now = Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64);
         let last = self.store.messages.get(&channel).and_then(|c| c.list.last()).map_or(now, |m| Id(m.id.0 + 1));
         const EPHEMERAL: u64 = 1 << 6;
@@ -305,14 +314,12 @@ impl RustCord {
             id: now.max(last),
             channel_id: channel,
             guild_id: self.store.channels.get(&channel).and_then(|c| c.guild_id),
-            author: me,
+            author,
             content,
             timestamp: chrono::Utc::now().to_rfc3339(),
             flags: EPHEMERAL,
             ..Default::default()
         };
-        // (Back from old messages first: a new one doesn't go under those.)
-        self.scroll_to_present(channel);
         self.store.insert_message(message);
     }
 

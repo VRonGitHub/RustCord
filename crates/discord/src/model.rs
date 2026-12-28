@@ -629,7 +629,18 @@ pub struct DisplayNameStyle {
     pub colors: Vec<u32>,
 }
 
+/// Clyde, under whose name Discord's own apps write notes that only you see.
+pub const CLYDE: Id = Id(1);
+/// Clyde's picture (no account's: Discord calls it "clyde", and it's among the
+/// website's own files).
+const CLYDE_PICTURE: &str = "https://discord.com/assets/21780237ddb5a32a.png";
+
 impl User {
+    /// [`CLYDE`], as the author of such a note.
+    pub fn clyde() -> Self {
+        Self { id: CLYDE, username: "Clyde".into(), discriminator: Some("0000".into()), avatar: Some("clyde".into()), bot: true, public_flags: 1 << 16, ..Self::default() }
+    }
+
     /// Verified app (bot) badge.
     pub fn verified_bot(&self) -> bool {
         self.bot && self.public_flags & (1 << 16) != 0
@@ -1030,6 +1041,9 @@ impl User {
 
     fn real_avatar_url(&self, size: u32) -> Option<String> {
         self.avatar.as_ref().map(|hash| {
+            if hash == "clyde" {
+                return CLYDE_PICTURE.into();
+            }
             format!(
                 "https://cdn.discordapp.com/avatars/{}/{}.png?size={}",
                 self.id, hash, size
@@ -2696,6 +2710,10 @@ mod activity_tests {
     fn the_ephemeral_flag_marks_ephemeral_messages_only() {
         let ephemeral: Message = serde_json::from_value(serde_json::json!({ "flags": 64 })).unwrap();
         assert!(ephemeral.is_ephemeral());
+        // Clyde, whose notes are like that: an app with the tick, and a picture
+        // that isn't one of the CDN's.
+        assert!(User::clyde().verified_bot());
+        assert_eq!(User::clyde().avatar_or_default(80), CLYDE_PICTURE);
         let other: Message = serde_json::from_value(serde_json::json!({ "flags": 8192 })).unwrap();
         assert!(!other.is_ephemeral());
         assert!(!Message::default().is_ephemeral());
