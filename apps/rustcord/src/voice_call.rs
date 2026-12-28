@@ -1063,6 +1063,9 @@ impl RustCord {
         }
         let running = self.dm_call_running(channel);
         self.dismissed_calls.remove(&channel);
+        // (A voice call after all, while a video call still waited for
+        // Discord's answer: the camera stays off.)
+        self.camera_when_connected = None;
         if running {
             self.join_voice(channel);
             return;

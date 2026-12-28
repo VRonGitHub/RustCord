@@ -155,6 +155,8 @@ fn profile(user_id: u64, guild: Option<u64>) -> Value {
         "user": user(user_id),
         "user_profile": {
             "bio": bio, "pronouns": pronouns, "accent_color": accent,
+            // Clippy's profile theme is a light one: its text is dark.
+            "theme_colors": (user_id == CLIPPY).then_some([0xFFF4B8, 0xFFE08A]),
             // You wear an effect and a frame from Discord's shop.
             "profile_effect": (user_id == ME).then(|| json!({ "id": EFFECT, "sku_id": EFFECT })),
             "collectibles": (user_id == ME).then(|| json!([{ "sku_id": EFFECT, "type": 1 }, { "sku_id": FRAME, "type": 3 }])),

@@ -1365,10 +1365,10 @@ mod tests {
         }
         assert!((19..=21).contains(&seen.len()), "{seen:?}");
         // The last one is seen too, once it is time.
-        waiting.picture(1, at(4005), |_| None);
-        let wait = waiting.wait(Duration::from_secs(1), at(4005));
+        waiting.picture(1, at(3990), |_| None);
+        let wait = waiting.wait(Duration::from_secs(1), at(3990));
         assert!(wait <= Duration::from_millis(200), "{wait:?}");
-        assert_eq!(waiting.take(false, at(4005) + wait), Some(1));
+        assert_eq!(waiting.take(false, at(3990) + wait), Some(1));
         // And at once when only the encoder was busy.
         waiting.picture(2, at(9000), Some);
         assert_eq!(waiting.wait(Duration::from_secs(1), at(9000)), Duration::ZERO);

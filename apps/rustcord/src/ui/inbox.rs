@@ -734,7 +734,7 @@ impl RustCord {
         let mut todo: Vec<Do> = Vec::new();
         let brand = t.accent_text();
         let overdue = self.saved.overdue_count();
-        let requests = self.store.relationships.values().filter(|r| r.kind == 3).count() as u32;
+        let requests = self.store.incoming_requests() as u32;
         let shift = ctx.input(|i| i.modifiers.shift);
         let mut near_end = false;
         let area = egui::Area::new(egui::Id::new("inbox_popout")).order(Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(anchor).constrain(true).show(ctx, |ui| {

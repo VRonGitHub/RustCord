@@ -2434,7 +2434,7 @@ impl RustCord {
         self.close_expression();
         self.close_gif_picker();
         if !self.paste_gif(channel, &url) {
-            self.send_message(channel, url);
+            self.send_picked(channel, url);
         }
     }
 

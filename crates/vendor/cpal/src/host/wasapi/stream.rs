@@ -755,6 +755,9 @@ fn process_commands_and_await_signal(
 
     if let Some(err) = run_context.device_news.as_ref().and_then(|news| news.take()) {
         emit_error(error_callback, err);
+        // The callback may have dropped the stream, and with it an event that is waited for
+        // below: the commands are looked at first.
+        return ControlFlow::Continue(false);
     }
 
     // Wait for any of the handles to be signalled.

@@ -2540,10 +2540,16 @@ impl Store {
         !post.archived() && post.last_message_id.is_some_and(|last| self.read_states.get(&post.id).and_then(|r| r.last_read).is_none_or(|r| last > r))
     }
 
+    /// You have opened the post `id` before. (A mention in it alone makes a
+    /// read state too.)
+    fn post_opened(&self, id: Id) -> bool {
+        self.read_states.get(&id).is_some_and(|r| r.last_read.is_some())
+    }
+
     /// A post made since you last looked at its forum that you haven't
     /// opened: Discord's "NEW".
     pub fn post_is_new(&self, post: &Channel) -> bool {
-        let Some(forum) = post.parent_id.filter(|_| !post.archived() && !self.read_states.contains_key(&post.id)) else { return false };
+        let Some(forum) = post.parent_id.filter(|_| !post.archived() && !self.post_opened(post.id)) else { return false };
         let joined = post.guild_id.map_or(Id(0), |g| self.joined_at(g));
         let seen = match self.forum_seen {
             Some((open, seen)) if open == forum => seen,
@@ -2821,6 +2827,10 @@ impl Store {
         if !self.has_news(c, None) && self.forum_news(c).active == 0 && self.mentions(forum) == 0 {
             return None;
         }
+        // (Or further, where this computer's clock is behind Discord's: what
+        // is there has been seen.)
+        let posts = c.guild_id.into_iter().flat_map(|g| self.guild_channel_ids(g)).filter_map(|id| self.channels.get(&id)).filter(|p| p.parent_id == Some(forum));
+        let now = posts.filter_map(|p| p.last_message_id).chain(c.last_message_id).fold(now, Id::max);
         let rs = self.read_states.entry(forum).or_default();
         let mark = ReadMark { msg: now, mentioned: rs.mentions > 0, viewed: rs.viewed, flags: Some(1).filter(|k| rs.flags != Some(*k)) };
         rs.last_read = Some(now.max(rs.last_read.unwrap_or(now)));
@@ -2834,8 +2844,10 @@ impl Store {
     pub fn forum_done(&self, post: Id) -> Option<Id> {
         let forum = self.channels.get(&post).filter(|c| channel_kind::is_thread(c.kind))?.parent_id?;
         let c = self.channels.get(&forum).filter(|c| channel_kind::is_forum(c.kind) && self.has_news(c, None))?;
+        // (A forum can have a newer post than the ones told of so far.)
+        c.last_message_id.filter(|newest| self.channels.contains_key(newest))?;
         let read = self.read_states.get(&forum)?.last_read?;
-        let done = |p: &Channel| p.parent_id != Some(forum) || p.archived() || p.id <= read || self.read_states.contains_key(&p.id);
+        let done = |p: &Channel| p.parent_id != Some(forum) || p.archived() || p.id <= read || self.post_opened(p.id);
         self.guild_channel_ids(c.guild_id?).filter_map(|id| self.channels.get(&id)).filter(|p| channel_kind::is_thread(p.kind)).all(done).then_some(forum)
     }
 

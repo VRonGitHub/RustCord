@@ -1852,6 +1852,10 @@ impl RustCord {
     }
 
     pub(super) fn send_sticker(&mut self, channel: Id, id: Id) {
+        if !self.schedules(channel) && self.slowmode_holds(channel) {
+            self.close_expression();
+            return;
+        }
         match self.fake_nitro_sticker(channel, id) {
             // (FakeNitro sent it as a link or a GIF.)
             Some(true) => {}
@@ -1860,16 +1864,29 @@ impl RustCord {
                 return;
             }
             None => {
-                let mut body = json!({ "content": "", "sticker_ids": [id.to_string()], "nonce": crate::app::new_nonce().to_string() });
-                // Replying: the sticker is the reply, like a GIF or text would be.
-                if let Some(r) = self.reply.take_if(|r| r.channel == channel) {
-                    let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
-                    body["message_reference"] = json!(discord::model::MessageReference { guild_id, channel_id: channel, message_id: r.msg, ..Default::default() });
-                    if !r.mention {
-                        body["allowed_mentions"] = json!(discord::model::AllowedMentions::all_but_reply());
-                    }
+                let later = self.schedules(channel);
+                let at = if later { self.take_schedule() } else { None };
+                if later && at.is_none() {
+                    self.close_expression();
+                    return;
                 }
-                self.api("sticker:send", Method::POST, format!("/channels/{channel}/messages"), Some(body));
+                // Replying: the sticker is the reply, like a GIF or text would be.
+                let reply = self.reply.take_if(|r| r.channel == channel);
+                let guild_id = self.store.channels.get(&channel).and_then(|c| c.guild_id);
+                let message_reference = reply.as_ref().map(|r| discord::model::MessageReference { guild_id, channel_id: channel, message_id: r.msg, ..Default::default() });
+                let allowed_mentions = reply.filter(|r| !r.mention).map(|_| discord::model::AllowedMentions::all_but_reply());
+                if let Some(at) = at {
+                    self.schedule(discord::model::OutgoingMessage { channel_id: channel, stickers: vec![id], message_reference, allowed_mentions, ..Default::default() }, at);
+                } else {
+                    let mut body = json!({ "content": "", "sticker_ids": [id.to_string()], "nonce": crate::app::new_nonce().to_string() });
+                    if let Some(replied) = message_reference {
+                        body["message_reference"] = json!(replied);
+                    }
+                    if let Some(allowed) = allowed_mentions {
+                        body["allowed_mentions"] = json!(allowed);
+                    }
+                    self.api("sticker:send", Method::POST, format!("/channels/{channel}/messages"), Some(body));
+                }
             }
         }
         // Discord only learns what you use from the client: remember it here.

@@ -284,12 +284,18 @@ impl RustCord {
             Media::Gif => self.compose.command_media.found.get(&query).and_then(|f| f.as_ref().ok()?.get(i)).map(|g| MediaPick::Gif { url: g.url.clone(), insert: false }),
             Media::Sticker => self.command_stickers(ch, &query).get(i).map(|s| MediaPick::Sticker(s.id)),
         };
-        if let Some(done) = done {
+        if let Some(done) = done.filter(|done| self.command_media_may_go(ch, done)) {
             if let Some(d) = self.compose.command.take() {
                 self.command_media_done(&d, done);
             }
         }
         true
+    }
+
+    /// Whether what was picked goes now. While slowmode makes you wait, the
+    /// command stays in the message box.
+    pub(super) fn command_media_may_go(&mut self, ch: Id, picked: &MediaPick) -> bool {
+        matches!(picked, MediaPick::Gif { insert: true, .. }) || self.schedules(ch) || !self.slowmode_holds(ch)
     }
 
     /// Sends what was picked, and the command is over. The other way round for
@@ -305,7 +311,7 @@ impl RustCord {
                 st.store(&self.ctx, composer);
                 text = Some(url);
             }
-            MediaPick::Gif { url, .. } => self.send_message(ch, url),
+            MediaPick::Gif { url, .. } => self.send_picked(ch, url),
             MediaPick::Sticker(id) => self.send_sticker(ch, id),
         }
         self.track_command(&d.cmd, &d.path, ch);
@@ -318,14 +324,15 @@ impl RustCord {
     /// Lets the pictures go once the row is gone, and the answers with the
     /// command. Runs after the chat, every frame.
     pub(super) fn command_media_tidy(&mut self, ctx: &egui::Context) {
+        let over = self.compose.command.is_none();
         let m = &mut self.compose.command_media;
-        if m.drawn != ctx.cumulative_pass_nr() && !m.shown.is_empty() {
+        if (over || m.drawn != ctx.cumulative_pass_nr()) && !m.shown.is_empty() {
             for uri in m.shown.drain() {
                 ctx.forget_image(&uri);
             }
             crate::diagnostics::release_unused_memory();
         }
-        if self.compose.command.is_none() && (!m.found.is_empty() || !m.query.is_empty() || m.stickers.is_some()) {
+        if over && (!m.found.is_empty() || !m.query.is_empty() || m.stickers.is_some()) {
             *m = CommandMedia::default();
             self.api_results.retain(|tag, _| !tag.starts_with(ANSWERS));
         }

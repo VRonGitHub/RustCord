@@ -277,7 +277,7 @@ pub fn system_high_contrast() -> bool {
 /// KDE, XFCE and Cinnamon show; GNOME needs the AppIndicator extension).
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{AppIconSpec, Notification, NotificationTarget, TrayAction, TrayIcon, TrayState};
+    use super::{AppIconSpec, MessagePick, Notification, NotificationTarget, Offers, TrayAction, TrayIcon, TrayState};
     use std::collections::{HashMap, VecDeque};
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Mutex, OnceLock};

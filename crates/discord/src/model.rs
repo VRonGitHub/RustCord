@@ -2414,6 +2414,10 @@ pub struct OutgoingMessage {
     pub allowed_mentions: Option<AllowedMentions>,
     #[serde(skip)]
     pub uploads: Vec<Upload>,
+    /// The stickers of a message for Discord's scheduler (one sent now has a request of its
+    /// own).
+    #[serde(skip)]
+    pub stickers: Vec<Id>,
     /// The answer to a captcha Discord demanded for this message, solved by the person.
     #[serde(skip)]
     pub captcha: Option<CaptchaAnswer>,

@@ -7742,10 +7742,8 @@ impl RustCord {
                     draft.clear();
                     self.send_scheduled(ch, text);
                 }
-            } else if (!text.is_empty() || has_uploads) && self.slowmode_left(ch).is_some() {
-                // Slowmode: kept in the box, and the timer flashes red
-                // (Discord's EMPHASIZE_SLOWMODE_COOLDOWN).
-                self.slowmode_flash = Some((ch, std::time::Instant::now()));
+            } else if (!text.is_empty() || has_uploads) && self.slowmode_holds(ch) {
+                // (Slowmode: kept in the box.)
             } else if self.compressing(ch) {
                 // (CompressToFit: the files aren't ready to go yet.)
                 self.toast(crate::i18n::tr("Wait for compression to finish."), true);

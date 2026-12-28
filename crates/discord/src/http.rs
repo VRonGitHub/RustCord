@@ -546,6 +546,9 @@ fn scheduled_body(msg: &OutgoingMessage, at: &str, files: Vec<Value>) -> Result<
     if let Some(allowed) = &msg.allowed_mentions {
         body["allowed_mentions"] = serde_json::to_value(allowed)?;
     }
+    if !msg.stickers.is_empty() {
+        body["sticker_ids"] = json!(msg.stickers);
+    }
     body["attachments"] = files.into();
     Ok(body)
 }

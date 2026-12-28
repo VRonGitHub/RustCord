@@ -60,7 +60,12 @@ const ACTIVATION_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Wrapper because of that stupid decision to remove `Send` and `Sync` from raw pointers.
 #[derive(Clone)]
-struct IAudioClientWrapper(Audio::IAudioClient);
+struct IAudioClientWrapper {
+    client: Audio::IAudioClient,
+    /// RustCord: opened on the device that was the default one then, which it stays with
+    /// (see `activate_default`).
+    fixed: bool,
+}
 unsafe impl Send for IAudioClientWrapper {}
 unsafe impl Sync for IAudioClientWrapper {}
 
@@ -130,9 +135,10 @@ impl DeviceTrait for Device {
         D: FnMut(&Data, &InputCallbackInfo) + Send + 'static,
         E: FnMut(Error) + Send + 'static,
     {
+        // (RustCord: it listens before the device is opened, so that no change is missed.)
+        let monitor = self.default_device_monitor()?;
         let stream_inner = self.build_input_stream_raw_inner(config, sample_format, timeout)?;
         let error_callback: ErrorCallbackArc = Arc::new(Mutex::new(error_callback));
-        let monitor = self.default_device_monitor()?;
         let stream = Stream::new_input(stream_inner, data_callback, error_callback, monitor)?;
         stream.signal_ready();
         Ok(stream)
@@ -153,9 +159,9 @@ impl DeviceTrait for Device {
         // Keep `playback` monotonic: an underrun can saturate `buffered` to zero, pulling
         // `playback` backward.
         let data_callback = crate::host::monotonic_output_callback(data_callback);
+        let monitor = self.default_device_monitor()?;
         let stream_inner = self.build_output_stream_raw_inner(config, sample_format, timeout)?;
         let error_callback: ErrorCallbackArc = Arc::new(Mutex::new(error_callback));
-        let monitor = self.default_device_monitor()?;
         let stream = Stream::new_output(stream_inner, data_callback, error_callback, monitor)?;
         stream.signal_ready();
         Ok(stream)
@@ -412,20 +418,30 @@ unsafe fn activate_audio_interface_sync(
 /// An audio client for the device that is the default one for `flow`.
 ///
 /// RustCord (RustAudio/cpal#1402): where Windows can't open "the default device", the device
-/// that is the default one now is opened itself. That works on every thread, and the
+/// that is the default one now is opened itself (`fixed`). That works on every thread, and the
 /// `DefaultDeviceMonitor` ends the stream when another device becomes the default one.
 unsafe fn activate_default(
     flow: Audio::EDataFlow,
     interface_class: &GUID,
     activation_timeout: Option<Duration>,
-) -> windows::core::Result<Audio::IAudioClient> {
+) -> windows::core::Result<IAudioClientWrapper> {
     let path = Com::StringFromIID(interface_class)?;
     let _guard = ComString(path);
-    activate_audio_interface_sync(path, activation_timeout).or_else(|err| {
-        current_default_endpoint(flow)
-            .and_then(|device| device.Activate(Com::CLSCTX_ALL, None).ok())
-            .ok_or(err)
-    })
+    let follows = |client| IAudioClientWrapper {
+        client,
+        fixed: false,
+    };
+    activate_audio_interface_sync(path, activation_timeout)
+        .map(follows)
+        .or_else(|err| {
+            current_default_endpoint(flow)
+                .and_then(|device| device.Activate(Com::CLSCTX_ALL, None).ok())
+                .map(|client| IAudioClientWrapper {
+                    client,
+                    fixed: true,
+                })
+                .ok_or(err)
+        })
 }
 
 impl Device {
@@ -588,7 +604,7 @@ impl Device {
             return Ok(lock);
         }
 
-        let audio_client: Audio::IAudioClient = unsafe {
+        let audio_client = unsafe {
             match &self.device {
                 DeviceHandle::DefaultOutput => activate_default(
                     Audio::eRender,
@@ -605,14 +621,17 @@ impl Device {
                 DeviceHandle::Specific(device) => {
                     // can fail if the device has been disconnected since we enumerated it, or if
                     // the device doesn't support playback for some reason
-                    device
-                        .Activate(Com::CLSCTX_ALL, None)
-                        .map_err(Error::from)?
+                    IAudioClientWrapper {
+                        client: device
+                            .Activate(Com::CLSCTX_ALL, None)
+                            .map_err(Error::from)?,
+                        fixed: false,
+                    }
                 }
             }
         };
 
-        *lock = Some(IAudioClientWrapper(audio_client));
+        *lock = Some(audio_client);
         Ok(lock)
     }
 
@@ -621,9 +640,14 @@ impl Device {
         &self,
         activation_timeout: Option<Duration>,
     ) -> Result<Audio::IAudioClient, Error> {
+        // RustCord: one kept from an earlier question may be on a device that isn't the default
+        // one any more. (The lock isn't held on to: the next line takes it again.)
+        if let Ok(mut kept) = self.future_audio_client.lock() {
+            kept.take_if(|kept| kept.fixed);
+        }
         let mut lock = self.ensure_future_audio_client(activation_timeout)?;
         // ensure_future_audio_client always sets the Option to Some before returning Ok.
-        Ok(lock.take().unwrap().0)
+        Ok(lock.take().unwrap().client)
     }
 
     // There is no way to query the list of all formats that are supported by the
@@ -646,7 +670,7 @@ impl Device {
             .ensure_future_audio_client(None)
             .context("Failed to get audio client")?;
         // ensure_future_audio_client always sets the Option to Some before returning Ok.
-        let client = &lock.as_ref().unwrap().0;
+        let client = &lock.as_ref().unwrap().client;
 
         unsafe {
             // Retrieve the pointer to the default WAVEFORMATEX.
@@ -779,7 +803,7 @@ impl Device {
             .ensure_future_audio_client(None)
             .context("Failed to get audio client")?;
         // ensure_future_audio_client always sets the Option to Some before returning Ok.
-        let client = &lock.as_ref().unwrap().0;
+        let client = &lock.as_ref().unwrap().client;
 
         unsafe {
             let format_ptr = client

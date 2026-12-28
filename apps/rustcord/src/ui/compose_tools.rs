@@ -1090,20 +1090,45 @@ impl RustCord {
         }
     }
 
-    /// Enter in a composer with a time set: hand the text to Discord's scheduler.
-    pub(super) fn send_scheduled(&mut self, ch: Id, text: String) {
-        let Some((_, at)) = self.compose.schedule.take() else { return };
+    /// A time is set over `ch`'s message box for what is sent next.
+    pub(super) fn schedules(&self, ch: Id) -> bool {
+        self.compose.schedule.is_some_and(|(c, _)| c == ch)
+    }
+
+    /// The time set over the message box, as Discord takes it. It counts for
+    /// one message. None, with a word about it, once it has passed.
+    pub(super) fn take_schedule(&mut self) -> Option<String> {
+        let (_, at) = self.compose.schedule.take()?;
         if at <= Local::now() {
             self.toast(crate::i18n::tr("That time has already passed."), true);
-            return;
+            return None;
         }
-        let content = self.outgoing_text(&text, ch);
-        let ts = at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
         // (What the Inbox notice says once Discord has it, in Discord's words.)
         let date = crate::dates::format(&at, crate::dates::Format::LongDate);
         let notice = crate::i18n::trf("Message scheduled for {date} at {time}", &[("date", &date), ("time", &crate::dates::format(&at, crate::dates::Format::Time))]);
         self.ctx.data_mut(|d| d.insert_temp(egui::Id::new("sched_label"), notice));
-        self.schedule_message(ch, content, ts);
+        Some(at.with_timezone(&chrono::Utc).format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+    }
+
+    /// Enter in a composer with a time set: hand the text to Discord's scheduler.
+    pub(super) fn send_scheduled(&mut self, ch: Id, text: String) {
+        if let Some(at) = self.take_schedule() {
+            let content = self.outgoing_text(&text, ch);
+            self.schedule_message(ch, content, None, at);
+        }
+    }
+
+    /// A link that was picked for `ch` (a GIF) goes out by itself, as on
+    /// Discord: what is written or attached in the message box stays there. A
+    /// reply, a time set for the next message and slowmode count for it.
+    pub(crate) fn send_picked(&mut self, ch: Id, link: String) {
+        if self.schedules(ch) {
+            if let Some(at) = self.take_schedule() {
+                self.schedule_message(ch, link, Some(Vec::new()), at);
+            }
+        } else if !self.slowmode_holds(ch) {
+            self.send_prepared(ch, link, Some(Vec::new()), None);
+        }
     }
 
     /// The date-and-time dialog, from `at` (rounded up to the next quarter
@@ -2271,8 +2296,14 @@ impl RustCord {
         if !self.poll_undo.is_empty() {
             self.poll_votes_answered();
         }
-        if let Some(Err(e)) = self.api_take("sticker:send") {
-            self.toast(crate::i18n::trf("Couldn't send the sticker: {error}", &[("error", &e)]), true);
+        match self.api_take("sticker:send") {
+            Some(Err(e)) => self.toast(crate::i18n::trf("Couldn't send the sticker: {error}", &[("error", &e)]), true),
+            Some(Ok(sent)) => {
+                if let Some(channel) = Id::from_value(&sent["channel_id"]) {
+                    self.message_sent(channel);
+                }
+            }
+            None => {}
         }
         if let Some(Err(e)) = self.api_take("cmd:run") {
             self.toast(crate::i18n::trf("Couldn't run the command: {error}", &[("error", &e)]), true);

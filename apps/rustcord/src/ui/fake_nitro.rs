@@ -149,7 +149,7 @@ impl RustCord {
         if self.fake_nitro_asks(channel) {
             self.fake_nitro_ask = Some(Ask::Send { channel, content, typed: String::new(), used: None, uploads: Some(Vec::new()) });
         } else {
-            self.send_prepared(channel, content, Some(Vec::new()), None);
+            self.send_picked(channel, content);
         }
         Some(true)
     }

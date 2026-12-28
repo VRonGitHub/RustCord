@@ -514,9 +514,9 @@ impl RustCord {
 
         self.apply_friend_action(action);
         self.friend_list_menu_ui(ui.ctx());
+        self.other_requests_ui(ui.ctx());
         self.friend_menu_ui(ui.ctx());
         self.clear_requests_ui(ui.ctx());
-        self.other_requests_ui(ui.ctx());
     }
 
     fn relationship_row(&self, r: &Relationship) -> Row {
@@ -548,8 +548,10 @@ impl RustCord {
         const W: f32 = 478.0;
         let mut action = None;
         let mut clear = false;
-        let mut close = rows.is_empty() || ctx.input(|i| i.key_pressed(Key::Escape));
-        close |= super::guild_pages::modal_frame(ctx, &t, "other_requests", W, |ui| {
+        // (A person's menu or card, open above the window, goes first.)
+        let on_top = self.friend_menu.is_none() && self.profile.is_none();
+        let mut close = rows.is_empty() || on_top && ctx.input(|i| i.key_pressed(Key::Escape));
+        let outside = super::guild_pages::modal_frame(ctx, &t, "other_requests", W, |ui| {
             Frame::none().inner_margin(Margin { left: 24.0, right: 24.0, top: 24.0, bottom: 24.0 }).show(ui, |ui| {
                 let corner = ui.max_rect().right_top() + vec2(-4.0, 4.0);
                 close |= super::guild_pages::close_button(ui, &t, corner, "other_requests");
@@ -573,6 +575,7 @@ impl RustCord {
                 }
             });
         });
+        close |= on_top && outside;
         if clear {
             // (Discord's filters: 1 = spam, 2 = ignored.)
             self.api(CLEAR_OTHERS_TAG, reqwest::Method::DELETE, "/users/@me/relationships?relationship_type=3", Some(serde_json::json!({ "filters": [1, 2] })));
@@ -584,7 +587,8 @@ impl RustCord {
     }
 
     /// "Clear all": Discord's "Are you sure?", then every incoming friend
-    /// request goes at once (DELETE /users/@me/relationships?relationship_type=3).
+    /// request goes at once (DELETE /users/@me/relationships?relationship_type=3),
+    /// the ones it keeps under "other requests" too, as on Discord.
     fn clear_requests_ui(&mut self, ctx: &egui::Context) {
         match self.api_take("friends:clear") {
             Some(Ok(_)) => self.store.relationships.retain(|_, r| r.kind != 3),

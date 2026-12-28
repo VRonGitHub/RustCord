@@ -2598,11 +2598,7 @@ impl RustCord {
                 self.toast(crate::i18n::trf(if pinned { "Couldn't pin the message: {error}" } else { "Couldn't unpin the message: {error}" }, &[("error", &error)]), true);
             }
             // (You wrote there from another device a moment ago.)
-            Event::MessageSent { channel } => {
-                if let Some(ms) = self.slowmode_interval(channel) {
-                    self.slowmode_wait(channel, ms);
-                }
-            }
+            Event::MessageSent { channel } => self.message_sent(channel),
             Event::Cooldown { channel, ms } => {
                 if self.store.channels.get(&channel).is_some_and(|c| !self.store.bypasses_slowmode(c)) {
                     self.slowmode_wait(channel, ms);
@@ -4863,10 +4859,28 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
     }
 
+    /// Tells the store what the channel list follows besides the server
+    /// itself: which channel is open, and which voice channels show everyone.
+    fn follow_open_channel(&mut self) {
+        let opened = self.store.open_channel != self.current_channel;
+        if !opened && self.store.all_voice == self.voice_all_shown {
+            return;
+        }
+        if opened {
+            self.store.channel_opened(self.current_channel);
+        }
+        self.store.all_voice.clone_from(&self.voice_all_shown);
+        self.store.version += 1;
+    }
+
     /// Whether you are looking at `ch`: it is open, with RustCord in front.
     fn facing(&self, ch: Id) -> bool {
-        // (Not while onboarding hides the chat.)
-        self.screen == Screen::Main && (self.current_channel == Some(ch) || self.split_thread() == Some(ch)) && self.ctx.input(|i| i.focused) && !self.onboarding_covers_chat()
+        // (Not while onboarding or a page of the server hides the chat.)
+        self.screen == Screen::Main
+            && (self.current_channel == Some(ch) || self.split_thread() == Some(ch))
+            && self.ctx.input(|i| i.focused)
+            && !self.onboarding_covers_chat()
+            && !self.guild_page_active()
     }
 
     /// Whether what arrives in `ch` is read as it comes: the chat is open,
@@ -5062,6 +5076,16 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         }
     }
 
+    /// Slowmode doesn't let you send in `channel` yet: its timer flashes red
+    /// (Discord's EMPHASIZE_SLOWMODE_COOLDOWN).
+    pub(crate) fn slowmode_holds(&mut self, channel: Id) -> bool {
+        let waits = self.slowmode_left(channel).is_some();
+        if waits {
+            self.slowmode_flash = Some((channel, Instant::now()));
+        }
+        waits
+    }
+
     /// How long until slowmode lets you send in `channel` again.
     pub fn slowmode_left(&self, channel: Id) -> Option<Duration> {
         match *self.slowmode_ends.get(&channel)? {
@@ -5090,6 +5114,13 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             self.slowmode_ends.insert(channel, SlowWait::Sending);
         } else {
             self.slowmode_ends.remove(&channel);
+        }
+    }
+
+    /// Discord has your message in `channel`: slowmode's time starts.
+    pub(crate) fn message_sent(&mut self, channel: Id) {
+        if let Some(ms) = self.slowmode_interval(channel) {
+            self.slowmode_wait(channel, ms);
         }
     }
 
@@ -5171,9 +5202,16 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
     }
 
     /// Hand what you wrote in `channel` to Discord's scheduler, which sends it
-    /// at `at` (an ISO time). Answered as "sched:create".
-    pub fn schedule_message(&mut self, channel: Id, content: String, at: String) {
-        let Some((message, _)) = self.written(channel, content, None, None, new_nonce()) else { return };
+    /// at `at` (an ISO time). `uploads`: as in [`Self::send_prepared`].
+    pub fn schedule_message(&mut self, channel: Id, content: String, uploads: Option<Vec<discord::model::Upload>>, at: String) {
+        if let Some((message, _)) = self.written(channel, content, uploads, None, new_nonce()) {
+            self.schedule(message, at);
+        }
+    }
+
+    /// [`Self::schedule_message`], with the message as it goes. Answered as
+    /// "sched:create".
+    pub(crate) fn schedule(&mut self, message: OutgoingMessage, at: String) {
         let tag = "sched:create".to_owned();
         self.api_results.remove(&tag);
         self.api_pending.insert(tag.clone());
@@ -6834,14 +6872,7 @@ impl eframe::App for RustCord {
         let frame_start = Instant::now();
         crate::emoji::pump_text_emoji(ctx);
         self.store.show_hidden = self.rencord.enabled("ShowHiddenChannels").is_some();
-        // (What the channel list follows besides the server itself.)
-        if self.store.open_channel != self.current_channel || self.store.all_voice != self.voice_all_shown {
-            if self.store.open_channel != self.current_channel {
-                self.store.channel_opened(self.current_channel);
-            }
-            self.store.all_voice.clone_from(&self.voice_all_shown);
-            self.store.version += 1;
-        }
+        self.follow_open_channel();
         self.usrbg_tick();
         if !self.corners_rounded {
             self.corners_rounded = true;
@@ -6987,6 +7018,9 @@ impl eframe::App for RustCord {
         self.update_badge();
         self.update_tray();
         self.follow_device_theme();
+        // (A shortcut may have opened another channel since: what is new in it
+        // is noted before it's read.)
+        self.follow_open_channel();
         self.auto_ack();
         if self.screen == Screen::Main {
             self.track_navigation();
