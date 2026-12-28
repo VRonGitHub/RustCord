@@ -2,12 +2,12 @@
       <div class="hero-grid" aria-hidden="true"></div>
       <!-- Real screens of RustCord, spinning in around the headline. -->
       <div class="hero-float" aria-hidden="true">
-        <span class="mark m-spotify"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-spotify.webp}}" width="433" height="136" alt=""></span></span>
-        <span class="mark m-process"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-process.webp}}" width="838" height="254" alt=""></span></span>
-        <span class="mark m-plugins"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-plugins.webp}}" width="862" height="632" alt=""></span></span>
-        <span class="mark m-profile"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-profile.webp}}" width="362" height="488" alt=""></span></span>
-        <span class="mark m-emoji"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-emoji.webp}}" width="599" height="583" alt=""></span></span>
-        <span class="mark m-call"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-call.webp}}" width="1022" height="586" alt=""></span></span>
+        <span class="mark m-toast"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-toast.webp}}" width="560" height="115" alt=""></span></span>
+        <span class="mark m-voice"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-voice.webp}}" width="560" height="247" alt=""></span></span>
+        <span class="mark m-call"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-call.webp}}" width="700" height="437" alt=""></span></span>
+        <span class="mark m-dock"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-dock.webp}}" width="480" height="759" alt=""></span></span>
+        <span class="mark m-photo"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-photo.webp}}" width="560" height="405" alt=""></span></span>
+        <span class="mark m-theme"><span class="mark-bob"><img class="mark-card" src="{{asset:/img/card-theme.webp}}" width="640" height="389" alt=""></span></span>
       </div>
 
       <div class="container hero-inner">
@@ -39,7 +39,7 @@
         <div class="rise d4">
           <figure class="hero-shot">
             <div class="shot-frame">
-              <img src="{{asset:/img/chat.webp}}" width="1900" height="1050" alt="{{a:home.shotAlt}}" fetchpriority="high">
+              <img src="{{asset:/img/chat.webp}}" width="1920" height="1080" alt="{{a:home.shotAlt}}" fetchpriority="high">
             </div>
           </figure>
         </div>
@@ -88,7 +88,7 @@
           </ul>
         </div>
         <figure class="split-shot reveal">
-          <img src="{{asset:/img/process-viewer.webp}}" width="862" height="676" alt="{{a:home.viewerAlt}}" loading="lazy">
+          <img src="{{asset:/img/process-viewer.webp}}" width="1200" height="1141" alt="{{a:home.viewerAlt}}" loading="lazy">
         </figure>
       </div>
     </section>
@@ -99,7 +99,7 @@
         <p class="lede">{{t:home.looksLede}}</p>
       </div>
       <figure class="band-shot reveal">
-        <img src="{{asset:/img/call.webp}}" width="1900" height="1050" alt="{{a:home.looksAlt}}" loading="lazy">
+        <img src="{{asset:/img/photos.webp}}" width="1920" height="1080" alt="{{a:home.looksAlt}}" loading="lazy">
       </figure>
     </section>
 
@@ -107,12 +107,30 @@
       <div class="container">
         <h2 class="reveal">{{t:home.featuresTitle}}</h2>
         <ol class="index">
-          <li class="reveal"><span class="index-n">01</span><h3>{{t:home.f1Title}}</h3><p>{{t:home.f1Text}}</p></li>
-          <li class="reveal"><span class="index-n">02</span><h3>{{t:home.f2Title}}</h3><p>{{t:home.f2Text}}</p></li>
-          <li class="reveal"><span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p></li>
-          <li class="reveal"><span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p></li>
-          <li class="reveal"><span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p></li>
-          <li class="reveal"><span class="index-n">06</span><h3>{{t:home.f6Title}}</h3><p>{{t:home.f6Text}}</p></li>
+          <li class="reveal">
+            <img src="{{asset:/img/voice.webp}}" width="1200" height="675" alt="{{a:home.f1Alt}}" loading="lazy">
+            <span class="index-n">01</span><h3>{{t:home.f1Title}}</h3><p>{{t:home.f1Text}}</p>
+          </li>
+          <li class="reveal">
+            <img src="{{asset:/img/poll.webp}}" width="1200" height="675" alt="{{a:home.f2Alt}}" loading="lazy">
+            <span class="index-n">02</span><h3>{{t:home.f2Title}}</h3><p>{{t:home.f2Text}}</p>
+          </li>
+          <li class="reveal">
+            <img src="{{asset:/img/plugins.webp}}" width="1200" height="675" alt="{{a:home.f3Alt}}" loading="lazy">
+            <span class="index-n">03</span><h3>{{t:home.f3Title}}</h3><p>{{t:home.f3Text}}</p>
+          </li>
+          <li class="reveal">
+            <img src="{{asset:/img/music.webp}}" width="1200" height="675" alt="{{a:home.f4Alt}}" loading="lazy">
+            <span class="index-n">04</span><h3>{{t:home.f4Title}}</h3><p>{{t:home.f4Text}}</p>
+          </li>
+          <li class="reveal">
+            <img src="{{asset:/img/language.webp}}" width="1200" height="675" alt="{{a:home.f5Alt}}" loading="lazy">
+            <span class="index-n">05</span><h3>{{t:home.f5Title}}</h3><p>{{t:home.f5Text}}</p>
+          </li>
+          <li class="reveal">
+            <img src="{{asset:/img/overlay.webp}}" width="1200" height="675" alt="{{a:home.f6Alt}}" loading="lazy">
+            <span class="index-n">06</span><h3>{{t:home.f6Title}}</h3><p>{{t:home.f6Text}}</p>
+          </li>
         </ol>
       </div>
     </section>

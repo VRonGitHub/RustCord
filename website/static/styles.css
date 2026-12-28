@@ -291,19 +291,19 @@ html[data-os="other"] .hero-also { display: none; }
 }
 @keyframes bob { from { transform: translateY(-5px); } to { transform: translateY(6px); } }
 
-.m-spotify { --x: max(-330px, -21vw); --y: 30px;  --w: 190px; --rot: 5deg;  --depth: 0.6; --d: 620ms; --fx: -40px;  --fy: -80px; --bob: 6.4s; }
-.m-process { --x: min(330px, 21vw);   --y: 34px;  --w: 210px; --rot: -5deg; --depth: 0.6; --d: 580ms; --fx: 40px;   --fy: -80px; --bob: 7.2s; }
-.m-plugins { --x: max(-560px, -37vw); --y: 118px; --w: 250px; --rot: -7deg; --depth: 1.2; --d: 380ms; --fx: -160px; --fy: -40px; --bob: 8s; }
-.m-profile { --x: min(560px, 37vw);   --y: 92px;  --w: 186px; --rot: 6deg;  --depth: 1.2; --d: 460ms; --fx: 160px;  --fy: -40px; --bob: 7.6s; }
-.m-emoji   { --x: max(-450px, -30vw); --y: 372px; --w: 170px; --rot: 4deg;  --depth: 0.9; --d: 540ms; --fx: -120px; --fy: 80px;  --bob: 6.8s; }
-.m-call    { --x: min(450px, 30vw);   --y: 392px; --w: 226px; --rot: -5deg; --depth: 0.9; --d: 700ms; --fx: 120px;  --fy: 80px;  --bob: 7.4s; }
+.m-toast { --x: max(-330px, -21vw); --y: 34px;  --w: 206px; --rot: 5deg;  --depth: 0.6; --d: 620ms; --fx: -40px;  --fy: -80px; --bob: 6.4s; }
+.m-voice { --x: min(330px, 21vw);   --y: 22px;  --w: 200px; --rot: -5deg; --depth: 0.6; --d: 580ms; --fx: 40px;   --fy: -80px; --bob: 7.2s; }
+.m-call  { --x: max(-560px, -37vw); --y: 128px; --w: 262px; --rot: -7deg; --depth: 1.2; --d: 380ms; --fx: -160px; --fy: -40px; --bob: 8s; }
+.m-dock  { --x: min(560px, 37vw);   --y: 88px;  --w: 180px; --rot: 6deg;  --depth: 1.2; --d: 460ms; --fx: 160px;  --fy: -40px; --bob: 7.6s; }
+.m-photo { --x: max(-450px, -30vw); --y: 362px; --w: 196px; --rot: 4deg;  --depth: 0.9; --d: 540ms; --fx: -120px; --fy: 80px;  --bob: 6.8s; }
+.m-theme { --x: min(450px, 30vw);   --y: 404px; --w: 220px; --rot: -5deg; --depth: 0.9; --d: 700ms; --fx: 120px;  --fy: 80px;  --bob: 7.4s; }
 
 @media (max-width: 1180px) {
-  .m-plugins { --w: 210px; }
-  .m-profile { --w: 160px; }
-  .m-emoji { --w: 150px; }
-  .m-call { --w: 196px; }
-  .m-spotify, .m-process { --w: 170px; }
+  .m-call { --w: 210px; }
+  .m-dock { --w: 150px; }
+  .m-photo { --w: 160px; }
+  .m-theme { --w: 190px; }
+  .m-toast, .m-voice { --w: 170px; }
 }
 @media (max-width: 960px) {
   .hero-float { display: none; }
@@ -368,14 +368,15 @@ h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
 .band-shot img { width: 100%; border-radius: var(--radius) var(--radius) 0 0; }
 .band-shot { -webkit-mask-image: linear-gradient(180deg, #000 62%, transparent); mask-image: linear-gradient(180deg, #000 62%, transparent); }
 
-.index { list-style: none; padding: 0; margin-top: 56px; border-top: 1px solid var(--border); }
-.index li {
-  display: grid; grid-template-columns: 64px minmax(200px, 1fr) 2fr; gap: 24px; align-items: baseline;
-  padding: 26px 0; border-bottom: 1px solid var(--border);
+.index { list-style: none; padding: 0; margin-top: 56px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 64px 32px; }
+.index li { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 8px 0; align-content: start; align-items: baseline; }
+.index img {
+  grid-column: 1 / -1; width: 100%; margin-bottom: 14px;
+  border-radius: var(--radius); box-shadow: 0 0 0 1px var(--border-strong), 0 30px 70px -40px rgb(0 0 0 / 0.9);
 }
 .index-n { font-family: var(--mono); font-size: 13px; color: var(--rust); font-variant-numeric: tabular-nums; }
 .index h3 { font-size: 20px; transition: transform 0.3s var(--ease); }
-.index p { color: var(--fg-2); font-size: 15px; max-width: 60ch; }
+.index p { grid-column: 2; color: var(--fg-2); font-size: 15px; max-width: 60ch; }
 @media (hover: hover) { .index li:hover h3 { transform: translateX(4px); } }
 
 .privacy { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 16px; margin-top: 56px; }
@@ -715,8 +716,7 @@ html[data-os="linux"] .cta-actions .btn-ghost { display: none; }
   .split { grid-template-columns: 1fr; gap: 40px; }
   .privacy { grid-template-columns: minmax(0, 1fr); }
   .dl-platforms { grid-template-columns: minmax(0, 1fr); }
-  .index li { grid-template-columns: 48px minmax(0, 1fr); row-gap: 8px; }
-  .index li p { grid-column: 2; }
+  .index { gap: 48px 24px; }
   .changelog { --rail: 5px; margin-top: 48px; }
   .release { grid-template-columns: minmax(0, 1fr); padding-left: 32px; }
   .release::before { left: 5px; top: 14px; bottom: -6px; }
@@ -753,6 +753,7 @@ html[data-os="linux"] .cta-actions .btn-ghost { display: none; }
   .donate-notes { margin-top: 56px; }
   .dl-head { padding-top: 48px; }
   .dl-title { flex-direction: column; gap: 14px; }
+  .index { grid-template-columns: minmax(0, 1fr); }
   .cli-grid { grid-template-columns: minmax(0, 1fr); }
   .footer-links { grid-template-columns: repeat(2, auto); }
 }
