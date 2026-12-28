@@ -18,7 +18,8 @@ use crate::{
     video_rgba::{Chroma, Planes},
 };
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -976,10 +977,17 @@ impl Tier {
 enum Backend {
     #[cfg(target_os = "windows")]
     MediaFoundation(crate::video_decode_windows::Decoder),
-    OpenH264(openh264::decoder::Decoder),
+    OpenH264 {
+        decoder: openh264::decoder::Decoder,
+        /// Pictures may wait in the decoder for their turn (`video_sps::reorders`). Flushing
+        /// it after each one, right for everyone else as it saves a picture of delay, loses a
+        /// picture buffer every time then, until none is left ("out of memory"): with one
+        /// reference picture, after three pictures. Fixed for the decoder's life.
+        reorders: bool,
+    },
 }
 impl Backend {
-    fn new(tier: Tier) -> Result<Self, &'static str> {
+    fn new(tier: Tier, reorders: bool) -> Result<Self, &'static str> {
         match tier {
             #[cfg(target_os = "windows")]
             Tier::Hardware | Tier::MediaFoundation => {
@@ -989,7 +997,7 @@ impl Backend {
             #[cfg(not(target_os = "windows"))]
             Tier::Hardware | Tier::MediaFoundation => Err("Media Foundation is Windows-only"),
             Tier::OpenH264 => openh264::decoder::Decoder::new()
-                .map(Self::OpenH264)
+                .map(|decoder| Self::OpenH264 { decoder, reorders })
                 .map_err(|_| "OpenH264 decoder is unavailable"),
         }
     }
@@ -1001,7 +1009,7 @@ impl Backend {
             }
             #[cfg(target_os = "windows")]
             Self::MediaFoundation(_) => Engine::MediaFoundation,
-            Self::OpenH264(_) => Engine::OpenH264,
+            Self::OpenH264 { .. } => Engine::OpenH264,
         }
     }
     /// Decode one access unit, handing each released picture to `deliver`.
@@ -1010,14 +1018,22 @@ impl Backend {
         data: &[u8],
         keyframe: bool,
         deliver: &mut dyn FnMut(&Planes<'_>) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), Cow<'static, str>> {
         match self {
             #[cfg(target_os = "windows")]
-            Self::MediaFoundation(decoder) => decoder.decode(data, keyframe, deliver),
-            Self::OpenH264(decoder) => {
-                use openh264::formats::YUVSource;
+            Self::MediaFoundation(decoder) => {
+                decoder.decode(data, keyframe, deliver).map_err(Cow::from)
+            }
+            Self::OpenH264 { decoder, reorders } => {
+                use openh264::{
+                    decoder::{DecodeOptions, Flush},
+                    formats::YUVSource,
+                };
                 let _ = keyframe;
-                match decoder.decode(data) {
+                let flush = if *reorders { Flush::NoFlush } else { Flush::Flush };
+                match decoder
+                    .decode_with_options(data, DecodeOptions::new().flush_after_decode(flush))
+                {
                     Ok(Some(picture)) => {
                         let (width, height) = picture.dimensions();
                         let (y_stride, u_stride, v_stride) = picture.strides();
@@ -1033,9 +1049,10 @@ impl Backend {
                                 v_stride,
                             },
                         })
+                        .map_err(Cow::from)
                     }
                     Ok(None) => Ok(()),
-                    Err(_) => Err("OpenH264 could not decode the picture"),
+                    Err(error) => Err(format!("OpenH264: {error}").into()),
                 }
             }
         }
@@ -1066,6 +1083,7 @@ fn decode_frame(
     frame: &Encoded,
     decoders: &mut HashMap<u64, Decoding>,
     tiers: &mut HashMap<u64, (Tier, Instant)>,
+    reordering: &mut HashSet<u64>,
     counters: &DecoderCounters,
     deliver: &mut dyn FnMut(&Planes<'_>) -> Result<(), &'static str>,
 ) -> Result<Option<Engine>, ()> {
@@ -1084,6 +1102,19 @@ fn decode_frame(
             decoders.remove(&user);
         }
     }
+    if frame.keyframe && let Some(reorders) = crate::video_sps::reorders(&frame.data) {
+        if reorders {
+            reordering.insert(user);
+        } else {
+            reordering.remove(&user);
+        }
+        // The stream changed under a decoder that was started for the other kind.
+        if decoders.get(&user).is_some_and(|decoding| {
+            matches!(decoding.backend, Backend::OpenH264 { reorders: old, .. } if old != reorders)
+        }) {
+            decoders.remove(&user);
+        }
+    }
     let mut retried = false;
     for _ in 0..6 {
         let tier = tiers.get(&user).map_or_else(Tier::first, |(tier, _)| *tier);
@@ -1091,7 +1122,7 @@ fn decode_frame(
             if decoders.len() >= MAX_DECODERS {
                 return Ok(None);
             }
-            match Backend::new(tier) {
+            match Backend::new(tier, reordering.contains(&user)) {
                 Ok(backend) => {
                     decoders.insert(
                         user,
@@ -1127,7 +1158,16 @@ fn decode_frame(
                 return Ok(Some(decoding.backend.engine()));
             }
         }
-        counters.errors.fetch_add(1, Ordering::Relaxed);
+        let errors = counters.errors.fetch_add(1, Ordering::Relaxed) + 1;
+        // A stream that keeps failing does so every second: ever fewer lines for it.
+        if errors.is_power_of_two() {
+            let reason = result.err().unwrap_or("no picture came out".into());
+            log::warn!(
+                "video decoder failed ({errors} so far, {tier:?}, keyframe {}, reorders {}): {reason}",
+                frame.keyframe,
+                reordering.contains(&user)
+            );
+        }
         let worked = decoders.remove(&user).is_some_and(|old| old.decoded);
         if worked && frame.keyframe && !retried {
             retried = true;
@@ -1155,6 +1195,8 @@ fn decode_loop(
     // Thread-affine: Media Foundation decoders live and die on this thread.
     let mut decoders: HashMap<u64, Decoding> = HashMap::new();
     let mut tiers: HashMap<u64, (Tier, Instant)> = HashMap::new();
+    // Senders whose pictures may come out of display order, by their latest SPS.
+    let mut reordering: HashSet<u64> = HashSet::new();
     let mut active: HashMap<u64, Arc<AtomicBool>> = HashMap::new();
     // After a decode error, predictions are skipped until a keyframe rebuilds the references.
     let mut broken: Vec<u64> = Vec::new();
@@ -1166,6 +1208,7 @@ fn decode_loop(
             if !retained {
                 decoders.remove(user);
                 tiers.remove(user);
+                reordering.remove(user);
                 broken.retain(|known| known != user);
             }
             retained
@@ -1220,7 +1263,14 @@ fn decode_loop(
             shown_at = Some(Instant::now());
             shown
         };
-        let decoded = decode_frame(&frame, &mut decoders, &mut tiers, counters, &mut deliver);
+        let decoded = decode_frame(
+            &frame,
+            &mut decoders,
+            &mut tiers,
+            &mut reordering,
+            counters,
+            &mut deliver,
+        );
         record_decode_time(counters, started.elapsed());
         match decoded {
             Ok(Some(engine)) => stats.set_engine(engine),
@@ -1686,6 +1736,52 @@ mod tests {
         let (header, body) = pli(7, 100);
         assert_eq!(header, [0x81, 206, 0, 2, 0, 0, 0, 7]);
         assert_eq!(body, 100u32.to_be_bytes());
+    }
+
+    /// Both x264, 64x64, a keyframe every 30 pictures: two B-frames between references; and
+    /// none, but an SPS that allows them and has one reference picture.
+    #[test]
+    fn streams_that_may_reorder_keep_decoding() {
+        for data in [
+            include_bytes!("../testdata/b-frames.264").as_slice(),
+            include_bytes!("../testdata/one-reference.264"),
+        ] {
+            let mut starts: Vec<usize> = (0..data.len() - 4)
+                .filter(|&at| data[at..].starts_with(&[0, 0, 0, 1, 9]))
+                .collect();
+            assert_eq!(starts.len(), 60);
+            starts.push(data.len());
+            let counters = DecoderCounters::default();
+            let (mut decoders, mut tiers) = (HashMap::new(), HashMap::new());
+            tiers.insert(7, (Tier::OpenH264, Instant::now()));
+            let mut reordering = HashSet::new();
+            let mut pictures = 0;
+            for unit in starts.windows(2) {
+                let data = data[unit[0]..unit[1]].to_vec();
+                let frame = Encoded {
+                    user: 7,
+                    keyframe: is_keyframe(&data),
+                    rotation: 0,
+                    data,
+                };
+                decode_frame(
+                    &frame,
+                    &mut decoders,
+                    &mut tiers,
+                    &mut reordering,
+                    &counters,
+                    &mut |_| {
+                        pictures += 1;
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+            assert!(reordering.contains(&7));
+            assert!(pictures >= 59, "{pictures} of 60 pictures");
+        }
+        // OpenH264's own encoder, like most senders, doesn't allow reordering.
+        assert_eq!(crate::video_sps::reorders(&keyframe(64, 64)), Some(false));
     }
 
     #[test]

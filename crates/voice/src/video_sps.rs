@@ -3,7 +3,8 @@
 // Copyright (c) 2026 Serein contributors. Licensed under MIT OR Apache-2.0; RustCord's
 // modifications are under the same terms. See crates/voice/NOTICE.md.
 //
-// RustCord changes: none apart from the header.
+// RustCord changes: `reorders`, for the viewer; `rewrite`'s first half became `open` and
+// `picture_order_type` for it.
 //! Normalize SPS before DAVE so WebRTC's receive-side VUI rewrite preserves authentication.
 //! H.264 sections 7.3.2.1 and E.1; WebRTC common_video/h264/sps_vui_rewriter.cc.
 use std::borrow::Cow;
@@ -128,7 +129,19 @@ fn ue(bits: &mut Vec<bool>, value: u32) {
     bits.extend((0..width).rev().map(|shift| code & (1 << shift) != 0));
 }
 
-fn rewrite(escaped: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+/// Whether the access unit's SPS lets pictures be shown in another order than they arrive
+/// in: every picture order count type but 2 does, also from senders that never reorder.
+/// `None`: no readable SPS.
+pub(crate) fn reorders(frame: &[u8]) -> Option<bool> {
+    let sps = crate::video_codec::nals(frame).find(|nal| nal[0] & 31 == 7)?;
+    // Annex-B allows zeros after a NAL unit.
+    let end = sps.iter().rposition(|&byte| byte != 0)? + 1;
+    let mut bits = open(sps.get(1..end)?).ok()?;
+    picture_order_type(&mut bits).ok().map(|kind| kind != 2)
+}
+
+/// The SPS payload as bits, without emulation prevention and trailing bits.
+fn open(escaped: &[u8]) -> Result<Bits, &'static str> {
     if escaped.is_empty() || escaped.len() > MAX_SPS {
         return Err(INVALID);
     }
@@ -155,6 +168,11 @@ fn rewrite(escaped: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     // Exclude rbsp_stop_one_bit and padding from the parser's readable input.
     let stop = bits.data.iter().rposition(|&bit| bit).ok_or(INVALID)?;
     bits.data.truncate(stop);
+    Ok(bits)
+}
+
+/// Read up to and including `pic_order_cnt_type`.
+fn picture_order_type(bits: &mut Bits) -> Result<u32, &'static str> {
     let profile = bits.read(8)?;
     bits.read(16)?;
     if bits.ue()? > 31 {
@@ -197,7 +215,12 @@ fn rewrite(escaped: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     if bits.ue()? > 12 {
         return Err(INVALID);
     }
-    match bits.ue()? {
+    bits.ue()
+}
+
+fn rewrite(escaped: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
+    let mut bits = open(escaped)?;
+    match picture_order_type(&mut bits)? {
         0 => {
             if bits.ue()? > 12 {
                 return Err(INVALID);
@@ -304,7 +327,7 @@ fn rewrite(escaped: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
     bits.data.extend(replacement);
     bits.data.push(true);
     let mut result = Vec::new();
-    zeros = 0;
+    let mut zeros = 0;
     for chunk in bits.data.chunks(8) {
         let byte = chunk
             .iter()
