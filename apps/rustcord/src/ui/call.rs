@@ -973,7 +973,7 @@ impl RustCord {
         let color = if muted { MUTED_RED } else { Color32::WHITE };
         ui.painter().text(mic.center(), Align2::CENTER_CENTER, if muted { MIC_OFF } else { icon::MIC }, icon_font(24.0), color);
         ui.painter().text(nub.center(), Align2::CENTER_CENTER, chevron(open), icon_font(10.0), color);
-        if mr.on_hover_text(crate::i18n::tr(if server_mute { "Server Muted" } else if muted { "Unmute" } else { "Mute" })).clicked() {
+        if mr.on_hover_text(crate::i18n::tr(self.mic_button_tip())).clicked() {
             self.toggle_self_mute();
         }
         let group_rect = mic.union(nub);

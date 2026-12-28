@@ -246,16 +246,22 @@ pub fn set_push_to_talk(mode: Option<bool>) {
     PUSH_TO_TALK.store(value, Ordering::Release);
 }
 
-/// Push to Mute's shortcut is held.
-static HELD_MUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How often Push to Mute's shortcut went down or up: odd while it is held. (A count, so
+/// the audio worker also notices a press that came and went between two of its looks.)
+static HELD_MUTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Push to Mute: `true` while its shortcut is held. Calls send nothing meanwhile, as
 /// while you are muted; nobody is told, as with Discord's.
 pub fn set_held_mute(held: bool) {
-    HELD_MUTE.store(held, Ordering::Release);
+    let _ = HELD_MUTE.try_update(Ordering::AcqRel, Ordering::Acquire, |turns| (held_at(turns) != held).then_some(turns + 1));
 }
 
-pub(crate) fn held_mute() -> bool {
+/// Whether the shortcut is held after going down or up `turns` times.
+pub(crate) fn held_at(turns: u64) -> bool {
+    turns % 2 == 1
+}
+
+pub(crate) fn held_mute_turns() -> u64 {
     HELD_MUTE.load(Ordering::Acquire)
 }
 

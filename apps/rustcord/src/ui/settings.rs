@@ -4202,13 +4202,16 @@ impl RustCord {
         let rec_id = egui::Id::new(TOGGLE_RECORDING);
         let recording = ui.data(|d| d.get_temp::<Toggle>(rec_id)) == Some(which);
         let combo = self.voice_ui.prefs.toggle_key(which);
-        let title = match which {
+        let titled = |of: Toggle| match of {
             Toggle::PushToMute => "Push to Mute",
             Toggle::Mute => "Toggle Mute",
             Toggle::Deafen => "Toggle Deafen",
             Toggle::ScreenShare => "Toggle Screen Share",
             Toggle::StreamerMode => "Toggle Streamer Mode",
         };
+        let title = titled(which);
+        // The shortcut in the way of the keys just pressed.
+        let taken_id = rec_id.with("taken");
         let mut set: Option<Option<(u32, u32)>> = None;
         mark_sought(ui, t, crate::i18n::tr(title));
         ui.horizontal(|ui| {
@@ -4220,6 +4223,7 @@ impl RustCord {
                     ui.data_mut(|d| {
                         d.remove::<(u32, u32)>(rec_id.with("buttons"));
                         d.remove::<u32>(rec_id.with("alone"));
+                        d.remove::<Toggle>(taken_id);
                         d.remove::<crate::hotkey::Before>(rec_id);
                         if recording {
                             d.remove::<Toggle>(rec_id);
@@ -4257,6 +4261,12 @@ impl RustCord {
         }
         if recording {
             note(ui, t, "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.");
+            let taken = ui.data(|d| d.get_temp::<Toggle>(taken_id));
+            if let Some((of, (key, mods))) = taken.and_then(|of| Some((of, self.voice_ui.prefs.toggle_key(of)?))) {
+                let keys = crate::overlay::shortcut_keys(key, mods).join(" + ");
+                ui.label(RichText::new(format!("{}: {keys}", crate::i18n::tr(titled(of)))).size(14.0).color(t.danger));
+                ui.add_space(12.0);
+            }
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
             // Mouse buttons are kept until all are let go: a second can join the first.
             let buttons_id = rec_id.with("buttons");
@@ -4293,11 +4303,15 @@ impl RustCord {
                 alone.filter(|vk| *vk != 0 && crate::hotkey::modifier_key_down(&before).is_none()).map(|vk| (vk, 0))
             };
             if let Some(c) = pressed {
-                // (Another toggle's shortcut can't be this one's too, nor one
+                // (Another one's shortcut can't be this one's too, nor one
                 // that a press of it would also set off.)
-                if Toggle::ALL.into_iter().filter(|o| *o != which).all(|o| self.voice_ui.prefs.toggle_key(o).is_none_or(|other| !crate::hotkey::combos_overlap(other, c))) {
-                    set = Some(Some(c));
-                    ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+                let in_the_way = |of: &Toggle| *of != which && self.voice_ui.prefs.toggle_key(*of).is_some_and(|other| crate::hotkey::combos_overlap((*of, other), (which, c)));
+                match Toggle::ALL.into_iter().find(in_the_way) {
+                    Some(of) => ui.data_mut(|d| d.insert_temp(taken_id, of)),
+                    None => {
+                        set = Some(Some(c));
+                        ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+                    }
                 }
             }
         } else if combo.is_some() && self.voice_ui.prefs.toggle_is_push_to_talk(which) {

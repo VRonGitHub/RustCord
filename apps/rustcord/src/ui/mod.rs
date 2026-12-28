@@ -2828,6 +2828,14 @@ pub fn paint_styled_name(
     rect
 }
 
+/// A name cut with "…" to fit `max_w`, as [`paint_styled_name`] draws it for
+/// `user` in `font` (as `Painter::text` does without one).
+pub fn elide_name<'a>(ui: &Ui, name: &'a str, font: &FontId, user: Option<&discord::model::User>, max_w: f32) -> std::borrow::Cow<'a, str> {
+    let Some(user) = user else { return elide_text_emoji(ui, name, font, max_w) };
+    let spacing = name_spacing(user, font.size) * name.chars().count() as f32;
+    elide_text_emoji(ui, name, &name_font(user, font.clone()), max_w - spacing)
+}
+
 /// How wide [`paint_tag_chip`] draws a server tag.
 pub fn tag_chip_width(painter: &egui::Painter, tag: &str, badge: bool) -> f32 {
     let text = painter.layout_no_wrap(tag.to_string(), bold_font(11.0), Color32::PLACEHOLDER).size().x;

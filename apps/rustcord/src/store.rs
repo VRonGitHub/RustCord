@@ -500,6 +500,9 @@ pub struct Store {
     pub emoji_rev: u64,
     pub channels: Channels,
     pub messages: HashMap<Id, ChannelMessages>,
+    /// Messages only this computer has (see [`Store::insert_note`]) for chats
+    /// whose newest messages aren't shown right now.
+    notes: HashMap<Id, Vec<Message>>,
     /// Your own role ids per guild, for permission checks.
     pub my_roles: HashMap<Id, Vec<Id>>,
     /// "View Server As Role": (server, role) while previewing. Permissions
@@ -3859,6 +3862,39 @@ impl Store {
             Page::After(_) => self.add_newer(channel, size, msgs),
             Page::Around(target) => self.add_around(channel, target, msgs),
         }
+        self.place_notes(channel);
+    }
+
+    /// A message of this computer's own ("Only you can see this") for the end
+    /// of a chat. If you're reading further back there, or the chat isn't
+    /// loaded, it waits until its newest messages are shown.
+    pub fn insert_note(&mut self, m: Message) {
+        let channel = m.channel_id;
+        self.notes.entry(channel).or_default().push(m);
+        self.place_notes(channel);
+    }
+
+    fn place_notes(&mut self, channel: Id) {
+        let Some(waiting) = self.notes.remove(&channel) else { return };
+        let first = |cm: &ChannelMessages| cm.list.iter().find(|m| m.in_history()).map(|m| m.id);
+        // (From before what is loaded, one would hide that messages are
+        // missing between the two: it waits for that page.)
+        let fits = |cm: &ChannelMessages, note: &Message| match first(cm) {
+            Some(first) => note.id > first || !cm.has_more,
+            None => !cm.loading,
+        };
+        let shown = self.messages.get_mut(&channel).filter(|cm| cm.loaded && !cm.from_cache && !cm.newer);
+        let rest = match shown {
+            Some(cm) => {
+                let (placed, rest) = waiting.into_iter().partition(|note| fits(cm, note));
+                cm.list = merge_page(std::mem::take(&mut cm.list), placed);
+                rest
+            }
+            None => waiting,
+        };
+        if !rest.is_empty() {
+            self.notes.insert(channel, rest);
+        }
     }
 
     /// The page around a jump's target. If it reaches the newest message, or
@@ -3880,7 +3916,7 @@ impl Store {
         let newer = msgs.len().saturating_sub(at) >= half && msgs.first().map(|m| m.id) != last;
         // It joins what's loaded when that reaches the newest message and
         // the two meet (or the page reaches the newest message itself).
-        let first = cm.list.iter().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id);
+        let first = cm.list.iter().find(|m| m.in_history()).map(|m| m.id);
         let meets = msgs.first().is_some_and(|m| first.is_some_and(|f| m.id >= f));
         let joins = (!newer || meets) && cm.loaded && !cm.from_cache && !cm.newer;
         if joins {
@@ -3922,7 +3958,7 @@ impl Store {
         let empty = msgs.is_empty();
         let full = msgs.len() >= size;
         cm.list = merge_page(std::mem::take(&mut cm.list), msgs);
-        let newest = cm.list.iter().rev().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id);
+        let newest = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id);
         let behind = last.is_some_and(|l| newest.is_none_or(|n| n < l));
         // (Not once a page came back empty: the newest may have been deleted.)
         cm.newer = !empty && if full { last.is_none() || behind } else { behind };
@@ -3944,6 +3980,7 @@ impl Store {
             return false;
         }
         cm.list = merge_page(std::mem::take(&mut cm.list), present);
+        self.place_notes(channel);
         true
     }
 
@@ -3980,7 +4017,7 @@ impl Store {
         // holds, what was loaded before no longer joins on, and goes (Discord
         // web starts the list again). Only what RustCord alone has stays.
         if before.is_none() && cm.loaded && full {
-            let newest = cm.list.iter().rev().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id);
+            let newest = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id);
             if newest.is_some_and(|n| msgs.iter().all(|m| m.id > n)) {
                 cm.list.retain(keep_message);
                 cm.has_more = true;
@@ -5368,6 +5405,54 @@ mod tests {
         // An older page asked for before that, for the list as it was: let go.
         store.add_page(ch, Page::Before(Id(85)), 50, rpage(35..=84));
         assert_eq!(store.messages[&ch].list[0].id, Id(521));
+    }
+
+    #[test]
+    fn a_note_only_you_see_waits_for_the_newest_messages() {
+        let ch = Id(9);
+        // (Discord's messages have even ids here, the notes odd ones.)
+        let even = |ids: std::ops::RangeInclusive<u64>| rpage(ids.map(|n| n * 2));
+        let note = |id| Message { id: Id(id), channel_id: ch, flags: 1 << 6, ..Default::default() };
+        let ends = |store: &Store| {
+            let list = &store.messages[&ch].list;
+            (list[0].id.0, list[list.len() - 1].id.0)
+        };
+        let mut store = Store::default();
+        store.channels.insert(ch, Channel { id: ch, last_message_id: Some(Id(2000)), ..Default::default() });
+        // Not loaded yet: it comes with the newest page.
+        store.insert_note(note(2001));
+        store.add_page(ch, Page::Latest, 50, even(951..=1000));
+        assert_eq!(ends(&store), (1902, 2001));
+        // Reading further back: it doesn't go under that, nor costs the way back a request.
+        store.add_page(ch, Page::Around(Id(1000)), 30, even(485..=514));
+        store.insert_note(note(2003));
+        assert_eq!(ends(&store), (970, 1028));
+        assert!(store.back_to_present(ch));
+        assert_eq!(ends(&store).1, 2003);
+        // More was missed since than a page holds: it waits for the page it belongs to.
+        store.add_page(ch, Page::Around(Id(1000)), 30, even(485..=514));
+        store.insert_note(note(2005));
+        store.insert_message(Message { id: Id(2010), channel_id: ch, ..Default::default() });
+        assert!(!store.back_to_present(ch));
+        store.add_page(ch, Page::Latest, 50, even(1051..=1100));
+        assert_eq!(ends(&store), (2102, 2200));
+        store.add_page(ch, Page::Before(Id(2102)), 50, even(1001..=1050));
+        assert_eq!(ends(&store), (2002, 2200));
+        assert_eq!(store.messages[&ch].list.iter().filter(|m| m.is_ephemeral()).map(|m| m.id.0).collect::<Vec<_>>(), [2005]);
+        // Nor does one hide that messages are missing between what was loaded and a page.
+        store.insert_note(note(2301));
+        store.add_page(ch, Page::Latest, 50, even(1121..=1170));
+        assert_eq!(ends(&store), (2242, 2340));
+    }
+
+    #[test]
+    fn what_you_missed_is_others_messages_discord_has() {
+        let since = crate::app::NewSince { channel: Id(9), last_read: Id(10), bar: true };
+        let by = |id, author, flags| Message { id: Id(id), author: User { id: Id(author), ..Default::default() }, flags, ..Default::default() };
+        assert!(since.missed(&by(11, 2, 0), Some(Id(1))));
+        for not in [by(10, 2, 0), by(11, 1, 0), by(11, 2, 1 << 6)] {
+            assert!(!since.missed(&not, Some(Id(1))));
+        }
     }
 
     #[test]

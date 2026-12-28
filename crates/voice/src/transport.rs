@@ -1268,7 +1268,8 @@ pub(crate) async fn run(
                     }
                 }
                 let mut control = *controls.borrow();
-                control.muted |= crate::settings::held_mute();
+                // Push to Mute stops at once; the audio worker closes the microphone.
+                control.muted |= crate::settings::held_at(crate::settings::held_mute_turns());
                 if control.bitrate != encoder_bitrate {
                     encoder_bitrate = control.bitrate;
                     encoder.set_bitrate(Bitrate::Bits(encoder_bitrate)).map_err(|_| "Opus bitrate configuration failed")?;

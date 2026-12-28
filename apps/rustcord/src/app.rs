@@ -267,6 +267,14 @@ pub struct NewSince {
     pub bar: bool,
 }
 
+impl NewSince {
+    /// Whether you missed `m`: someone else's from after that. (One only you
+    /// can see is an answer to you, or RustCord's own: never new.)
+    pub fn missed(&self, m: &discord::model::Message, me: Option<Id>) -> bool {
+        m.id > self.last_read && Some(m.author.id) != me && !m.is_ephemeral()
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct ContextMenu {
     pub channel: Id,
@@ -5023,7 +5031,7 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
         if cm.loading || !cm.newer {
             return;
         }
-        let Some(after) = cm.list.iter().rev().find(|m| !(m.meta.pending || m.meta.failed)).map(|m| m.id) else { return };
+        let Some(after) = cm.list.iter().rev().find(|m| m.in_history()).map(|m| m.id) else { return };
         cm.loading = true;
         cm.error = None;
         self.fetch_page(channel, Page::After(after));
@@ -6837,7 +6845,7 @@ impl eframe::App for RustCord {
         }
         dev_input(ctx, raw);
         crate::ui::scroll::note_input(ctx, raw);
-        self.autoscroll.filter(ctx, raw, !crate::hotkey::is_push_to_talk(crate::hotkey::MIDDLE_BUTTON));
+        self.autoscroll.filter(ctx, raw, !crate::hotkey::holds_middle_button());
     }
 
     /// What shows where nothing is drawn: the system's backdrop when the

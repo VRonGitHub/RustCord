@@ -122,39 +122,49 @@ pub fn use_desktop_pointers(cc: &eframe::CreationContext<'_>) {
 /// `gsettings`, where a Wayland desktop keeps it, or in GTK's settings.ini;
 /// else Hyprland's own, if it has pointers for X11 too.
 fn desktop_pointers() -> Option<(String, i32)> {
+    let gtk = GTK_READY.load(Ordering::Relaxed);
+    let places: [(bool, fn() -> Option<(String, i32)>); 3] = [(gtk, gsettings_pointers), (gtk, settings_ini_pointers), (true, hyprland_pointers)];
+    places.into_iter().filter(|(there, _)| *there).find_map(|(_, look)| look().filter(|(theme, _)| !theme.is_empty()))
+}
+
+fn gsettings_pointers() -> Option<(String, i32)> {
     use gtk::gio::prelude::SettingsExt;
-    use gtk::prelude::GtkSettingsExt;
     const INTERFACE: &str = "org.gnome.desktop.interface";
-    if !GTK_READY.load(Ordering::Relaxed) {
+    // (GLib ends the whole program over settings that aren't installed.)
+    let schema = gtk::gio::SettingsSchemaSource::default()?.lookup(INTERFACE, true)?;
+    if !schema.has_key("cursor-theme") || !schema.has_key("cursor-size") {
         return None;
     }
-    // (GLib ends the whole program over settings that aren't installed.)
-    let installed = gtk::gio::SettingsSchemaSource::default().and_then(|s| s.lookup(INTERFACE, true)).is_some_and(|s| s.has_key("cursor-theme") && s.has_key("cursor-size"));
-    let chosen = installed.then(|| gtk::gio::Settings::new(INTERFACE)).and_then(|s| {
-        // (Only what someone set: the schema names a theme of its own.)
-        let theme = s.user_value("cursor-theme")?.get::<String>()?;
-        Some((theme, s.user_value("cursor-size").and_then(|v| v.get::<i32>()).unwrap_or(0)))
-    });
-    let in_file = || {
-        let gtk = gtk::Settings::default()?;
-        let theme = gtk.gtk_cursor_theme_name()?.to_string();
-        // (Adwaita is what a distribution's own file may name; libXcursor's
-        // default is that one, or the one ~/.icons/default points to.)
-        (theme != "Adwaita").then(|| (theme, gtk.gtk_cursor_theme_size()))
-    };
-    let hyprland = || {
-        let theme = std::env::var("HYPRCURSOR_THEME").ok()?;
-        let size = std::env::var("HYPRCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        has_x_pointers(&theme, &icon_folders()).then_some((theme, size))
-    };
-    chosen.or_else(in_file).or_else(hyprland).filter(|(theme, _)| !theme.is_empty())
+    let settings = gtk::gio::Settings::new(INTERFACE);
+    // (Only what someone set: the schema names a theme of its own.)
+    let theme = settings.user_value("cursor-theme")?.get::<String>()?;
+    Some((theme, settings.user_value("cursor-size").and_then(|v| v.get::<i32>()).unwrap_or(0)))
+}
+
+fn settings_ini_pointers() -> Option<(String, i32)> {
+    use gtk::prelude::GtkSettingsExt;
+    let settings = gtk::Settings::default()?;
+    let theme = settings.gtk_cursor_theme_name()?.to_string();
+    // (Adwaita is what a distribution's own file may name; libXcursor's
+    // default is that one, or the one ~/.icons/default points to.)
+    (theme != "Adwaita").then(|| (theme, settings.gtk_cursor_theme_size()))
+}
+
+fn hyprland_pointers() -> Option<(String, i32)> {
+    let theme = std::env::var("HYPRCURSOR_THEME").ok()?;
+    let size = std::env::var("HYPRCURSOR_SIZE").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    has_x_pointers(&theme, &icon_folders()).then_some((theme, size))
 }
 
 /// Where libXcursor looks for pointer themes.
 fn icon_folders() -> Vec<std::path::PathBuf> {
     let home = directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf());
-    let own = home.into_iter().flat_map(|h| [h.join(".local/share/icons"), h.join(".icons")]);
-    own.chain(["/usr/share/icons".into(), "/usr/share/pixmaps".into()]).collect()
+    let folders = std::env::var("XCURSOR_PATH").unwrap_or_else(|_| "~/.local/share/icons:~/.icons:/usr/share/icons:/usr/share/pixmaps".into());
+    let place = |folder: &str| match folder.strip_prefix("~/") {
+        Some(own) => Some(home.as_ref()?.join(own)),
+        None => Some(folder.into()),
+    };
+    folders.split(':').filter_map(place).collect()
 }
 
 /// Whether a theme has pointers X11 can show (one made for Hyprland alone has

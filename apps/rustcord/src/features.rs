@@ -2019,12 +2019,13 @@ impl RustCord {
     pub fn mark_unread(&mut self, channel: Id, msg: Id) {
         self.unread_marker.insert(channel, msg);
         self.store.mark_unread_from(channel, msg);
-        // Discord's "Mark Unread" acks the message *before* the chosen one.
+        // Discord's "Mark Unread" acks the message *before* the chosen one
+        // (one it knows: not a note of RustCord's own, nor an unsent one).
         let previous = self
             .store
             .messages
             .get(&channel)
-            .and_then(|cm| cm.list.iter().rev().find(|m| m.id < msg).map(|m| m.id))
+            .and_then(|cm| cm.list.iter().rev().find(|m| m.id < msg && m.in_history()).map(|m| m.id))
             .unwrap_or(Id(msg.0.saturating_sub(1)));
         self.backend.send(Command::AckManual { channel, msg: previous, mentions: 0 });
     }

@@ -2037,7 +2037,7 @@ impl RustCord {
         let me = self.store.me_id();
         let first = self.store.messages.get(&ch).and_then(|cm| {
             let more = cm.has_more && cm.list.first().is_some_and(|m| m.id > n.last_read);
-            (!more).then(|| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me).map(|m| m.id)).flatten()
+            (!more).then(|| cm.list.iter().find(|m| n.missed(m, me)).map(|m| m.id)).flatten()
         });
         self.jump_to_message(ch, first.unwrap_or(n.last_read), 0);
     }
@@ -3573,7 +3573,7 @@ impl RustCord {
         let filtered = |m: &Message, hide| filter.is_some_and(|f| f.hide == hide && f.matches(m, m.guild_id.or(guild)));
         let folded = |m: &Message| fold_of(m, relationships).or_else(|| filtered(m, false).then_some(Fold::Filtered(m.id)));
         let hidden = |m: &Message| filtered(m, true) || hide.is_some_and(|ignored_too| relationships.get(&m.author.id).is_some_and(|r| r.kind == 2 || (ignored_too && r.user_ignored)));
-        let first_new = new_since.and_then(|n| cm.list.iter().find(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).map(|m| m.id));
+        let first_new = new_since.and_then(|n| cm.list.iter().find(|m| n.missed(m, me) && !hidden(m)).map(|m| m.id));
         let anchor_id = egui::Id::new(("message_anchor", ch.0));
         // A jump (reply, new-messages bar) or putting the chat back where you
         // were: egui's stick-to-bottom would undo the scroll, so it's off for
@@ -4098,7 +4098,7 @@ impl RustCord {
         }
 
         if let Some(n) = new_since.filter(|n| n.bar) {
-            let count = cm.list.iter().filter(|m| m.id > n.last_read && Some(m.author.id) != me && !hidden(m)).count();
+            let count = cm.list.iter().filter(|m| n.missed(m, me) && !hidden(m)).count();
             // More missed than is loaded: "50+ new messages".
             let more = cm.has_more && cm.list.first().is_some_and(|m| m.id > n.last_read);
             let since = first_new.filter(|_| !more).unwrap_or(n.last_read);

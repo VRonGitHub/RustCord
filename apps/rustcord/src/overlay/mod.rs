@@ -637,7 +637,7 @@ impl RustCord {
             let w = prefs.overlay_widgets.get(kind);
             (w.on, w.pinned, w.clickable, w.x.to_bits(), w.y.to_bits(), w.right, w.bottom).hash(&mut h);
         }
-        (self.overlay.unlocked, self.mic_off(), self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
+        (self.overlay.unlocked, self.mic_off(), self.self_mute, self.self_deaf, self.camera.on.is_some(), self.go_live.is_some()).hash(&mut h);
         for n in &self.overlay.notices {
             n.id.hash(&mut h);
         }
@@ -742,6 +742,7 @@ impl RustCord {
                 guild_icon: icon_url.map(|u| self.overlay_image(u, 64, false)),
                 members,
                 muted: self.mic_off(),
+                mic_tip: self.mic_button_tip(),
                 deafened: self.self_deaf,
                 camera: self.camera.on.is_some(),
                 live: self.go_live.is_some(),
@@ -910,6 +911,7 @@ mod tests {
             guild_icon: None,
             members: vec![member(1, "Acetaminophen", true, false, false, true), member(2, "Kovanth", false, true, true, false), member(3, "Scynder", false, false, false, false)],
             muted: false,
+            mic_tip: "Mute",
             deafened: false,
             camera: false,
             live: false,

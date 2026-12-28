@@ -1823,6 +1823,18 @@ impl RustCord {
         self.self_mute || self.self_deaf || (self.voice.is_some() && crate::hotkey::push_to_mute_held())
     }
 
+    /// What the mic button does, for its tooltip. (Holding Push to Mute
+    /// doesn't change it: a click still mutes you.)
+    pub fn mic_button_tip(&self) -> &'static str {
+        if self.server_muted_me().0 {
+            "Server Muted"
+        } else if self.self_mute || self.self_deaf {
+            "Unmute"
+        } else {
+            "Mute"
+        }
+    }
+
     /// The mic button (user panel, call view): unmuting while deafened
     /// undeafens too, like Discord.
     pub fn toggle_self_mute(&mut self) {

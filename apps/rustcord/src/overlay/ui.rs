@@ -523,7 +523,7 @@ fn quick_actions(ui: &mut Ui, input: &Input, out: &mut Output) {
             ui.spacing_mut().item_spacing.x = 8.0;
             let (muted, deafened) = voice.map_or((false, false), |v| (v.muted, v.deafened));
             group(ui, |ui| {
-                let tip = if muted { tr("Unmute") } else { tr("Mute") };
+                let tip = tr(voice.map_or("Mute", |v| v.mic_tip));
                 if tray_button(ui, if muted { icon::MIC_OFF } else { icon::MIC }, tip, muted).clicked() {
                     out.actions.push(Action::Mute);
                 }

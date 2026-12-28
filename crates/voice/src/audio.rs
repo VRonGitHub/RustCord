@@ -67,6 +67,8 @@ const RECOVERY_PATIENCE: Duration = Duration::from_secs(5);
 pub(crate) struct Gate {
     ready: AtomicBool,
     muted: AtomicBool,
+    /// Push to Mute's shortcut is held.
+    held_mute: AtomicBool,
     deafened: AtomicBool,
     stopped: AtomicBool,
     failed_revision: AtomicU64,
@@ -97,6 +99,7 @@ impl Default for Gate {
         Self {
             ready: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            held_mute: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             failed_revision: AtomicU64::new(0),
@@ -140,7 +143,18 @@ impl Gate {
             && self.input_failed_revision.load(Ordering::Acquire)
                 != self.revision.load(Ordering::Acquire)
             && !self.muted.load(Ordering::Acquire)
+            && !self.held_mute.load(Ordering::Acquire)
             && !self.stopped.load(Ordering::Acquire)
+    }
+    /// Push to Mute's shortcut went down or up. Like your own mute it closes the
+    /// microphone itself, not only what is sent: otherwise the send gate's lead-in and the
+    /// voice effects' echo would play what they picked up meanwhile once it is let go.
+    fn hold_mute(&self, held: bool) {
+        self.held_mute.store(held, Ordering::Release);
+        self.capture_generation.fetch_add(1, Ordering::AcqRel);
+        if !held {
+            self.flush.store(true, Ordering::Release);
+        }
     }
     fn playback(&self) -> bool {
         self.is_ready()
@@ -322,7 +336,14 @@ fn worker(
     let mut next_input_retry = Instant::now() + Duration::from_secs(2);
     // Logged once per distinct failure, not once per retry.
     let mut open_error: Option<&'static str> = None;
+    let mut mute_turns = 0u64;
     while !gate.stopped.load(Ordering::Acquire) {
+        // (Not the mic test, which shows what your microphone picks up.)
+        let turns = crate::settings::held_mute_turns();
+        if turns != mute_turns && !loopback {
+            mute_turns = turns;
+            gate.hold_mute(crate::settings::held_at(turns));
+        }
         if loopback {
             let now = gate.level_reads.load(Ordering::Acquire);
             if now != reads {
@@ -1836,6 +1857,37 @@ mod tests {
         playback.render(&mut rendered, 1, &audio.gate);
         assert!(captured.pop().is_err());
         assert_eq!(rendered, [0.0; 2]);
+    }
+
+    #[test]
+    fn push_to_mute_closes_the_microphone_itself() {
+        let gate = ready_gate();
+        let (send, mut captured) = rtrb::RingBuffer::new(8);
+        let mut capture = Capture::new(48_000, send);
+        // Half a frame from before the key goes down...
+        capture.process(&[0.25_f32; 480], 1, &gate);
+        gate.hold_mute(true);
+        assert!(!gate.capture() && gate.playback(), "you keep hearing the others");
+        assert!(!gate.muted.load(Ordering::Acquire), "your own mute is another switch");
+        capture.process(&[0.75_f32; 1920], 1, &gate);
+        assert!(captured.pop().is_err());
+        // ...isn't joined to what comes after it, and the send gate and effects start anew.
+        gate.hold_mute(false);
+        assert!(gate.capture() && gate.flush.swap(false, Ordering::AcqRel));
+        capture.process(&[0.5_f32; 961], 1, &gate);
+        assert_eq!(captured.pop().unwrap(), [0.5; 960]);
+        // A press that came and went before the worker looked still drops what it heard.
+        capture.process(&[0.75_f32; 480], 1, &gate);
+        gate.hold_mute(false);
+        assert!(gate.flush.swap(false, Ordering::AcqRel));
+        capture.process(&[0.5_f32; 961], 1, &gate);
+        assert_eq!(captured.pop().unwrap(), [0.5; 960]);
+        // Letting go doesn't unmute you.
+        gate.muted.store(true, Ordering::Release);
+        gate.hold_mute(true);
+        gate.hold_mute(false);
+        assert!(!gate.capture());
+        assert!([0, 2, 4].map(crate::settings::held_at) == [false; 3] && crate::settings::held_at(1));
     }
 
     #[test]

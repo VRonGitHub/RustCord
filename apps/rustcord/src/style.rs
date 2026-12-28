@@ -967,17 +967,37 @@ fn accent_visuals(v: &mut Visuals, accent: Color32) {
     v.widgets.active.weak_bg_fill = accent;
 }
 
-/// A system font file, memory-mapped: the ~20 MB of fonts (Yu Gothic alone
+/// Which face of a font file: a collection (.ttc) holds several.
+#[derive(Clone, Copy)]
+enum Pick<'a> {
+    At(u32),
+    /// The one of this family, or the first.
+    Named(&'a str),
+    /// The regular, upright one, wherever it stands, or the first.
+    Regular,
+}
+
+/// A font file on this computer, if egui can draw it (see [`drawable`]).
+fn font_file(path: impl AsRef<std::path::Path>, pick: Pick) -> Option<FontData> {
+    let bytes = map_font(path.as_ref())?;
+    let index = match pick {
+        Pick::At(index) => index,
+        Pick::Named(family) => face_named(bytes, family).unwrap_or(0),
+        Pick::Regular => regular_face(bytes).unwrap_or(0),
+    };
+    drawable(bytes, index).then(|| FontData { index, ..FontData::from_static(bytes) })
+}
+
+/// A font file's bytes, memory-mapped: the ~20 MB of fonts (Yu Gothic alone
 /// is 11 MB) then live in file-backed pages that are only read in when a
 /// glyph needs them, instead of being copied into the heap. Each file is
 /// mapped once per run and kept (egui holds the bytes while it uses them;
 /// fonts are installed again when a theme's font changes).
-fn font_file(path: impl AsRef<std::path::Path>) -> Option<FontData> {
+fn map_font(path: &std::path::Path) -> Option<&'static [u8]> {
     static MAPPED: std::sync::Mutex<Vec<(std::path::PathBuf, &'static [u8])>> = std::sync::Mutex::new(Vec::new());
-    let path = path.as_ref();
     let mut mapped = MAPPED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((_, bytes)) = mapped.iter().find(|(p, _)| p == path) {
-        return Some(FontData::from_static(bytes));
+        return Some(bytes);
     }
     let file = std::fs::File::open(path).ok()?;
     // SAFETY: Windows' own font files aren't modified while they're in use;
@@ -985,7 +1005,38 @@ fn font_file(path: impl AsRef<std::path::Path>) -> Option<FontData> {
     let map = unsafe { memmap2::Mmap::map(&file) }.ok()?;
     let bytes: &'static [u8] = Box::leak(Box::new(map));
     mapped.push((path.to_path_buf(), bytes));
-    Some(FontData::from_static(bytes))
+    Some(bytes)
+}
+
+/// Whether egui can draw a face of a font file: it panics on one it can't
+/// read or without a height, and one with colour pictures alone (Noto Color
+/// Emoji) has no outlines, so nothing would be drawn where a box at least
+/// shows something is there.
+fn drawable(data: &[u8], index: u32) -> bool {
+    crate::system_fonts::face_count(data) > 0 && ttf_parser::Face::parse(data, index).is_ok_and(|face| {
+        let outlines = [b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag)).is_some());
+        outlines && face.ascender() > face.descender()
+    })
+}
+
+/// The faces in a font file.
+fn faces_in(data: &[u8]) -> impl Iterator<Item = (u32, ttf_parser::Face<'_>)> {
+    (0..crate::system_fonts::face_count(data)).filter_map(|index| Some((index, ttf_parser::Face::parse(data, index).ok()?)))
+}
+
+/// The face of a font collection whose family (name ID 1 or 16) is `family`.
+fn face_named(data: &[u8], family: &str) -> Option<u32> {
+    let is_it = |face: &ttf_parser::Face| {
+        face.names().into_iter().any(|name| {
+            matches!(name.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::TYPOGRAPHIC_FAMILY) && name.to_string().is_some_and(|n| n == family)
+        })
+    };
+    faces_in(data).find(|(_, face)| is_it(face)).map(|(index, _)| index)
+}
+
+/// The regular, upright face of a font collection (`None`: none calls itself that).
+fn regular_face(data: &[u8]) -> Option<u32> {
+    faces_in(data).find(|(_, face)| face.weight() == ttf_parser::Weight::Normal && !face.is_italic()).map(|(index, _)| index)
 }
 
 /// The font a theme or QuickCSS names (`font-family`, `--font-primary`,
@@ -1086,8 +1137,7 @@ pub static HANKEN_GROTESK: [&[u8]; 6] = [
 
 /// A font of Discord's that was downloaded before (see `discord_fonts`).
 fn discord_font(font: &crate::discord_fonts::DiscordFont) -> Option<FontData> {
-    // (egui panics on a font it can't read, should the file be damaged.)
-    font_file(font.path()?).filter(|data| ttf_parser::Face::parse(&data.font, 0).is_ok())
+    font_file(font.path()?, Pick::At(0))
 }
 
 /// The interface font's six faces, in the order of `HANKEN_GROTESK`: gg sans
@@ -1425,18 +1475,6 @@ fn centred_without_line_gap(data: FontData) -> FontData {
     data.tweak(egui::FontTweak { y_offset_factor: 0.5 * gap, ..Default::default() })
 }
 
-/// The face of a font collection whose family (name ID 1 or 16) is `family`.
-fn face_named(data: &[u8], family: &str) -> Option<u32> {
-    let faces = ttf_parser::fonts_in_collection(data).unwrap_or(1);
-    (0..faces).find(|&index| {
-        ttf_parser::Face::parse(data, index).is_ok_and(|face| {
-            face.names().into_iter().any(|name| {
-                matches!(name.name_id, ttf_parser::name_id::FAMILY | ttf_parser::name_id::TYPOGRAPHIC_FAMILY) && name.to_string().is_some_and(|n| n == family)
-            })
-        })
-    })
-}
-
 /// The system fonts that fill in what gg sans lacks: (key, file, asked
 /// before the others). On Windows, files in its font folder.
 const SYSTEM_FALLBACKS: &[(&str, &str, bool)] = if cfg!(windows) {
@@ -1665,11 +1703,7 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     }
     for Fallback { key, path, primary, face } in fallback_fonts(language) {
         let file = if cfg!(windows) { windows_fonts().join(path) } else { std::path::PathBuf::from(path) };
-        let Some(mut data) = font_file(file) else { continue };
-        data.index = face.map_or_else(|| regular_face(&data.font), |face| face_named(&data.font, face)).unwrap_or(0);
-        if !drawable(&data) {
-            continue;
-        }
+        let Some(mut data) = font_file(file, face.map_or(Pick::Regular, Pick::Named)) else { continue };
         if Cjk::of_font(key).is_some() || key.starts_with("noto-cjk") {
             data = centred_without_line_gap(data);
         }
@@ -1692,10 +1726,10 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     }
     // Math letters ("𝐑𝐮𝐥𝐞𝐬", U+1D400–1D7FF): none of the fonts above has
     // them on a Mac (Windows gets them from Segoe UI Symbol); STIX Two Math
-    // does, and is used for those alone.
+    // does, and a few signs (⚝ ⭑). A book's font, it's asked last.
     #[cfg(target_os = "macos")]
-    if let Some(data) = font_file("/System/Library/Fonts/Supplemental/STIXTwoMath.otf") {
-        fonts.font_data.insert("stix-two-math".into(), data.only(math_letters));
+    if let Some(data) = font_file("/System/Library/Fonts/Supplemental/STIXTwoMath.otf", Pick::At(0)) {
+        fonts.font_data.insert("stix-two-math".into(), data);
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push("stix-two-math".into());
         }
@@ -1716,12 +1750,12 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     // falls back to the regular fonts) because egui panics on unknown families.
     let mut bold = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     if cfg!(windows) {
-        if let Some(data) = font_file(windows_fonts().join("segoeuib.ttf")) {
+        if let Some(data) = font_file(windows_fonts().join("segoeuib.ttf"), Pick::At(0)) {
             fonts.font_data.insert("segoe-ui-bold".into(), data);
             bold.insert(0, "segoe-ui-bold".into());
         }
         // Thai in bold; otherwise the regular Leelawadee UI is found first.
-        if let Some(data) = font_file(windows_fonts().join("LeelaUIb.ttf")) {
+        if let Some(data) = font_file(windows_fonts().join("LeelaUIb.ttf"), Pick::At(0)) {
             fonts.font_data.insert("leelawadee-ui-bold".into(), data.only(thai));
             bold.insert(0, "leelawadee-ui-bold".into());
         }
@@ -1782,7 +1816,7 @@ fn font_definitions(theme: &ThemeFont, language: Option<Cjk>) -> FontDefinitions
     }
     #[cfg(windows)]
     for file in ["SegoeIcons.ttf", "segmdl2.ttf"] {
-        if let Some(data) = font_file(windows_fonts().join(file)) {
+        if let Some(data) = font_file(windows_fonts().join(file), Pick::At(0)) {
             fonts.font_data.insert(file.into(), data);
             icons.push(file.to_string());
         }
@@ -1909,22 +1943,20 @@ fn rare_in(charset: &str) -> Vec<char> {
         .collect()
 }
 
-/// How many fontconfig fallback fonts are used, unless more are needed for
-/// [`RARE`]'s characters. egui keeps every font of a family for each text
-/// size it draws and asks them in order for a letter the ones before lack
-/// (once per letter and size: the answer, a box too, is kept), so each one
-/// more costs a little at every size. A desktop with all of Noto lists 100
-/// and more.
-#[cfg(any(target_os = "linux", test))]
+/// How many fontconfig fallback fonts are used besides those needed for
+/// [`RARE`]'s characters. Each is opened at the start, and asked for every
+/// letter the ones before it lack. A desktop with all of Noto lists 100 and
+/// more.
+#[cfg(any(target_os = "linux", all(test, windows)))]
 const MAX_LAST_RESORT_FONTS: usize = 32;
 
 /// Fonts asked after all of RustCord's own, in this order, for characters
 /// those lack. Faces already in the list and ones egui can't draw are left
-/// out. The first with each of [`RARE`]'s characters is taken
-/// wherever it stands (among all of Noto, the letters in "ᗜˬᗜ" came too late
-/// and stayed boxes, #718), then the others up to [`MAX_LAST_RESORT_FONTS`].
-/// Returns how many were added.
-#[cfg(any(target_os = "linux", test))]
+/// out. The first with each of [`RARE`]'s characters is taken wherever it
+/// stands (among all of Noto, the letters in "ᗜˬᗜ" came too late and stayed
+/// boxes, #718), and up to [`MAX_LAST_RESORT_FONTS`] others. Returns how
+/// many were added.
+#[cfg(any(target_os = "linux", all(test, windows)))]
 fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[FallbackFile]) -> usize {
     let mut lacking: Vec<char> = RARE.chars().collect();
     for data in fonts.font_data.values().filter(|d| d.only.is_none()) {
@@ -1932,42 +1964,29 @@ fn add_last_resort_fonts(fonts: &mut FontDefinitions, files: &[FallbackFile]) ->
             lacking.retain(|c| face.glyph_index(*c).is_none());
         }
     }
-    let needed: Vec<bool> = files
-        .iter()
-        .map(|f| {
-            let before = lacking.len();
-            lacking.retain(|c| !f.rare.contains(c));
-            lacking.len() < before
-        })
-        .collect();
-    let mut room = MAX_LAST_RESORT_FONTS.saturating_sub(needed.iter().filter(|n| **n).count());
     // (`font_file` maps a file once, so a face already in the list has the
     // same bytes. One used for some characters alone, as Noto Sans Math is
     // for math letters, still has the rest to give.)
     let mut loaded: Vec<(*const u8, u32)> = fonts.font_data.values().filter(|d| d.only.is_none()).map(|d| (d.font.as_ptr(), d.index)).collect();
-    let mut added = 0;
-    for (FallbackFile { path, index, .. }, needed) in files.iter().zip(needed) {
-        if !needed && room == 0 {
+    let (mut added, mut others) = (0, 0);
+    for FallbackFile { path, index, rare } in files {
+        let needed = rare.iter().any(|c| lacking.contains(c));
+        if !needed && others == MAX_LAST_RESORT_FONTS {
             continue;
         }
-        let Some(mut data) = font_file(path) else { continue };
+        let Some(data) = font_file(path, Pick::At(*index)) else { continue };
         if loaded.contains(&(data.font.as_ptr(), *index)) {
             continue;
         }
-        data.index = *index;
-        if !drawable(&data) {
-            continue;
-        }
         loaded.push((data.font.as_ptr(), *index));
+        lacking.retain(|c| !rare.contains(c));
         let key = format!("fallback:{}#{index}", path.display());
         fonts.font_data.insert(key.clone(), data);
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push(key.clone());
         }
         added += 1;
-        if !needed {
-            room -= 1;
-        }
+        others += usize::from(!needed);
     }
     added
 }
@@ -1986,14 +2005,8 @@ fn add_theme_fonts(fonts: &mut FontDefinitions, theme: &ThemeFont) {
             let drawn = face.weights.map(|_| face.drawn_weight(*weight));
             let key = format!("theme:{}#{}@{}", face.path.display(), face.index, drawn.unwrap_or_default());
             if !fonts.font_data.contains_key(&key) {
-                let Some(mut data) = font_file(&face.path) else { continue };
-                // (egui can't draw a face it can't read: it would panic.)
-                if ttf_parser::Face::parse(&data.font, face.index).is_err() {
-                    continue;
-                }
-                data.index = face.index;
-                data.weight = drawn;
-                fonts.font_data.insert(key.clone(), data);
+                let Some(data) = font_file(&face.path, Pick::At(face.index)) else { continue };
+                fonts.font_data.insert(key.clone(), FontData { weight: drawn, ..data });
             }
             fonts.families.entry(egui_family.clone()).or_default().insert(0, key);
         }
@@ -2008,20 +2021,7 @@ const ARIAL_RTL: &str = "arial-rtl";
 #[cfg(any(windows, target_os = "macos"))]
 fn arial(windows: &str, mac: &str) -> Option<FontData> {
     let dir = if cfg!(windows) { windows_fonts().join(windows) } else { std::path::Path::new("/System/Library/Fonts/Supplemental").join(mac) };
-    font_file(dir).filter(drawable)
-}
-
-/// Whether egui can draw a font: it panics on one it can't read, and one
-/// with colour pictures alone (Noto Color Emoji) has no outlines, so nothing
-/// would be drawn where a box at least shows something is there.
-fn drawable(data: &FontData) -> bool {
-    ttf_parser::Face::parse(&data.font, data.index).is_ok_and(|face| [b"glyf", b"CFF ", b"CFF2"].iter().any(|tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag)).is_some()))
-}
-
-/// The regular, upright face of a font collection, wherever it stands in it
-/// (`None`: a file with one face, or none that calls itself regular).
-fn regular_face(data: &[u8]) -> Option<u32> {
-    (0..ttf_parser::fonts_in_collection(data)?).find(|&index| ttf_parser::Face::parse(data, index).is_ok_and(|face| face.weight() == ttf_parser::Weight::Normal && !face.is_italic()))
+    font_file(dir, Pick::At(0))
 }
 
 /// Thai letters, vowels, tone marks and digits.
@@ -2678,7 +2678,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn cjk_fonts_sit_on_the_baseline() {
-        let lowered = |file: &str| super::centred_without_line_gap(super::font_file(super::windows_fonts().join(file)).unwrap()).tweak.y_offset_factor;
+        let lowered = |file: &str| super::centred_without_line_gap(super::font_file(super::windows_fonts().join(file), super::Pick::At(0)).unwrap()).tweak.y_offset_factor;
         assert!((lowered("YuGothR.ttc") - 0.25).abs() < 0.001, "{}", lowered("YuGothR.ttc"));
         for file in ["malgun.ttf", "msjh.ttc", "msyh.ttc"] {
             assert_eq!(lowered(file), 0.0, "{file}");
@@ -2692,7 +2692,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_face_is_found_by_its_name() {
-        let jhenghei = super::font_file(super::windows_fonts().join("msjh.ttc")).unwrap();
+        let jhenghei = super::font_file(super::windows_fonts().join("msjh.ttc"), super::Pick::At(0)).unwrap();
         assert_eq!(super::face_named(&jhenghei.font, "Microsoft JhengHei"), Some(0));
         assert_eq!(super::face_named(&jhenghei.font, "Microsoft JhengHei UI"), Some(1));
         assert_eq!(super::face_named(&jhenghei.font, "Noto Sans CJK TC"), None);
@@ -2703,7 +2703,7 @@ mod tests {
     #[test]
     fn noto_sans_cjk_has_each_languages_face() {
         use super::Cjk;
-        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-cjk")).find_map(|(_, path, _)| super::font_file(path));
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-cjk")).find_map(|(_, path, _)| super::font_file(path, super::Pick::At(0)));
         let Some(noto) = installed else { return };
         for language in Cjk::ALL {
             assert!(super::face_named(&noto.font, Cjk::noto_face(Some(language))).is_some(), "{language:?}");
@@ -2728,7 +2728,7 @@ mod tests {
     fn noto_sans_math_draws_fancy_names() {
         let first: Vec<&str> = super::SYSTEM_FALLBACKS.iter().take_while(|(_, _, primary)| *primary).map(|(key, ..)| *key).collect();
         assert_eq!(first, ["noto-math", "noto-math-arch", "noto-math-fedora"]);
-        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-math")).find_map(|(_, path, _)| super::font_file(path));
+        let installed = super::SYSTEM_FALLBACKS.iter().filter(|(key, ..)| key.starts_with("noto-math")).find_map(|(_, path, _)| super::font_file(path, super::Pick::At(0)));
         let Some(math) = installed else { return };
         let face = ttf_parser::Face::parse(&math.font, 0).unwrap();
         for c in "𝐑𝐮𝐥𝐞𝐬𝒲ℯ𝓁𝒸ℴ𝓂𝕎𝕖𝕝𝕔𝕠𝕞𝔚𝔢𝙒𝙚𝚆𝚎".chars() {
@@ -2798,8 +2798,8 @@ mod tests {
     }
 
     /// However many fallback fonts fontconfig lists, at most
-    /// `MAX_LAST_RESORT_FONTS` are added (each costs a little at every size).
-    /// One that alone has a rare letter is among them, last as it is (#718).
+    /// `MAX_LAST_RESORT_FONTS` are added, besides one that alone has a rare
+    /// letter, last as it is (#718).
     #[cfg(windows)]
     #[test]
     fn last_resort_fonts_are_capped() {
@@ -2819,9 +2819,29 @@ mod tests {
         // Gadugi, which has the Canadian syllabics, after all of those.
         let gadugi = super::windows_fonts().join("gadugi.ttf");
         files.push(fallback(gadugi.clone(), 0, "ᗜᐢᘏ"));
+        // (A file that isn't one after all, though listed with them, doesn't count.)
+        files.insert(0, fallback(std::env::current_exe().unwrap(), 0, "ᗜᐢᘏ"));
         let mut fonts = FontDefinitions::default();
-        assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), super::MAX_LAST_RESORT_FONTS);
+        assert_eq!(super::add_last_resort_fonts(&mut fonts, &files), super::MAX_LAST_RESORT_FONTS + 1);
         assert_eq!(fonts.families[&FontFamily::Proportional].last(), Some(&format!("fallback:{}#0", gadugi.display())));
+    }
+
+    /// egui panics on a font it can't read or that has no height, and a
+    /// damaged collection can claim billions of faces.
+    #[test]
+    fn damaged_fonts_are_left_out() {
+        let endless = b"ttcf\x00\x01\x00\x00\xff\xff\xff\xff\x00\x00\x00\x0c";
+        assert!(super::regular_face(endless).is_none() && super::face_named(endless, "Arial").is_none() && !super::drawable(endless, 0));
+        let whole = super::HANKEN_GROTESK[0];
+        assert!(super::drawable(whole, 0));
+        // Its height, in each place a font gives one.
+        let mut flat = whole.to_vec();
+        for (tag, at) in [(b"hhea", 4), (b"OS/2", 68), (b"OS/2", 74)] {
+            let records = ttf_parser::RawFace::parse(whole, 0).unwrap().table_records;
+            let table = records.into_iter().find(|r| r.tag == ttf_parser::Tag::from_bytes(tag)).unwrap().offset as usize;
+            flat[table + at..][..4].fill(0);
+        }
+        assert!(ttf_parser::Face::parse(&flat, 0).is_ok() && !super::drawable(&flat, 0));
     }
 
     /// fontconfig's fallback fonts are files on this PC.

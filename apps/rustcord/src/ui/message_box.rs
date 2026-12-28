@@ -303,9 +303,9 @@ impl RustCord {
         self.only_you_see(channel, me, content);
     }
 
-    /// A message of this computer's own at the end of a chat, if it's loaded:
-    /// "Only you can see this", with its Dismiss. (Nothing of it goes to
-    /// Discord, nor counts as unread.)
+    /// A message of this computer's own at the end of a chat: "Only you can
+    /// see this", with its Dismiss. (Nothing of it goes to Discord, nor
+    /// counts as unread.)
     pub(crate) fn only_you_see(&mut self, channel: Id, author: discord::model::User, content: String) {
         let now = Id::from_timestamp_ms(chrono::Utc::now().timestamp_millis().max(0) as u64);
         let last = self.store.messages.get(&channel).and_then(|c| c.list.last()).map_or(now, |m| Id(m.id.0 + 1));
@@ -320,7 +320,7 @@ impl RustCord {
             flags: EPHEMERAL,
             ..Default::default()
         };
-        self.store.insert_message(message);
+        self.store.insert_note(message);
     }
 
     /// SilentMessageToggle's "Only the next message": back to normal ones

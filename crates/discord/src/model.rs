@@ -2295,7 +2295,13 @@ impl Message {
     /// not while it's on its way, once it failed or was deleted, nor when
     /// only you can see it (Discord doesn't know those).
     pub fn is_live(&self) -> bool {
-        !self.meta.deleted && !self.meta.pending && !self.meta.failed && !self.meta.fake && !self.is_ephemeral()
+        self.in_history() && !self.meta.deleted
+    }
+
+    /// Whether it is, or before it was deleted was, part of the channel's
+    /// history on Discord, so its id marks a place there.
+    pub fn in_history(&self) -> bool {
+        !self.meta.pending && !self.meta.failed && !self.meta.fake && !self.is_ephemeral()
     }
 
     pub fn nonce_string(&self) -> Option<String> {

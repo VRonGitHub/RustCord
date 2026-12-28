@@ -2056,7 +2056,7 @@ impl RustCord {
                         // banner white with a soft drop shadow. A server badge
                         // (verified / partnered / community) comes first.
                         let font = bold_font(16.0);
-                        let name_w = ui.painter().layout_no_wrap(title.clone(), font.clone(), t.header_primary).size().x;
+                        let name_w = super::text_emoji_width(ui, &title, &font);
                         let badge_w = if guild_badge.is_some() { 28.0 } else { 0.0 };
                         let full = ui.available_width();
                         let w = (badge_w + name_w + 8.0 + 22.0 + 6.0).min(full - invite_w);
@@ -2075,12 +2075,12 @@ impl RustCord {
                                 super::guild_badge::tooltip_below(ui, spot, &t, &traits, badge);
                             }
                         }
-                        let painter = ui.painter_at(r.with_max_x(r.right() - 24.0));
                         let name_pos = pos2(r.left() + 8.0 + badge_w, r.center().y);
+                        let title = super::elide_text_emoji(ui, &title, &font, r.right() - 24.0 - name_pos.x);
                         if banner_shown > 0.0 {
-                            super::paint_text_emoji(ui, &painter, name_pos + vec2(0.0, 1.0), &title, font.clone(), shadow);
+                            super::paint_text_emoji(ui, ui.painter(), name_pos + vec2(0.0, 1.0), &title, font.clone(), shadow);
                         }
-                        let drawn = super::paint_text_emoji(ui, &painter, name_pos, &title, font, fg);
+                        let drawn = super::paint_text_emoji(ui, ui.painter(), name_pos, &title, font, fg);
                         let chevron = if menu_open { icon::CLOSE } else { icon::CHEVRON_DOWN };
                         let cx = (drawn.right() + 10.0).min(r.right() - 12.0);
                         if banner_shown > 0.0 {
@@ -3055,13 +3055,15 @@ impl RustCord {
                                 }
                                 right -= 20.0;
                             }
-                            let p = ui.painter_at(Rect::from_min_max(row.min, pos2(right, row.bottom())));
                             let fg = if vresp.hovered() { t.interactive_hover } else { t.channel_default };
                             let fg = self.role_color_in(Some(gid), uid, "voiceUsers").unwrap_or(fg);
+                            let name_pos = pos2(av.right() + 8.0, r.center().y);
                             if uname.is_empty() {
-                                super::chat_placeholder::name_bar(ui, pos2(av.right() + 8.0, r.center().y), 72.0, t.text_normal);
+                                super::chat_placeholder::name_bar(ui, name_pos, 72.0, t.text_normal);
                             } else {
-                                super::paint_text_emoji(ui, &p, pos2(av.right() + 8.0, r.center().y), &uname, FontId::proportional(14.0), fg);
+                                let font = FontId::proportional(14.0);
+                                let shown = super::elide_text_emoji(ui, &uname, &font, right - name_pos.x);
+                                super::paint_text_emoji(ui, ui.painter(), name_pos, &shown, font, fg);
                             }
                             if flags.streaming && vresp.contains_pointer() && self.member_drag.is_none() && self.profile.is_none() {
                                 stream_hover = Some((uid, *id, pos2(ui.max_rect().right() + 8.0, row.top() - 40.0), r));
@@ -3395,9 +3397,10 @@ impl RustCord {
             };
             let name_y = if sub.is_some() { inner.center().y - 7.0 } else { inner.center().y };
             let name_pos = pos2(inner.left() + 52.0, name_y);
+            let shown = super::elide_name(ui, &name, &name_font, recipient, painter.clip_rect().right() - name_pos.x);
             let name_rect = match recipient {
-                Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, name_font, u, fg),
-                None => painter.text(name_pos, Align2::LEFT_CENTER, &name, name_font, fg),
+                Some(u) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &shown, name_font, u, fg),
+                None => painter.text(name_pos, Align2::LEFT_CENTER, &shown, name_font, fg),
             };
             // Discord: hovering a DM (or having it open) swaps the pin / badge
             // slot for a small x that closes the DM (it stays in your history).
@@ -3857,10 +3860,11 @@ impl RustCord {
         paint_status_dot(ui, dot, 5.0, if status == "invisible" { "offline" } else { &status }, ring);
         let painter = ui.painter_at(area);
         // 16 px medium name over a 12 px medium status line (Discord's body-md / body-xs).
-        let name_pos = pos2(av.right() + 8.0, cy - 8.5);
+        let (name_pos, name_font) = (pos2(av.right() + 8.0, cy - 8.5), crate::style::medium(16.0));
+        let shown = super::elide_name(ui, &name, &name_font, me.as_ref(), area.right() - name_pos.x);
         match &me {
-            Some(me) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &name, crate::style::medium(16.0), me, t.header_primary),
-            None => painter.text(name_pos, Align2::LEFT_CENTER, &name, crate::style::medium(16.0), t.header_primary),
+            Some(me) => super::paint_styled_name(&painter, name_pos, Align2::LEFT_CENTER, &shown, name_font, me, t.header_primary),
+            None => painter.text(name_pos, Align2::LEFT_CENTER, &shown, name_font, t.header_primary),
         };
         // Like Discord: the status line shows your username while hovered. It
         // rolls up from below while the line leaves upwards, each fading, and
@@ -3925,7 +3929,7 @@ impl RustCord {
         };
         let (server_mute, server_deaf) = self.server_muted_me();
         for (which, glyph, on, tip, kind, more) in [
-            (0, icon::MIC, self.mic_off() || server_mute, if server_mute { "Server Muted" } else if self.self_mute || self.self_deaf { "Unmute" } else { "Mute" }, VoiceMenuKind::Input, "Input Options"),
+            (0, icon::MIC, self.mic_off() || server_mute, self.mic_button_tip(), VoiceMenuKind::Input, "Input Options"),
             (1, icon::HEADPHONES, self.self_deaf || server_deaf, if server_deaf { "Server Deafened" } else if self.self_deaf { "Undeafen" } else { "Deafen" }, VoiceMenuKind::Output, "Output Options"),
         ] {
             let r = Rect::from_min_size(pos2(buttons_left + which as f32 * 57.0, cy - 16.0), vec2(49.0, 32.0));

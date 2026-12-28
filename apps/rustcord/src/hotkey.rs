@@ -357,18 +357,23 @@ pub fn toggle_combo_pressed(before: &mut Before) -> Option<(u32, u32)> {
     mouse_combo(fresh, held_modifiers()).or_else(|| Some((crate::overlay::key_down(fresh)?, held_modifiers())))
 }
 
-/// Whether a press of one toggle shortcut would also set off the other: the
-/// same key with the same modifiers, or mouse buttons that are all part of
-/// the other's, either with the same Shift, Ctrl and Alt or with none (which
-/// counts with any held).
+/// Whether a press of one shortcut would also set off the other: the same
+/// key with the same modifiers, or mouse buttons that are all part of the
+/// other's, either with the same Shift, Ctrl and Alt or with none (which
+/// counts with any held). Push to Mute works with whatever else is held, so
+/// for it the other's only have to include its own ([`combo_held`]).
 #[cfg(any(windows, test))]
-pub fn combos_overlap(a: (u32, u32), b: (u32, u32)) -> bool {
+pub fn combos_overlap(a: (Toggle, (u32, u32)), b: (Toggle, (u32, u32))) -> bool {
     let keyboard = |c: (u32, u32)| c.1 & !MOUSE_MODS;
-    let fires = |x: (u32, u32), y: (u32, u32)| match buttons(x) {
-        0 => x == y,
-        bits => bits & buttons(y) == bits && (keyboard(x) == 0 || keyboard(x) == keyboard(y)),
+    let fires = |(which, x): (Toggle, (u32, u32)), y: (u32, u32)| {
+        let same_key = match buttons(x) {
+            0 => x.0 == y.0,
+            bits => bits & buttons(y) == bits,
+        };
+        let more_held = which == Toggle::PushToMute || (buttons(x) != 0 && keyboard(x) == 0);
+        same_key && (keyboard(x) == keyboard(y) || (more_held && keyboard(x) & keyboard(y) == keyboard(x)))
     };
-    fires(a, b) || fires(b, a)
+    fires(a, b.1) || fires(b, a.1)
 }
 
 /// What the key thread keeps about the watched shortcuts between looks.
@@ -409,6 +414,15 @@ pub fn is_push_to_talk(vk: u32) -> bool {
 pub fn is_bound(vk: u32) -> bool {
     let part_of = |v: u32| v != 0 && combo_uses((v & 0xffff, v >> 16), vk);
     is_push_to_talk(vk) || TOGGLE_KEYS.iter().any(|slot| part_of(slot.load(Ordering::Acquire)))
+}
+
+/// Whether the middle mouse button is one you hold to talk, or part of Push
+/// to Mute's shortcut: it then neither scrolls nor opens links.
+pub fn holds_middle_button() -> bool {
+    let ptt = PTT_KEY.load(Ordering::Acquire);
+    let mute = TOGGLE_KEYS[Toggle::PushToMute.index()].load(Ordering::Acquire);
+    // (With Push to Talk on, Push to Mute does nothing.)
+    if ptt != 0 { ptt == MIDDLE_BUTTON } else { combo_uses((mute & 0xffff, mute >> 16), MIDDLE_BUTTON) }
 }
 
 /// The side mouse buttons' codes: Mouse 4 (back) and Mouse 5 (forward).
@@ -756,15 +770,21 @@ mod tests {
     #[test]
     fn shortcuts_with_mouse_buttons_overlap_when_one_press_sets_off_both() {
         let both = (6, MOD_MOUSE4);
-        assert!(combos_overlap((6, 0), both), "Mouse 5 alone fires on the way to both");
-        assert!(combos_overlap(both, (5, 0)));
-        assert!(combos_overlap(both, (6, MOD_MOUSE4 | 2)), "both, and Ctrl + both");
-        assert!(!combos_overlap((5, 2), (6, MOD_MOUSE4 | 4)), "Ctrl + Mouse 4, Shift + both");
-        assert!(!combos_overlap((6, 0), (5, MOD_MIDDLE)));
-        assert!(!combos_overlap(both, (0x4d, 4)));
+        let overlap = |a, b| combos_overlap((Toggle::Mute, a), (Toggle::Deafen, b));
+        assert!(overlap((6, 0), both), "Mouse 5 alone fires on the way to both");
+        assert!(overlap(both, (5, 0)));
+        assert!(overlap(both, (6, MOD_MOUSE4 | 2)), "both, and Ctrl + both");
+        assert!(!overlap((5, 2), (6, MOD_MOUSE4 | 4)), "Ctrl + Mouse 4, Shift + both");
+        assert!(!overlap((6, 0), (5, MOD_MIDDLE)));
+        assert!(!overlap(both, (0x4d, 4)));
         // Unchanged: keys, and one mouse button.
-        assert!(combos_overlap((0x4d, 4), (0x4d, 4)) && !combos_overlap((0x4d, 4), (0x4d, 2)));
-        assert!(combos_overlap((5, 0), (5, 2)) && !combos_overlap((5, 4), (5, 2)));
+        assert!(overlap((0x4d, 4), (0x4d, 4)) && !overlap((0x4d, 4), (0x4d, 2)));
+        assert!(overlap((5, 0), (5, 2)) && !overlap((5, 4), (5, 2)));
+        // M and Ctrl + M toggle two things, but M held to mute is held in both.
+        let with_mute = |mute, other| combos_overlap((Toggle::PushToMute, mute), (Toggle::Mute, other)) && combos_overlap((Toggle::Mute, other), (Toggle::PushToMute, mute));
+        assert!(!overlap((0x4d, 0), (0x4d, 2)) && with_mute((0x4d, 0), (0x4d, 2)));
+        assert!(with_mute((5, 4), (5, 4 | 2)) && with_mute((5, 4), (6, MOD_MOUSE4 | 4 | 2)));
+        assert!(!with_mute((0x4d, 2), (0x4d, 4)) && !with_mute((0x4d, 2), (0x4d, 0)) && !with_mute((0x4d, 0), (0x4e, 2)));
         assert_eq!(crate::overlay::shortcut_keys(6, MOD_MOUSE4 | 2), ["CTRL", "MOUSE 4", "MOUSE 5"]);
     }
 

@@ -396,50 +396,45 @@ impl RustCord {
                 for (col, slot) in traits.iter_mut().enumerate() {
                     let i = row * cols + col;
                     let existing = !slot.label.is_empty() || slot.emoji.is_some() || slot.emoji_id.is_some();
-                    Frame::none()
-                        .fill(Color32::from_black_alpha(31))
-                        .rounding(8.0)
-                        .stroke(Stroke::new(1.0_f32, overlay(0.2)))
-                        .inner_margin(Margin::symmetric(8.0, 6.0))
-                        .show(ui, |ui| {
-                            ui.set_width(cw - 16.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                // The emoji: click for the picker.
-                                let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
-                                let eresp = eresp.on_hover_ui(|ui| { ui.label(trf("Add emoji for trait {index}", &[("index", &(i + 1))])); }).on_hover_cursor(CursorIcon::PointingHand);
-                                eresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), trf("Add emoji for trait {index}", &[("index", &(i + 1))])));
-                                let emoji = super::super::popups::card_cache(ui, ("trait_image", slot.emoji_id, &slot.emoji, slot.animated));
-                                match emoji.get_or_init(|| super::super::emoji_image(slot.emoji_id, slot.emoji.as_deref(), slot.animated.unwrap_or(false))) {
-                                    Some(u) => super::super::paint_contained(ui, er.shrink(2.0), egui::Image::new(u.as_str())),
-                                    None => {
-                                        let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
-                                        ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), c);
-                                    }
-                                }
-                                if eresp.clicked() {
-                                    if let Some(channel) = channel {
-                                        let at = er.left_bottom() + vec2(0.0, 4.0);
-                                        let slot = crate::features::EmojiSlot::Trait(i);
-                                        acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
-                                            app.open_emoji_picker(crate::features::PickerTarget::Settings { channel, slot }, at)
-                                        })));
-                                    }
-                                }
-                                let text_w = (ui.available_width() - if existing { 26.0 } else { 0.0 }).max(30.0);
-                                ui.add(TextEdit::singleline(&mut slot.label)
-                                    .id(egui::Id::new(("ss_trait", g.0, i)))
-                                    .frame(false)
-                                    .char_limit(TRAIT_MAX)
-                                    .desired_width(text_w)
-                                    .font(FontId::proportional(15.0))
-                                    .text_color(t.text_normal))
-                                    .on_hover_ui(|ui| { ui.label(trf("Trait {index}", &[("index", &(i + 1))])); });
-                                if existing && icon_button(ui, t, icon::X_SMALL_BOLD, true).on_hover_text(tr("Remove")).clicked() {
-                                    *slot = TraitDraft::default();
-                                }
-                            });
-                        });
+                    // (A box of its own size, whatever is in it.)
+                    let (cell, _) = ui.allocate_exact_size(vec2(cw, 38.0), Sense::hover());
+                    ui.painter().rect(cell, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, overlay(0.2)));
+                    let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(cell.shrink2(vec2(8.0, 6.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    // The emoji: click for the picker.
+                    let (er, eresp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                    let eresp = eresp.on_hover_ui(|ui| { ui.label(trf("Add emoji for trait {index}", &[("index", &(i + 1))])); }).on_hover_cursor(CursorIcon::PointingHand);
+                    eresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), trf("Add emoji for trait {index}", &[("index", &(i + 1))])));
+                    let emoji = super::super::popups::card_cache(ui, ("trait_image", slot.emoji_id, &slot.emoji, slot.animated));
+                    match emoji.get_or_init(|| super::super::emoji_image(slot.emoji_id, slot.emoji.as_deref(), slot.animated.unwrap_or(false))) {
+                        Some(u) => super::super::paint_contained(ui, er.shrink(2.0), egui::Image::new(u.as_str())),
+                        None => {
+                            let c = if eresp.hovered() { t.interactive_hover } else { t.interactive_normal };
+                            ui.painter().text(er.center(), Align2::CENTER_CENTER, icon::EMOJI, icon_font(16.0), c);
+                        }
+                    }
+                    if eresp.clicked() {
+                        if let Some(channel) = channel {
+                            let at = er.left_bottom() + vec2(0.0, 4.0);
+                            let slot = crate::features::EmojiSlot::Trait(i);
+                            acts.push(Act::Run(Box::new(move |app: &mut RustCord| {
+                                app.open_emoji_picker(crate::features::PickerTarget::Settings { channel, slot }, at)
+                            })));
+                        }
+                    }
+                    // (Its own margins are 8 px; the button takes 24 px and the gap.)
+                    let text_w = (ui.available_width() - 8.0 - if existing { 30.0 } else { 0.0 }).max(30.0);
+                    ui.add(TextEdit::singleline(&mut slot.label)
+                        .id(egui::Id::new(("ss_trait", g.0, i)))
+                        .frame(false)
+                        .char_limit(TRAIT_MAX)
+                        .desired_width(text_w)
+                        .font(FontId::proportional(15.0))
+                        .text_color(t.text_normal))
+                        .on_hover_ui(|ui| { ui.label(trf("Trait {index}", &[("index", &(i + 1))])); });
+                    if existing && icon_button(ui, t, icon::X_SMALL_BOLD, true).on_hover_text(tr("Remove")).clicked() {
+                        *slot = TraitDraft::default();
+                    }
                 }
             });
             ui.add_space(GAP - ui.spacing().item_spacing.y);
