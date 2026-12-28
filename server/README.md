@@ -6,7 +6,7 @@ The small service behind the RustCord badge. It keeps one row per RustCord user:
 | -------- | ------------------------------------------------------------------- |
 | `k`      | SHA-256 of `rustcord-user:<Discord user ID>` (never the ID itself)  |
 | `joined` | when that user first showed up (the service's clock, Unix seconds)  |
-| `seen`   | their last hello (every 30 minutes while RustCord is open)          |
+| `seen`   | their last hello (every hour while RustCord is open)                |
 | `hidden` | "Show that I use RustCord" turned off                               |
 | `owner`  | SHA-256 of the secret of the RustCord that claimed the row          |
 
@@ -68,6 +68,6 @@ project create rustcord-registry --production-branch main --force` and `npx wran
 - **Free-plan size.** Every hello and lookup is a Functions request, and Cloudflare's free plan
   allows 100,000 a day for the whole account (the website's Functions share them); D1's allows
   100,000 row writes. Past the limit, Functions stop until 00:00 UTC. Each answer tells RustCord
-  how often to say hello (`HELLO_EVERY` in `registry.mjs`, 30 minutes): a user open all day sends
-  48 hellos, so roughly 1,500 all-day users fit, less their lookups. Raise it and redeploy to shed
+  how often to say hello (`HELLO_EVERY` in `registry.mjs`, an hour): a user open all day sends
+  24 hellos, so roughly 3,000 all-day users fit, less their lookups. Raise it and redeploy to shed
   load without a new RustCord; versions up to 0.4.51 ignore it and say hello every 5 minutes.

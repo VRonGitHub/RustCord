@@ -34,10 +34,11 @@ export const MAX_LOOKUP = 50;
 /**
  * Seconds between a RustCord's hellos (`every` in each answer). Every hello
  * and lookup is a Functions request, and the free plan allows 100,000 a day
- * for the whole Cloudflare account, the website's included: at 30 minutes a
- * RustCord open all day sends 48 hellos.
+ * for the whole Cloudflare account, the website's included: at an hour a
+ * RustCord open all day sends 24 hellos. (At 30 minutes the day's requests ran
+ * out about two hours before midnight on 2026-12-26 and 2026-12-27.)
  */
-export const HELLO_EVERY = 1800;
+export const HELLO_EVERY = 3600;
 /** A row nobody has said hello for in this long may be claimed by another secret. */
 export const CLAIMABLE_AFTER = 30 * 86_400;
 /** What `afterHello` and `afterBye` answer when the row is someone else's. */
