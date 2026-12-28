@@ -318,7 +318,7 @@ Measured with RustCord 0.4.36 (release build) on Windows 11, logged in to a real
 | RAM, idle on Linux (0.4.54, measured by a user) | ~105 MB of its own, ~245 MB resident with the libraries it maps |
 | CPU, idle | **0.2–1 %** of one core |
 | Account on screen after start | **~0.35 s** |
-| Download (0.4.61) | **80 MB** on Windows (stored uncompressed, so antivirus programs see what it is), about 34 MB on Linux and 61 MB on macOS |
+| Download (0.4.62) | **80 MB** on Windows (stored uncompressed, so antivirus programs see what it is), about 34 MB on Linux and 61 MB on macOS |
 
 What 0.4.59 changed, measured in demo mode with 130 servers and messages arriving all the time
 (Windows 11, i5-8400, GTX 1060; CPU in percent of one core, memory as reserved):

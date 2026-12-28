@@ -903,9 +903,13 @@ where
                     let code = frame.map(|f| u16::from(f.code)).unwrap_or(1000);
                     // Discord's reason says which check failed (as for 4004).
                     log::info!("gateway: Discord closed the connection: {code} {reason}");
-                    if code == 4002 {
-                        // Discord couldn't take something RustCord sent: say what.
-                        log::warn!("gateway: last payloads sent before the 4002:");
+                    if matches!(code, 4003 | 4004) {
+                        crate::guard::log_trail();
+                    }
+                    if matches!(code, 4002..=4004) {
+                        // Discord couldn't take something RustCord sent, or
+                        // ended the login: say what went out before.
+                        log::warn!("gateway: last payloads sent before the {code}:");
                         // (The payloads themselves stay out of the log file:
                         // they can hold a custom status or a search.)
                         for (op, len, preview) in &st.recent {

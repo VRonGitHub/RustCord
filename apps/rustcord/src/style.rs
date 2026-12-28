@@ -2030,6 +2030,7 @@ fn thai(c: char) -> bool {
 }
 
 /// Hebrew and Arabic letters, marks, digits and presentation forms.
+#[cfg(any(windows, target_os = "macos"))]
 fn hebrew_or_arabic(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFE)
 }
@@ -2594,6 +2595,7 @@ mod tests {
     #[test]
     fn cjk_fonts_follow_the_language() {
         use super::{fallback_fonts, Cjk, Fallback};
+        #[cfg(not(target_os = "linux"))]
         let cjk = |language| fallback_fonts(language).into_iter().filter(|f| Cjk::of_font(f.key).is_some()).map(|f| f.key).collect::<Vec<_>>();
         let others = |fonts: &[Fallback]| fonts.iter().filter(|f| Cjk::of_font(f.key).is_none()).map(|f| f.key).collect::<Vec<_>>();
         // Only the CJK fonts move, and they stand together.

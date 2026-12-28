@@ -338,7 +338,7 @@ fn log_path(path: &str) -> &str {
 /// or a small number such as a settings type) as "…": invite and gift
 /// codes, tickets, keys. What follows a word that a code follows is "…"
 /// even when it looks like a word (a vanity invite).
-fn path_shape(path: &str) -> String {
+pub(crate) fn path_shape(path: &str) -> String {
     const BEFORE_A_CODE: [&str; 5] = ["invites", "invite", "gift-codes", "gifts", "templates"];
     fn part(p: &str) -> &str {
         let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
@@ -1273,6 +1273,7 @@ impl Http {
         }
         if !self.login.refused.swap(true, Relaxed) {
             log::warn!("http: Discord no longer takes this login; nothing more is sent with it");
+            guard::log_trail();
             if let Some(f) = self.login.on_refused.get() {
                 f();
             }
