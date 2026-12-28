@@ -1731,13 +1731,6 @@ impl Http {
         Ok(())
     }
 
-    /// Give (`add`) or take away a role.
-    pub async fn set_member_role(&self, guild: Id, user: Id, role: Id, add: bool) -> Result<()> {
-        let path = format!("/guilds/{guild}/members/{user}/roles/{role}");
-        self.request(if add { Method::PUT } else { Method::DELETE }, &path, None).await?;
-        Ok(())
-    }
-
     /// Edit a channel (name, topic, slowmode, NSFW…).
     pub async fn edit_channel(&self, channel: Id, patch: Value) -> Result<()> {
         self.request(Method::PATCH, &format!("/channels/{channel}"), Some(patch)).await?;

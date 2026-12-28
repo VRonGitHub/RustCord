@@ -967,9 +967,28 @@ impl RustCord {
         }
     }
 
+    /// The request that gives `user` a role (or takes it), as Discord's web
+    /// client makes it: all their roles go out, as they will be. (Where
+    /// RustCord doesn't know them all, the one alone: none may get lost.)
+    pub(super) fn role_request(&self, guild: Id, user: Id, role: Id, add: bool) -> (Method, String, Option<Value>) {
+        let linked = || self.store.guilds.get(&guild).is_some_and(|g| g.guild.roles.iter().any(|r| r.id == role && r.is_linked()));
+        if !add && linked() {
+            return (Method::POST, format!("/guilds/{guild}/roles/{role}/connections/unassign"), None);
+        }
+        match self.store.members.get(&(guild, user)) {
+            Some(m) => {
+                let others = m.roles.iter().filter(|r| **r != role);
+                let roles: Vec<String> = others.chain(add.then_some(&role)).map(Id::to_string).collect();
+                (Method::PATCH, format!("/guilds/{guild}/members/{user}"), Some(json!({ "roles": roles })))
+            }
+            None => (if add { Method::PUT } else { Method::DELETE }, format!("/guilds/{guild}/members/{user}/roles/{role}"), None),
+        }
+    }
+
     /// Give `user` a role (or take it), shown at once and put back if Discord
-    /// says no: the member menu's Roles rows.
+    /// says no: the member menu's Roles rows, a profile's roles.
     pub(crate) fn mod_set_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
+        let (method, path, body) = self.role_request(guild, user, role, add);
         // Shown at once; put back if Discord says no. (Only on a member
         // RustCord has: a made-up one with just this role would hide
         // their nick and other roles until Discord sends them.)
@@ -979,14 +998,13 @@ impl RustCord {
                 m.roles.push(role);
             }
         }
-        let method = if add { Method::PUT } else { Method::DELETE };
-        self.mod_send(Op::Role { guild, user, role, add }, method, format!("/guilds/{guild}/members/{user}/roles/{role}"), None, "");
+        self.mod_send(Op::Role { guild, user, role, add }, method, path, body, "");
     }
 
-    /// Whether the role hierarchy lets you hand out `role` (managed roles and
-    /// ones not below your highest never).
+    /// Whether the role hierarchy lets you hand out `role` (managed and linked
+    /// roles and ones not below your highest never).
     pub(crate) fn mod_can_give(&self, guild: Id, role: &discord::model::Role) -> bool {
-        role.id != guild && !role.managed && RoleRank::of(role) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
+        role.id != guild && !role.managed && !role.is_linked() && RoleRank::of(role) < self.store.my_top_role(guild) && self.store.has_perm(guild, permissions::MANAGE_ROLES)
     }
 
     /// Change someone's member object in the Members page's search results.

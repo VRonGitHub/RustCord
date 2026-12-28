@@ -1,6 +1,7 @@
 //! Who has a role: clicking its mention in a message opens the list beside
 //! it, as in Discord (web's `rolePopout`): the role's name and how many have
-//! it, the members RustCord knows by name, and "+N more" for the others.
+//! it, the members RustCord knows by name, and "+N more" for the others. In
+//! RustCord a click on a role in someone's profile opens it too.
 
 use super::{icon, paint_avatar};
 use crate::app::RustCord;
@@ -28,6 +29,8 @@ pub struct RolePopout {
     role: Option<Id>,
     /// The mention it was opened from.
     anchor: Rect,
+    /// Opened from a profile, which stays open with it.
+    pub(super) on_card: bool,
     /// The frame it opened (that click doesn't close it).
     opened: u64,
     /// Who RustCord knows to have it, by name; and when that was last worked
@@ -62,7 +65,7 @@ impl RustCord {
         if !self.api_busy(&counts_tag(guild)) {
             self.api(&counts_tag(guild), reqwest::Method::GET, format!("/guilds/{guild}/roles/member-counts"), None);
         }
-        self.role_popout = Some(RolePopout { guild, role, anchor, opened: self.ctx.cumulative_pass_nr(), people: Vec::new(), sorted: None });
+        self.role_popout = Some(RolePopout { guild, role, anchor, on_card: false, opened: self.ctx.cumulative_pass_nr(), people: Vec::new(), sorted: None });
     }
 
     /// Who has it, by name: everyone RustCord knows, and Discord's answer
@@ -108,6 +111,10 @@ impl RustCord {
             .fixed_pos(pos2(p.anchor.right() + 8.0, p.anchor.top()))
             .constrain_to(ctx.screen_rect().shrink(10.0))
             .show(ctx, |ui| {
+                // (Over the profile it was opened from.)
+                if frame <= p.opened + 1 {
+                    ui.ctx().move_to_top(ui.layer_id());
+                }
                 Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).shadow(super::popups::popup_shadow()).show(ui, |ui| {
                     ui.set_width(W);
                     ui.set_max_height(room);
@@ -157,9 +164,15 @@ impl RustCord {
         let away = area.response.clicked_elsewhere() && frame > p.opened + 1;
         if !away && !ctx.input(|i| i.key_pressed(Key::Escape)) {
             let guild = p.guild;
-            self.role_popout = Some(p);
-            if let Some((user, row)) = open {
-                self.open_profile(user, Some(guild), pos2(area.response.rect.right() + 8.0, row.top()));
+            // (One in the list has the card's place from here on.)
+            p.on_card &= open.is_none();
+            // From the big profile, someone in the list opens as big.
+            let full = open.is_some() && self.full_profile.is_some();
+            self.role_popout = Some(p).filter(|_| !full);
+            match open {
+                Some((user, _)) if full => self.open_full_profile(user, Some(guild)),
+                Some((user, row)) => self.open_profile(user, Some(guild), pos2(area.response.rect.right() + 8.0, row.top())),
+                None => {}
             }
             if let Some((user, at)) = menu {
                 self.open_member_menu(guild, user, at);

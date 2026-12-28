@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::sync::{atomic::Ordering::Relaxed, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// How long a message stays up.
-const FOR: u64 = 24 * 3600;
+/// How long a message can stay up, as the page offers it; any other time can be typed.
+pub const TIMES: [&str; 6] = ["15 minutes", "30 minutes", "1 hour", "3 hours", "8 hours", "24 hours"];
 /// How long `gh` gets, and then the website, before the page says something went wrong.
 const GH: Duration = Duration::from_secs(60);
 const SITE: Duration = Duration::from_secs(8 * 60);
@@ -30,10 +30,18 @@ pub enum Progress {
     Failed(String),
 }
 
+/// How long a message stays up, in seconds, from what was picked or typed. None for what isn't
+/// a time, or one too short or too long.
+pub fn stay(typed: &str) -> Option<u64> {
+    crate::time_query::seconds(typed).filter(|s| (super::SHORTEST..=super::LONGEST).contains(s))
+}
+
 /// Settings → Team Messages.
 #[derive(Default)]
 pub struct Desk {
     pub draft: String,
+    /// How long it stays up is typed, not one of [`TIMES`].
+    pub custom: bool,
     /// "Send this to everyone?" is up.
     pub confirm: bool,
     progress: Arc<Mutex<Progress>>,
@@ -44,13 +52,14 @@ impl Desk {
         self.progress.lock().map(|p| p.clone()).unwrap_or_default()
     }
 
-    /// Send `text` to everyone; without one, take the last message back.
-    pub fn send(&self, text: &str, mailbox: &Mailbox, ctx: &egui::Context) {
+    /// Send `text` to everyone, to stay up for `stay` seconds; without a text, take the last
+    /// message back.
+    pub fn send(&self, text: &str, stay: u64, mailbox: &Mailbox, ctx: &egui::Context) {
         let last = mailbox.newest();
         // (Later than the last one, whatever the clock says, or nobody would take it in.)
         let sent = now().max(mailbox.seen.load(Relaxed) + 1);
         // (A message taken back stays taken back until it would have ended.)
-        let until = if text.is_empty() { last.map_or(sent, |m| m.until) } else { sent + FOR };
+        let until = if text.is_empty() { last.map_or(sent, |m| m.until) } else { sent + stay };
         let (text, mailbox, progress, ctx) = (text.to_string(), mailbox.clone(), self.progress.clone(), ctx.clone());
         let set = move |to| {
             if let Ok(mut p) = progress.lock() {
@@ -151,4 +160,22 @@ fn publish(inputs: &str) -> Result<(), String> {
         let _ = stderr.take(2000).read_to_string(&mut why);
     }
     Err(format!("GitHub said no: {}", why.lines().next().unwrap_or("no reason given")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_stays_up_from_ten_minutes_to_a_week() {
+        // Everything the page offers is one it can send.
+        for time in TIMES {
+            assert!(stay(time).is_some(), "{time}");
+        }
+        assert_eq!(stay("10 minutes"), Some(600));
+        assert_eq!(stay("7 days"), Some(super::super::LONGEST));
+        for no in ["9 minutes", "8 days", "1 month", "0 hours", "", "later"] {
+            assert_eq!(stay(no), None, "{no:?}");
+        }
+    }
 }

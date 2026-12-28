@@ -2,15 +2,16 @@
 //! place of Discord's notices, and, on the PC that can send one, Settings → Team Messages.
 
 use super::button::{Alert, Button};
+use super::select::{self, Select};
 use super::settings::{heading, note, subheading};
 use super::voice_notice::{notice_dismiss, notice_row, HEIGHT};
 use crate::app::{RustCord, Screen};
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, medium, Theme};
-use crate::team_message::send::Progress;
+use crate::team_message::send::{stay, Progress, TIMES};
 use crate::team_message::{check, now, Refused, MAX_CHARS};
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::{self, pos2, Align, Color32, FontId, Frame, Margin, Order, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Frame, Layout, Margin, Order, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
 
 /// The orange of RustCord's logo.
 const ORANGE: Color32 = Color32::from_rgb(0xf7, 0x4c, 0x00);
@@ -44,6 +45,11 @@ fn bar(ctx: &egui::Context, t: &Theme, text: &str) -> bool {
         .inner
 }
 
+/// A moment (seconds since 1970) as the page writes it.
+fn when(at: u64) -> String {
+    crate::dates::local(at as i64).map(|d| crate::dates::format(&d, crate::dates::Format::DateTime)).unwrap_or_default()
+}
+
 impl RustCord {
     /// The bar, while there's a message you haven't closed and room for it: with `free`, no
     /// other notice is up. Whether it showed.
@@ -72,13 +78,61 @@ impl RustCord {
             self.prefs.team_message_closed = m.sent;
             self.save_prefs();
         }
+        // (Gone when its time is up, not with the next thing that moves.)
+        ctx.request_repaint_after(std::time::Duration::from_secs(m.until.saturating_sub(now()) + 1));
         true
+    }
+
+    /// "Show it for": a time from the list, or one typed after "Custom". How long that is, in
+    /// seconds; None while it isn't a time a message can have.
+    fn team_message_time(&mut self, ui: &mut Ui, t: &Theme) -> Option<u64> {
+        let chosen = &mut self.prefs.team_message_for;
+        let before = chosen.clone();
+        // (Remembered: "1 hour" typed on the way to "1 hour 30 minutes" is still typed.)
+        let custom = self.team_desk.custom || !TIMES.contains(&chosen.as_str());
+        // (As high as the dropdown, for the words to be in line with it.)
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.label(RichText::new(tr("Show it for")).size(16.0).color(t.text_normal));
+            let shown = if custom { tr("Custom") } else { tr(chosen) }.to_string();
+            Select::from_id_salt("team_message_for").width(180.0).height(280.0).selected_text(shown).show_ui(ui, |ui| {
+                for time in TIMES {
+                    if select::option(ui, !custom && *chosen == time, tr(time)).clicked() {
+                        *chosen = time.into();
+                        self.team_desk.custom = false;
+                    }
+                }
+                if select::option(ui, custom, tr("Custom")).clicked() && !custom {
+                    chosen.clear();
+                    self.team_desk.custom = true;
+                    ui.memory_mut(|m| m.request_focus(egui::Id::new("team_message_time")));
+                }
+            });
+            if custom {
+                let field = Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(12.0, 9.0));
+                field.show(ui, |ui| {
+                    let edit = TextEdit::singleline(chosen).id(egui::Id::new("team_message_time")).frame(false).margin(Margin::ZERO).desired_width(170.0).char_limit(40);
+                    ui.add(edit.hint_text(RichText::new(tr("2 hours 30 minutes")).color(t.text_muted)).font(FontId::proportional(16.0)).text_color(t.text_normal));
+                });
+            }
+        });
+        let time = stay(chosen);
+        let (under, color) = match time {
+            Some(s) => (trf("Until {time}", &[("time", &when(now() + s))]), t.text_muted),
+            None if chosen.trim().is_empty() => (tr("Type how long, like 45 minutes or 2 hours 30 minutes.").into(), t.text_muted),
+            None => (tr("That can't be used: type something from 10 minutes to a week, like 45 minutes or 2 days.").into(), t.danger),
+        };
+        ui.label(RichText::new(under).size(13.0).color(color));
+        if *chosen != before {
+            self.save_prefs();
+        }
+        time
     }
 
     /// Settings → Team Messages, on the PC that has the key.
     pub(super) fn team_messages_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Team Messages");
-        note(ui, t, "An orange bar at the top of everyone's RustCord, for a day or until they close it. Plain text only: no links, no emoji.");
+        note(ui, t, "An orange bar at the top of everyone's RustCord, until its time is up or they close it. Plain text only: no links, no emoji.");
         let progress = self.team_desk.progress();
         let sending = progress == Progress::Sending;
 
@@ -98,9 +152,11 @@ impl RustCord {
         };
         ui.label(RichText::new(under).size(13.0).color(color));
         ui.add_space(12.0);
+        let time = self.team_message_time(ui, t);
+        ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            self.team_desk.confirm |= Button::primary("Send").enabled(refused.is_none() && !sending).show(ui, t).clicked();
+            self.team_desk.confirm |= Button::primary("Send").enabled(refused.is_none() && time.is_some() && !sending).show(ui, t).clicked();
             if Button::secondary("Test").enabled(refused.is_none()).show(ui, t).on_hover_text(tr("Shows the bar here, and to nobody else")).clicked() {
                 self.team_test = Some(text.clone());
                 self.settings_open = false;
@@ -122,19 +178,20 @@ impl RustCord {
             ui.add_space(20.0);
             subheading(ui, t, "Up now");
             ui.add(egui::Label::new(RichText::new(&m.text).size(15.0).color(t.text_normal)).wrap());
-            let until = crate::dates::local(m.until as i64).map(|d| crate::dates::format(&d, crate::dates::Format::DateTime)).unwrap_or_default();
-            ui.label(RichText::new(trf("Until {time}", &[("time", &until)])).size(13.0).color(t.text_muted));
+            ui.label(RichText::new(trf("Until {time}", &[("time", &when(m.until))])).size(13.0).color(t.text_muted));
             ui.add_space(8.0);
             if Button::secondary("Take Back").enabled(!sending).show(ui, t).clicked() {
-                self.team_desk.send("", &self.team_messages, ui.ctx());
+                self.team_desk.send("", 0, &self.team_messages, ui.ctx());
             }
         }
 
         if self.team_desk.confirm {
-            let alert = Alert::new("team_message_send", tr("Send this to everyone?"), Button::primary("Send")).order(Order::Tooltip).subtitle(&text);
+            let ends = time.map(|s| trf("Until {time}", &[("time", &when(now() + s))])).unwrap_or_default();
+            let whole = format!("{text}\n\n{ends}");
+            let alert = Alert::new("team_message_send", tr("Send this to everyone?"), Button::primary("Send")).order(Order::Tooltip).subtitle(&whole);
             let answer = alert.show(ui.ctx(), t, |_| {});
-            if answer.confirm && refused.is_none() {
-                self.team_desk.send(&text, &self.team_messages, ui.ctx());
+            if let Some(time) = time.filter(|_| answer.confirm && refused.is_none()) {
+                self.team_desk.send(&text, time, &self.team_messages, ui.ctx());
             }
             if answer.confirm || answer.cancel {
                 self.team_desk.confirm = false;

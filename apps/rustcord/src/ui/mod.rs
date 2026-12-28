@@ -90,6 +90,8 @@ mod message_box;
 mod system_lines;
 pub mod emoji_popout;
 pub mod role_popout;
+pub mod profile_roles;
+mod marquee;
 pub mod command_media;
 pub mod expression_favorites;
 mod gif_star;
@@ -805,6 +807,7 @@ impl RustCord {
         self.sound_dialog_ui(ctx);
         self.emoji_popout_ui(ctx);
         self.role_popout_ui(ctx);
+        self.add_role_ui(ctx);
         self.command_media_tidy(ctx);
         self.super_reaction_dialogs_ui(ctx);
         self.server_dialog_ui(ctx);

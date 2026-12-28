@@ -482,6 +482,32 @@ fn amounts(t: &[&str]) -> Option<Vec<(f64, Unit)>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// A length of time as it's typed ("45 minutes", "2h 30m", "1h30m", "a day"), in seconds.
+pub fn seconds(typed: &str) -> Option<u64> {
+    // ("1h30m" is two amounts.)
+    let mut spaced = String::new();
+    for c in typed.to_lowercase().chars() {
+        if c.is_ascii_digit() && spaced.ends_with(char::is_alphabetic) {
+            spaced.push(' ');
+        }
+        spaced.push(c);
+    }
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let length = |(n, u): (f64, Unit)| {
+        n * match u {
+            Unit::Second => 1.0,
+            Unit::Minute => 60.0,
+            Unit::Hour => 3600.0,
+            Unit::Day => 86_400.0,
+            Unit::Week => 604_800.0,
+            Unit::Month => 2_592_000.0,
+            Unit::Year => 31_536_000.0,
+        }
+    };
+    let total: f64 = amounts(&words)?.into_iter().map(length).sum();
+    (total.is_finite() && total >= 0.0).then(|| total.round() as u64)
+}
+
 /// "in 3 days", "2 hours ago", "a week from now", "next month"…
 fn relative(t: &[&str], now: NaiveDateTime) -> Option<Parsed> {
     let (amounts, sign) = match t {
@@ -628,6 +654,26 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn a_length_of_time_as_people_type_it() {
+        for (typed, seconds) in [
+            ("45 minutes", 2700),
+            ("1 hour", 3600),
+            ("2 hours 30 minutes", 9000),
+            ("2 Hours and 30 mins", 9000),
+            ("1h30m", 5400),
+            ("90min", 5400),
+            ("a day", 86_400),
+            ("1.5 hours", 5400),
+            ("1 week", 604_800),
+        ] {
+            assert_eq!(super::seconds(typed), Some(seconds), "{typed}");
+        }
+        for nothing in ["", "  ", "45", "soon", "minutes", "1 hour or so"] {
+            assert_eq!(super::seconds(nothing), None, "{nothing:?}");
+        }
     }
 
     #[test]

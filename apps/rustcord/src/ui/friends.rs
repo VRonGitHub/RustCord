@@ -1130,9 +1130,14 @@ impl RustCord {
             egui::Image::new(url.as_str()).rounding(4.0).paint_at(ui, r);
             text_right = r.left() - 8.0;
         }
-        let p = ui.painter_at(Rect::from_min_max(header.min, pos2(text_right, header.bottom())));
+        // What they're doing goes through the card where it's too long, its
+        // lines together.
+        let line = |ui: &Ui, x: std::ops::RangeInclusive<f32>, y: f32, text: &str, font: FontId, color: Color32| {
+            super::marquee::paint(ui, egui::Id::new(("active_now", g.user.0, &g.act.name)), Rect::from_x_y_ranges(x, y - 10.0..=y + 10.0), text, font, color);
+        };
         let x = av.right() + 12.0;
-        super::paint_text_emoji(ui, &p, pos2(x, header.top() + 25.0), &name, bold_font(16.0), t.header_primary);
+        let shown = super::elide_text_emoji(ui, &name, &bold_font(16.0), text_right - x);
+        super::paint_text_emoji(ui, ui.painter(), pos2(x, header.top() + 25.0), &shown, bold_font(16.0), t.header_primary);
         let sub = match (g.act.kind, start) {
             (2, _) => crate::i18n::trf("Listening to {name}", &[("name", &g.act.name)]),
             (3, _) => crate::i18n::trf("Watching {name}", &[("name", &g.act.name)]),
@@ -1140,7 +1145,7 @@ impl RustCord {
             (_, Some(s)) => format!("{} – {}", g.act.name, ago(now - s)),
             _ => g.act.name.clone(),
         };
-        p.text(pos2(x, header.top() + 45.0), Align2::LEFT_CENTER, sub, FontId::proportional(14.0), t.text_muted);
+        line(ui, x..=text_right, header.top() + 45.0, &sub, FontId::proportional(14.0), t.text_muted);
 
         // Body: art, then what they're doing.
         let body = Rect::from_min_max(pos2(rect.left() + 1.0, header.bottom()), pos2(rect.right() - 1.0, rect.bottom() - 1.0));
@@ -1153,17 +1158,18 @@ impl RustCord {
             }
         }
         let party = if rich { 0 } else { g.party.len().min(3) };
-        let p = ui.painter_at(Rect::from_min_max(body.min, pos2(body.right() - 16.0 - party as f32 * 22.0 - 8.0, body.bottom())));
+        let p = ui.painter();
         let x = art.right() + 12.0;
+        let across = x..=body.right() - 16.0 - party as f32 * 22.0 - 8.0;
         let mut y = art.top() + 9.0;
         let title = if rich { g.act.details.clone().unwrap_or_else(|| g.act.name.clone()) } else { g.act.name.clone() };
-        super::paint_text_emoji(ui, &p, pos2(x, y), &title, bold_font(14.0), t.header_primary);
+        line(ui, across.clone(), y, &title, bold_font(14.0), t.header_primary);
         y += 17.0;
         let small = FontId::proportional(12.0);
         if rich {
             if g.act.state.is_some() {
                 let state = if listening { artists(&g.act) } else { g.act.state.clone().unwrap_or_default() };
-                super::paint_text_emoji(ui, &p, pos2(x, y), &state, small.clone(), t.text_muted);
+                line(ui, across, y, &state, small.clone(), t.text_muted);
                 y += 16.0;
             }
             if let (true, Some(s)) = (timer, start) {

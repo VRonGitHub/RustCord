@@ -1674,7 +1674,8 @@ impl RustCord {
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
-                self.ss_send(st, Pending::RemoveRoleMember(role, user), Method::DELETE, format!("/guilds/{g}/members/{user}/roles/{role}"), None);
+                let (method, path, body) = self.role_request(g, user, role, false);
+                self.ss_send(st, Pending::RemoveRoleMember(role, user), method, path, body);
             }
             Act::UploadEmoji => {
                 let Some(g) = guild else { return };

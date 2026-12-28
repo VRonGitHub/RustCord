@@ -708,6 +708,8 @@ pub struct RustCord {
     pub emoji_popout: Option<crate::ui::emoji_popout::EmojiPopout>,
     /// Who has a role, beside its mention.
     pub role_popout: Option<crate::ui::role_popout::RolePopout>,
+    /// The window under a profile's +, for one more role.
+    pub add_role: Option<crate::ui::profile_roles::AddRole>,
     /// When Discord was last asked who has a role (server, role).
     pub role_members_asked: HashMap<(Id, Id), Instant>,
     /// Server name dropdown: (server, frame it opened).
@@ -1364,6 +1366,7 @@ impl RustCord {
             sound_files: Vec::new(),
             emoji_popout: None,
             role_popout: None,
+            add_role: None,
             role_members_asked: HashMap::new(),
             server_menu: None,
             moderation: Default::default(),

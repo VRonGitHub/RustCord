@@ -134,8 +134,6 @@ pub enum Command {
     AckPins(Id),
     /// The server card behind a server tag.
     FetchGuildProfile(Id),
-    /// Give / take a role (then refresh that profile).
-    MemberRole { guild: Id, user: Id, role: Id, add: bool },
     EditChannel { channel: Id, patch: serde_json::Value },
     DeleteChannel(Id),
     CreateChannel { guild: Id, body: serde_json::Value },
@@ -1519,19 +1517,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Some(g) = &gateway {
                     let _ = g.send(GatewayCommand::Send(guild_subscription(guild)));
                 }
-            }
-            Command::MemberRole { guild, user, role, add } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    match http.set_member_role(guild, user, role, add).await {
-                        Ok(()) => {
-                            let ask = discord::http::ProfilePlace::Card.asks(false, false);
-                            let result = http.user_profile(user, Some(guild), ask).await.map_err(|e| format!("{e:#}"));
-                            em.emit(Event::Profile { user, guild: Some(guild), result });
-                        }
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't change the role: {e}", &[("e", &format!("{e:#}"))]))),
-                    }
-                });
             }
             Command::EditChannel { channel, patch } => {
                 let (http, em) = (http.clone(), em.clone());

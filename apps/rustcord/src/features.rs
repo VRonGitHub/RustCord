@@ -799,6 +799,9 @@ pub struct LocalPrefs {
     pub team_messages: bool,
     pub team_message_seen: u64,
     pub team_message_closed: u64,
+    /// Settings → Team Messages: how long the next one stays up, as it was
+    /// last picked or typed.
+    pub team_message_for: String,
     /// The emoji picker's skin tone: 0 none, 1 light … 5 dark.
     pub skin_tone: u8,
     /// Closing the window keeps RustCord running in the notification area:
@@ -1096,6 +1099,7 @@ impl Default for LocalPrefs {
             team_messages: true,
             team_message_seen: 0,
             team_message_closed: 0,
+            team_message_for: "1 hour".into(),
             skin_tone: 0,
             minimize_to_tray: true,
             windows_title_bar: None,

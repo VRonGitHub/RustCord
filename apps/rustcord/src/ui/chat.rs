@@ -227,6 +227,13 @@ fn older_wanted(ui: &Ui, ch: Id, cm: &crate::store::ChannelMessages, unseen: &dy
     true
 }
 
+/// How far below the top of a view `view` high a message `height` high goes
+/// when you jump to it (as in Discord web): in the middle, 8 px lower, but a
+/// tall one with its first line in sight, `edge` from the top.
+fn jump_offset(view: f32, height: f32, edge: f32) -> f32 {
+    ((view - height) / 2.0 + 8.0).max(edge)
+}
+
 fn message_scroll_area(ch: Id, follow_bottom: bool) -> ScrollArea {
     crate::ui::scroll::vertical()
         .id_salt(("messages", ch.0))
@@ -3699,7 +3706,7 @@ impl RustCord {
                     ui.add_space(16.0);
                     // (With unread messages not before you see the stand-ins.)
                     let near = if new_since.is_some() { -18.0 } else { 500.0 };
-                    if !cm.loading && cm.error.is_none() && viewport.top() < placeholder.height + near && older_wanted(ui, ch, cm, &|m| hidden(m) || folded(m).is_some()) {
+                    if !cm.loading && cm.error.is_none() && !jump_pending && viewport.top() < placeholder.height + near && older_wanted(ui, ch, cm, &|m| hidden(m) || folded(m).is_some()) {
                         actions.push(UiAction::LoadOlder(ch));
                     }
                 } else if cm.loaded && channel.kind == channel_kind::DM {
@@ -3746,6 +3753,7 @@ impl RustCord {
                 let jump: Option<(Id, f64, bool)> = ui.data(|d| d.get_temp(jump_id(ch)));
                 let now = ui.input(|i| i.time);
                 let mut jumped = false;
+                let mut jump_anchor: Option<(Id, f32)> = None;
                 // The message the group so far started with.
                 let mut group: Option<&Message> = None;
                 // The previous row's day, so each row's time is parsed and
@@ -3857,10 +3865,10 @@ impl RustCord {
                     }
                     let editing_this = editing.as_ref().is_some_and(|e| e.msg == m.id);
                     let jump_here = jump.is_some_and(|(id, at, done)| id == m.id && (!done || now - at < 2.0));
-                    if jump_here && jump.is_some_and(|(_, _, done)| !done) {
-                        let h = heights.get(&m.id).copied().unwrap_or(60.0);
-                        ui.scroll_to_rect(Rect::from_min_size(pos2(ui.max_rect().left(), origin + y), vec2(1.0, h)), Some(Align::Center));
-                        jumped = true;
+                    // The message jumped to is the one that stays put, for as
+                    // long as it's in sight.
+                    if jump_here && (jump_pending || (y >= viewport.top() && y < viewport.bottom())) {
+                        jump_anchor = Some((m.id, y));
                     }
                     if let Some(&h) = heights.get(&m.id).filter(|_| !editing_this && !jump_here) {
                         if y + h < near.top() || y > near.bottom() {
@@ -3888,6 +3896,8 @@ impl RustCord {
                         None => self.message_motion.borrow().arrival(m, now),
                     };
                     let start = ui.cursor().top();
+                    // Where the message itself starts, under the date line.
+                    let mut own_top = start;
                     let dated = new_day && day.is_some();
                     // Discord's "LL": "December 5, 2026".
                     let date = || crate::dates::cached_iso(&m.timestamp, Shown::Format(Format::LongDate));
@@ -3914,6 +3924,7 @@ impl RustCord {
                     } else {
                         if dated {
                             self.divider(ui, &date(), unread_here);
+                            own_top = ui.cursor().top();
                         }
                         self.message_row(ui, m, grouped, unread_here && !dated, me, prev_toolbar, editing, actions);
                         if toolbar {
@@ -3927,10 +3938,17 @@ impl RustCord {
                         visible.push(m.id);
                     }
                     if jump_here {
+                        if jump_pending {
+                            // (Only now is its height known.)
+                            let edge = if new_since.is_none() { 16.0 } else if post { 64.0 } else { 32.0 };
+                            let top = own_top - jump_offset(viewport.height(), ui.cursor().top() - own_top, edge);
+                            ui.scroll_to_rect(Rect::from_min_size(pos2(ui.max_rect().left(), top), vec2(1.0, viewport.height())), Some(Align::Center));
+                            jumped = true;
+                        }
                         // Discord's brief highlight on the message you jumped to.
                         let since = jump.filter(|j| j.2).map_or(0.0, |(_, at, _)| now - at);
                         let fade = (1.0 - since / 2.0).clamp(0.0, 1.0) as f32;
-                        let r = Rect::from_min_max(pos2(ui.max_rect().left(), start), pos2(ui.max_rect().right(), ui.cursor().top()));
+                        let r = Rect::from_min_max(pos2(ui.max_rect().left(), own_top), pos2(ui.max_rect().right(), ui.cursor().top()));
                         ui.painter().rect_filled(r, 0.0, t.accent.gamma_multiply(0.18 * fade));
                         ui.ctx().request_repaint();
                     }
@@ -3963,7 +3981,7 @@ impl RustCord {
                     if placeholder.paint(ui, r.min, r.width(), t.text_normal, shine) && shine.is_some() && super::animating() {
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
                     }
-                    if !cm.loading && cm.error.is_none() && viewport.bottom() > r.top() - origin - 500.0 {
+                    if !cm.loading && cm.error.is_none() && !jump_pending && viewport.bottom() > r.top() - origin - 500.0 {
                         actions.push(UiAction::LoadNewer(ch));
                     }
                 }
@@ -4045,17 +4063,19 @@ impl RustCord {
                         }
                     }
                 }
-                if shift.abs() > 0.5 && !at_bottom && jump.is_none() && restoring.is_none() {
+                if shift.abs() > 0.5 && !at_bottom && !jump_pending && restoring.is_none() {
                     keep_place = shift;
                 }
-                if let Some(a) = new_anchor {
+                if let Some(a) = jump_anchor.or(new_anchor) {
                     ui.data_mut(|d| d.insert_temp(anchor_id, a));
                 }
                 // Scrolled up to (or past) the NEW line: the bar has done its job.
                 if line_at.is_some_and(|y| y >= viewport.top() + 34.0) && !at_bottom && new_since.is_some_and(|n| n.bar) {
                     actions.push(UiAction::HideNewBar(ch));
                 }
-                if jump.is_some_and(|(_, at, done)| done && now - at >= 2.0) {
+                // (Not there to jump to, hidden by a filter: the chat follows
+                // its bottom again.)
+                if jump.is_some_and(|(_, at, done)| done && now - at >= 2.0) || (jump_pending && !jumped && cm.loaded) {
                     ui.data_mut(|d| d.remove::<(Id, f64, bool)>(jump_id(ch)));
                 } else if jumped {
                     // Scroll once: later frames only fade the highlight.
@@ -9089,6 +9109,18 @@ mod tests {
             assert!(text >= 0.0);
         }
         assert_eq!(super::compact_text_room(90.0), 66.0);
+    }
+
+    #[test]
+    fn a_jump_lands_in_the_middle_with_the_first_line_in_sight() {
+        // As Discord's website: `min(top - view / 2 + height / 2 - 8, top - edge)`.
+        assert_eq!(jump_offset(600.0, 40.0, 16.0), 288.0);
+        assert_eq!(jump_offset(600.0, 400.0, 16.0), 108.0);
+        // As high as the view, and higher: its first line stays in sight.
+        for height in [590.0, 600.0, 2_000.0] {
+            assert_eq!(jump_offset(600.0, height, 16.0), 16.0, "{height}");
+            assert_eq!(jump_offset(600.0, height, 32.0), 32.0, "{height}");
+        }
     }
 
     #[test]

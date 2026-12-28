@@ -94,7 +94,7 @@ fn user(id: u64) -> Value {
     };
     // Server tags (the chip after the name).
     let tag = match id {
-        ME | FERRIS => Some((G_RUST, "RUST")),
+        ME | FERRIS | CLIPPY => Some((G_RUST, "RUST")),
         CORRO => Some((G_VEN, "VEN")),
         _ => None,
     };
@@ -187,10 +187,28 @@ fn more_badges_than_fit() -> Value {
 
 /// Coloured roles: (Rust Lounge id, Vencord Refugees id, name, colour, position, role icon)
 const ROLES: &[(u64, u64, &str, u32, i32, Option<&str>)] = &[
-    (17, 25, "Crab", 0xE8590C, 4, Some("🦀")),
-    (18, 26, "Paperclip", 0xFEE75C, 3, Some("📎")),
-    (19, 27, "Unsafe", 0xEB459E, 2, None),
-    (40, 41, "Bots", 0x57F287, 1, None),
+    (17, 25, "Crab", 0xE8590C, 24, Some("🦀")),
+    (18, 26, "Paperclip", 0xFEE75C, 23, Some("📎")),
+    (19, 27, "Unsafe", 0xEB459E, 22, None),
+    (40, 41, "Bots", 0x57F287, 21, None),
+];
+
+/// Rust Lounge's other roles, below those: (id, name, colour). Ferris has the
+/// first ten, more than a small profile card shows; nobody has the rest.
+const MORE_ROLES: &[(u64, &str, u32)] = &[
+    (201, "Borrow Checker", 0x5865F2),
+    (202, "Lifetime Member", 0x1ABC9C),
+    (203, "Nightly", 0x9B59B6),
+    (204, "Macro Wizard", 0xE91E63),
+    (205, "Async", 0x3498DB),
+    (206, "no_std", 0),
+    (207, "Release Train", 0xF1C40F),
+    (208, "Miri Runner", 0x95A5A6),
+    (209, "Documentation Team", 0x2ECC71),
+    (210, "Here Since the 2015 Edition", 0xE67E22),
+    (211, "Embedded", 0x11806A),
+    (212, "Helper", 0x57F287),
+    (213, "Event Winner", 0xFEE75C),
 ];
 
 fn roles_json(guild: u64) -> Value {
@@ -199,6 +217,9 @@ fn roles_json(guild: u64) -> Value {
     for (rust, ven, name, color, pos, emoji) in ROLES {
         let id = if guild == G_RUST { rust } else { ven };
         roles.push(json!({ "id": id.to_string(), "name": name, "color": color, "position": pos, "permissions": "0", "unicode_emoji": emoji }));
+    }
+    if guild == G_RUST {
+        roles.extend(MORE_ROLES.iter().zip(1..).map(|((id, name, color), n)| json!({ "id": id.to_string(), "name": name, "color": color, "position": 20 - n, "permissions": "0" })));
     }
     Value::Array(roles)
 }
@@ -212,7 +233,11 @@ fn member_roles(author: u64, guild: u64) -> Vec<String> {
         _ => return Vec::new(),
     };
     let (rust, ven, ..) = ROLES[index];
-    vec![if guild == G_RUST { rust } else { ven }.to_string()]
+    let mut roles = vec![if guild == G_RUST { rust } else { ven }.to_string()];
+    if author == FERRIS && guild == G_RUST {
+        roles.extend(MORE_ROLES[..10].iter().map(|(id, ..)| id.to_string()));
+    }
+    roles
 }
 
 /// Starting reactions on some scripted messages.
@@ -960,7 +985,7 @@ fn demo_ready() -> Value {
         ],
         "presences": [
             { "user": { "id": FERRIS.to_string() }, "status": "online", "activities": [
-                { "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } } ] },
+                { "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }, ferris_song() ] },
             { "user": { "id": CLIPPY.to_string() }, "status": "idle", "activities": [
                 { "type": 0, "name": "Visual Studio Code" }, clippy_spotify() ] },
             { "user": { "id": CORRO.to_string() }, "status": "dnd", "activities": [corro_game()] },
@@ -996,7 +1021,7 @@ fn member_list(guild: u64) -> Value {
     let role = |i: usize| (if guild == G_RUST { ROLES[i].0 } else { ROLES[i].1 }).to_string();
     let items = json!([
         group(role(0), 1),
-        member(FERRIS, "online", json!([{ "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }])),
+        member(FERRIS, "online", json!([{ "type": 4, "name": "Custom Status", "state": "rewriting it in Rust", "emoji": { "name": "🦀" } }, ferris_song()])),
         group(role(1), 1),
         member(CLIPPY, "idle", json!([{ "type": 0, "name": "Visual Studio Code" }, clippy_spotify()])),
         group(role(2), 1),
@@ -1128,6 +1153,13 @@ fn clippy_spotify() -> Value {
         "sync_id": "4cOdK2wGLETKBW3PvgPWqT", "party": { "id": format!("spotify:{CLIPPY}") },
         "timestamps": { "start": start, "end": start + 213_000 },
         "assets": { "large_image": "spotify:ab67616d0000b2735755e164993798e0c9ef7d7a", "large_text": "Whenever You Need Somebody" } })
+}
+
+/// Ferris' music: every line of it is too long for its card.
+fn ferris_song() -> Value {
+    let start = crate::app::now_ms() - 95_000;
+    json!({ "type": 2, "name": "YouTube Music on the Kitchen Radio", "details": "The Crab Who Borrowed Everything and Gave It All Back Before the Scope Ended",
+        "state": "Ferris and the Lifetimes, The Borrow Checkers, Clippy", "timestamps": { "start": start, "end": start + 421_000 } })
 }
 
 /// Corro's game, 25 minutes in, two of four in the party (the party their
@@ -1875,8 +1907,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             Command::RequestMembers { .. } | Command::SearchMembers { .. } => {}
             Command::StreamCreate { .. } | Command::StreamWatch(_) | Command::StreamDelete(_) | Command::StreamSetPaused { .. } | Command::StreamStills { .. } => {}
             Command::GoLiveConnect { .. } | Command::WatchConnect { .. } => {}
-            Command::MemberRole { .. }
-            | Command::EditChannel { .. }
+            Command::EditChannel { .. }
             | Command::DeleteChannel(_)
             | Command::CreateChannel { .. }
             | Command::GuildSettings { notify: None, .. }
@@ -2189,10 +2220,26 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::Api { tag, path, body: None, .. } if path.starts_with(&format!("/guilds/{G_RUST}/roles/")) && path.ends_with("/member-ids") => {
                 sleep(Duration::from_millis(400)).await;
-                em.emit(Event::Api { tag, result: Ok(json!([FERRIS.to_string()])) });
+                let role = path.split('/').nth(4).unwrap_or_default();
+                let with: Vec<String> = [FERRIS, CLIPPY, CORRO, BOT].into_iter().filter(|u| member_roles(*u, G_RUST).iter().any(|r| r == role)).map(|u| u.to_string()).collect();
+                em.emit(Event::Api { tag, result: Ok(json!(with)) });
             }
             Command::Api { tag, path, .. } if path == format!("/guilds/{G_RUST}/roles/member-counts") => {
-                em.emit(Event::Api { tag, result: Ok(json!({ "17": 1, "18": 1, "19": 1, "40": 1 })) });
+                let mut counts = serde_json::Map::new();
+                for role in [FERRIS, CLIPPY, CORRO, BOT].into_iter().flat_map(|u| member_roles(u, G_RUST)) {
+                    let n = counts.get(&role).and_then(Value::as_u64).unwrap_or(0);
+                    counts.insert(role, json!(n + 1));
+                }
+                em.emit(Event::Api { tag, result: Ok(Value::Object(counts)) });
+            }
+            // Someone's roles, changed from their profile or their menu:
+            // answered, and echoed by the "gateway".
+            Command::Api { tag, method, path, body: Some(body) } if method == reqwest::Method::PATCH && path.starts_with(&format!("/guilds/{G_RUST}/members/")) && body.get("roles").is_some() => {
+                let id: u64 = path.rsplit('/').next().and_then(|id| id.parse().ok()).unwrap_or_default();
+                let member = json!({ "guild_id": G_RUST.to_string(), "user": user(id), "roles": body["roles"], "joined_at": iso(crate::app::now_ms() - 400 * 86_400_000) });
+                sleep(Duration::from_millis(200)).await;
+                em.emit(Event::Api { tag, result: Ok(member.clone()) });
+                dispatch(&em, "GUILD_MEMBER_UPDATE", member);
             }
             // #general's Integrations page: two webhooks and a followed channel.
             Command::Api { tag, path, body: None, .. } if path == format!("/channels/{C_GENERAL}/webhooks") => {

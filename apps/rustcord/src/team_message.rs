@@ -31,7 +31,9 @@ const KEY: [u8; 32] = [
 
 /// The longest message, in characters.
 pub const MAX_CHARS: usize = 280;
-/// The longest a message stays up, in seconds.
+/// The shortest and the longest a message stays up, in seconds. (RustCords look for one every
+/// five minutes: a shorter one would be over before many had it.)
+pub const SHORTEST: u64 = 10 * 60;
 pub const LONGEST: u64 = 7 * 24 * 3600;
 /// How far ahead of this PC's clock a message may be dated: clocks differ. (Not at all would
 /// hide messages where the clock is slow; without a limit, one dated far ahead would keep

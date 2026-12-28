@@ -1122,18 +1122,22 @@ impl RoleColors {
     }
 }
 
-/// A role's `tags`: only whether it's the server's booster role, which Discord
-/// marks with a `premium_subscriber` key that is present and null.
+/// A role's `tags`: only whether it's the server's booster role or a linked
+/// role (one people get by connecting an account), which Discord marks with a
+/// `premium_subscriber` / `guild_connections` key that is present and null.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoleTags {
     pub premium_subscriber: bool,
+    pub guild_connections: bool,
 }
 
 impl Serialize for RoleTags {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut m = serde_json::Map::new();
-        if self.premium_subscriber {
-            m.insert("premium_subscriber".into(), Value::Null);
+        for (key, on) in [("premium_subscriber", self.premium_subscriber), ("guild_connections", self.guild_connections)] {
+            if on {
+                m.insert(key.into(), Value::Null);
+            }
         }
         m.serialize(s)
     }
@@ -1142,7 +1146,7 @@ impl Serialize for RoleTags {
 impl<'de> Deserialize<'de> for RoleTags {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;
-        Ok(RoleTags { premium_subscriber: v.get("premium_subscriber").is_some() })
+        Ok(RoleTags { premium_subscriber: v.get("premium_subscriber").is_some(), guild_connections: v.get("guild_connections").is_some() })
     }
 }
 
@@ -1150,6 +1154,12 @@ impl Role {
     /// The role Discord gives to people boosting the server.
     pub fn is_booster_role(&self) -> bool {
         self.tags.is_some_and(|t| t.premium_subscriber)
+    }
+
+    /// A linked role: people get it by connecting an account, nobody can give
+    /// it to them.
+    pub fn is_linked(&self) -> bool {
+        self.tags.is_some_and(|t| t.guild_connections)
     }
 
     pub fn permission_bits(&self) -> u64 {
@@ -2631,6 +2641,23 @@ mod poll_tests {
 #[cfg(test)]
 mod role_tests {
     use super::*;
+
+    #[test]
+    fn a_role_says_where_it_comes_from() {
+        // Discord marks them with a key that is present and null.
+        let role = |tags: Value| -> Role { serde_json::from_value(serde_json::json!({ "id": "1", "name": "r", "tags": tags })).unwrap() };
+        let linked = role(serde_json::json!({ "guild_connections": null }));
+        assert!(linked.is_linked() && !linked.is_booster_role());
+        let booster = role(serde_json::json!({ "premium_subscriber": null }));
+        assert!(booster.is_booster_role() && !booster.is_linked());
+        for plain in [serde_json::json!({}), Value::Null, serde_json::json!({ "bot_id": "9" })] {
+            let r = role(plain);
+            assert!(!r.is_linked() && !r.is_booster_role());
+        }
+        // And it's the same after RustCord has saved and read it again.
+        let again: Role = serde_json::from_value(serde_json::to_value(&linked).unwrap()).unwrap();
+        assert!(again.is_linked());
+    }
 
     #[test]
     fn role_styles_come_with_their_colours() {
