@@ -99,7 +99,7 @@
     "windowsNote": "管理者権限は不要です。インストーラーはコード署名されていないため、初回は SmartScreen の警告が出ることがあります：詳細情報 → 実行。",
     "macCard": "Apple Silicon と Intel",
     "macFormat": "ユニバーサル",
-    "macNote": "macOS 11 以降。RustCord は Apple の公証を受けていないため、初回起動をシステム設定 → プライバシーとセキュリティ → このまま開く で許可してください。Go Live、動画の添付、デスクトップ通知は macOS ではまだ使えません。",
+    "macNote": "macOS 11 以降。RustCord は Apple の公証を受けていないため、初回起動をシステム設定 → プライバシーとセキュリティ → このまま開く で許可してください。動画の添付とデスクトップ通知は macOS ではまだ使えません。",
     "linuxCard": "64 ビット、2022 年以降",
     "linuxArmCard": "64 ビット ARM、2022 年以降",
     "linuxNote": "Ubuntu 22.04、Debian 12、Fedora 36 など。ログインページには WebKitGTK 4.1 が必要です。",

@@ -99,7 +99,7 @@
     "windowsNote": "관리자 권한이 필요 없습니다. 설치 프로그램에 코드 서명이 되어 있지 않아 처음 실행할 때 SmartScreen 경고가 표시될 수 있습니다: 추가 정보 → 실행.",
     "macCard": "Apple Silicon 및 Intel",
     "macFormat": "유니버설",
-    "macNote": "macOS 11 이상. RustCord는 Apple의 공증을 받지 않았으므로, 처음 실행할 때 시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기에서 허용하세요. Go Live, 동영상 첨부, 데스크톱 알림은 아직 macOS에서 지원되지 않습니다.",
+    "macNote": "macOS 11 이상. RustCord는 Apple의 공증을 받지 않았으므로, 처음 실행할 때 시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기에서 허용하세요. 동영상 첨부와 데스크톱 알림은 아직 macOS에서 지원되지 않습니다.",
     "linuxCard": "64비트, 2022년 이후 배포판",
     "linuxArmCard": "64비트 ARM, 2022년 이후 배포판",
     "linuxNote": "Ubuntu 22.04, Debian 12, Fedora 36 등. 로그인 페이지에는 WebKitGTK 4.1이 필요합니다.",

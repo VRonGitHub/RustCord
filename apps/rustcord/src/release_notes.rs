@@ -32,26 +32,28 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.61",
-    date: (2026, 12, 27),
+    version: "0.4.62",
+    date: (2026, 12, 28),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Your ideas, built.", "Nearly everything asked for in the community server's event is in, and much more than fits here."),
-                ("A look of your own.", "Colours that move, your own background picture, fonts and app icons: Settings → Appearance."),
-                ("A command palette.", "Ctrl + Shift + P finds any setting, plugin, theme or action by its name."),
-                ("19 more plugins.", "Among them VolumeBooster, VoiceEffects, MessageFilter, ImageZoom and VcNarrator."),
-                ("More for pictures.", "Edit one before you send it, copy the text in it, or browse everything a chat has shared."),
+                ("Screen sharing on Macs.", "Share a window or your whole screen in calls, now on macOS too."),
+                ("Notifications you can answer.", "Reply, react or mark a message as read right from the Windows notification."),
+                ("Leave a stream, stay in the call.", "Stop Watching is one click away, and the mouse wheel zooms into a stream."),
+                ("Pick with the keyboard.", "Arrow keys and Enter choose emoji and stickers, and /gif and /sticker search for them."),
             ],
         },
         Section {
             kind: Kind::Improved,
-            changes: &[("Search, like on Discord.", "Each server and DM remembers its own search, and Enter searches right away.")],
+            changes: &[
+                ("Closer to Discord's website.", "Messages go out and chats load as on the website, which should mean fewer “suspicious activity” warnings."),
+                ("Search by user ID.", "Paste someone's ID into the search, and RustCord fills in their name."),
+            ],
         },
         Section {
             kind: Kind::Fixed,
-            changes: &[("Sound that went missing.", "Calls and videos find your speakers again after you unplug or switch them.")],
+            changes: &[("Headphones and microphones.", "Calls keep their sound when you connect or disconnect headphones.")],
         },
     ],
 };

@@ -99,7 +99,7 @@
     "windowsNote": "无需管理员权限。安装程序没有代码签名，因此首次运行时 SmartScreen 可能会发出警告：更多信息 → 仍要运行。",
     "macCard": "Apple Silicon 和 Intel",
     "macFormat": "通用",
-    "macNote": "macOS 11 或更高版本。RustCord 未经 Apple 公证：首次启动时请在系统设置 → 隐私与安全性 → 仍要打开中允许。Go Live、视频附件和桌面通知暂不支持 macOS。",
+    "macNote": "macOS 11 或更高版本。RustCord 未经 Apple 公证：首次启动时请在系统设置 → 隐私与安全性 → 仍要打开中允许。视频附件和桌面通知暂不支持 macOS。",
     "linuxCard": "64 位，2022 年或更新的发行版",
     "linuxArmCard": "64 位 ARM，2022 年或更新的发行版",
     "linuxNote": "例如 Ubuntu 22.04、Debian 12 或 Fedora 36。登录页面需要 WebKitGTK 4.1。",

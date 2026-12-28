@@ -449,11 +449,11 @@ impl<'a> Place<'a> {
                 }
                 Filter::Has => {
                     let api = known_value(&v, HAS);
-                    once(&mut q.has, api.ok_or_else(|| Cannot::Other(format!("has: can be {}.", HAS.map(|(t, _)| t).join(", "))))?);
+                    once(&mut q.has, api.ok_or_else(|| Cannot::Other(crate::i18n::tr("has: can be {}.").replace("{}", &HAS.map(|(t, _)| t).join(", "))))?);
                 }
                 Filter::Before | Filter::During | Filter::After => {
                     let today = today();
-                    let (first, after) = date_span(&v, today).ok_or_else(|| Cannot::Other(format!("\"{v}\" isn't a date. Dates look like {}.", today.format("%Y-%m-%d"))))?;
+                    let (first, after) = date_span(&v, today).ok_or_else(|| Cannot::Other(crate::i18n::trf("\"{v}\" isn't a date. Dates look like {today}.", &[("v", &v), ("today", &today.format("%Y-%m-%d"))])))?;
                     let (start, next) = (day_start(first), day_start(after));
                     // Several dates narrow it down, as on Discord.
                     let earlier = |a: Option<Id>, b: Option<Id>| a.into_iter().chain(b).min();

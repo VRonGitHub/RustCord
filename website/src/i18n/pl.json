@@ -99,7 +99,7 @@
     "windowsNote": "Nie wymaga uprawnień administratora. Instalator nie jest podpisany cyfrowo, więc za pierwszym razem SmartScreen może wyświetlić ostrzeżenie: Więcej informacji → Uruchom mimo to.",
     "macCard": "Apple Silicon i Intel",
     "macFormat": "uniwersalna",
-    "macNote": "macOS 11 lub nowszy. RustCord nie jest notaryzowany przez Apple: zezwól na pierwsze uruchomienie w Ustawienia systemowe → Prywatność i ochrona → Otwórz mimo to. Go Live, załączniki wideo i powiadomienia na pulpicie nie są jeszcze dostępne na macOS.",
+    "macNote": "macOS 11 lub nowszy. RustCord nie jest notaryzowany przez Apple: zezwól na pierwsze uruchomienie w Ustawienia systemowe → Prywatność i ochrona → Otwórz mimo to. Załączniki wideo i powiadomienia na pulpicie nie są jeszcze dostępne na macOS.",
     "linuxCard": "64-bitowy, z 2022 r. lub nowszy",
     "linuxArmCard": "64-bitowy ARM, z 2022 r. lub nowszy",
     "linuxNote": "Na przykład Ubuntu 22.04, Debian 12 lub Fedora 36. Strona logowania wymaga WebKitGTK 4.1.",

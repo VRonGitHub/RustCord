@@ -99,7 +99,7 @@
     "windowsNote": "Inga administratörsrättigheter behövs. Installationsprogrammet är inte kodsignerat, så SmartScreen kan varna första gången: Mer information → Kör ändå.",
     "macCard": "Apple Silicon och Intel",
     "macFormat": "universell",
-    "macNote": "macOS 11 eller senare. RustCord är inte notariserat av Apple: tillåt den första starten i Systeminställningar → Integritet och säkerhet → Öppna ändå. Go Live, videobilagor och skrivbordsaviseringar finns inte på macOS än.",
+    "macNote": "macOS 11 eller senare. RustCord är inte notariserat av Apple: tillåt den första starten i Systeminställningar → Integritet och säkerhet → Öppna ändå. Videobilagor och skrivbordsaviseringar finns inte på macOS än.",
     "linuxCard": "64-bitars, 2022 eller senare",
     "linuxArmCard": "64-bitars ARM, 2022 eller senare",
     "linuxNote": "Till exempel Ubuntu 22.04, Debian 12 eller Fedora 36. Inloggningssidan kräver WebKitGTK 4.1.",
