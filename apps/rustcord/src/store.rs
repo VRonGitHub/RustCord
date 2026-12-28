@@ -581,6 +581,11 @@ pub struct Store {
     closed_dms: HashMap<Id, Channel>,
     /// Known server members by (guild, user).
     pub members: HashMap<(Id, Id), MemberInfo>,
+    /// The ones last heard of before this session began: RustCord wasn't told
+    /// what changed about them since.
+    pub(crate) old_members: HashSet<(Id, Id)>,
+    /// Members' role changes that Discord hasn't answered yet.
+    pub(crate) role_changes: HashMap<(Id, Id), crate::role_changes::RoleChanges>,
     /// Who Discord said isn't in a server when asked by ID, as (guild, user).
     pub absent: HashSet<(Id, Id)>,
     /// When a member's timeout ends (unix seconds), by (guild, user), for
@@ -1026,6 +1031,10 @@ impl Store {
         self.friend_suggestions.clear();
         self.friend_suggestion_count = d["friend_suggestion_count"].as_u64().unwrap_or(0) as usize;
         self.my_member.clear();
+        // (Discord web forgets them; RustCord shows them till it hears anew.)
+        self.old_members = self.members.keys().copied().collect();
+        self.members_requested.clear();
+        self.absent.clear();
         self.join_requests.clear();
         self.join_request_guilds.clear();
         self.join_request_guilds_fetched = false;
@@ -1378,6 +1387,7 @@ impl Store {
         self.lurking.remove(&id);
         // Its members and member lists: kept for good before, a server left.
         self.members.retain(|(g, _), _| *g != id);
+        self.old_members.retain(|(g, _)| *g != id);
         self.members_requested.retain(|(g, _)| *g != id);
         self.absent.retain(|(g, _)| *g != id);
         self.member_lists.retain(|(g, _), _| *g != id);
@@ -1719,6 +1729,7 @@ impl Store {
         if let Some(g) = self.guilds.get_mut(&gid) {
             g.guild.roles.retain(|r| r.id != rid);
         }
+        self.drop_role(gid, rid);
     }
 
     pub fn member_update(&mut self, v: &Value) {
@@ -3227,7 +3238,7 @@ impl Store {
             self.users.entry(u.id).or_insert(u);
         }
         for (uid, info) in fresh_members {
-            self.members.insert((gid, uid), info);
+            self.keep_member(gid, uid, info);
         }
     }
 
@@ -3236,13 +3247,13 @@ impl Store {
         let Some(uid) = Id::from_value(&m["user"]["id"]).or_else(|| Id::from_value(&m["user_id"])) else { return };
         self.note_timeout(guild, uid, m);
         self.absent.remove(&(guild, uid));
-        self.members.insert((guild, uid), MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
+        self.keep_member(guild, uid, MemberInfo { nick: m["nick"].as_str().map(String::from), roles: ids(&m["roles"]), styles: member_styles(m) });
     }
 
     /// A fetched profile's member of `guild`: the newest RustCord has of them
     /// then (the gateway keeps it current from there).
     pub fn remember_profile_member(&mut self, guild: Id, user: Id, m: &discord::model::ProfileMember) {
-        self.members.insert((guild, user), MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
+        self.keep_member(guild, user, MemberInfo { nick: m.nick.clone(), roles: m.roles.clone(), styles: m.display_name_styles.clone() });
     }
 
     /// Keep a member object's timeout. One that doesn't mention it changes
@@ -3265,11 +3276,16 @@ impl Store {
         self.members.get(&(guild?, user))?.styles.as_ref()
     }
 
+    /// Whether RustCord has this session's word on a member.
+    pub fn knows_member(&self, guild: Id, user: Id) -> bool {
+        self.members.contains_key(&(guild, user)) && !self.old_members.contains(&(guild, user))
+    }
+
     /// Authors in a server's messages RustCord has no member info for yet.
     pub fn unknown_members(&self, guild: Id, msgs: &[Message]) -> Vec<Id> {
         let mut out: Vec<Id> = msgs
             .iter()
-            .filter(|m| m.member.is_none() && !m.author.bot && !self.members.contains_key(&(guild, m.author.id)))
+            .filter(|m| m.member.is_none() && !m.author.bot && !self.knows_member(guild, m.author.id))
             .map(|m| m.author.id)
             .collect();
         out.sort();
@@ -3341,7 +3357,7 @@ impl Store {
             if !m.username.is_empty() {
                 if let Some(g) = Id::from_value(&v["guild_id"]) {
                     let info = MemberInfo { nick: member["nick"].as_str().map(str::to_string), roles: ids(&member["roles"]), styles: member_styles(member) };
-                    self.members.insert((g, m.id), info);
+                    self.keep_member(g, m.id, info);
                 }
                 self.users.insert(m.id, m);
             }

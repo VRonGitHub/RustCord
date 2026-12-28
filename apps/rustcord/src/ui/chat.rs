@@ -1189,6 +1189,8 @@ const MISSED_CALL: u8 = 253;
 
 /// Discord's NEW line colour (--background-feedback-notification).
 const NEW_RED: Color32 = Color32::from_rgb(210, 45, 57);
+/// The height of the line with the date over a day's first message.
+const DATE_LINE: f32 = 36.0;
 /// Discord's ChatCheckIcon (Mark As Read), in white.
 const CHAT_CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><path fill="#fff" d="M12.66 21.98c.4-.03.56-.51.28-.8l-.06-.06a3 3 0 1 1 4.24-4.24l.53.52c.2.2.5.2.7 0l2.53-2.52a3 3 0 0 1 .64-.5c.14-.07.24-.2.27-.34a10 10 0 1 0-18.24 3.32c.13.19.11.44-.04.61l-2.06 2.37A1 1 0 0 0 2.2 22H12c.22 0 .44 0 .66-.02Z"/><path fill="#fff" d="M23.7 17.7a1 1 0 0 0-1.4-1.4L18 20.58l-2.3-2.3a1 1 0 0 0-1.4 1.42l3 3a1 1 0 0 0 1.4 0l5-5Z"/></svg>"##;
 
@@ -3740,7 +3742,7 @@ impl RustCord {
 
                 let marker = self.unread_marker.get(&ch).copied().or(first_new);
                 // What you're reading stays put when rows above it change
-                // (older pages, images loading): (message, its top) last frame.
+                // (older pages, images loading): (message, its own top) last frame.
                 let anchor: Option<(Id, f32)> = ui.data(|d| d.get_temp(anchor_id));
                 let mut shift = 0.0f32;
                 let mut new_anchor: Option<(Id, f32)> = None;
@@ -3838,6 +3840,9 @@ impl RustCord {
                     // (The post's bar ends the first message's group.)
                     let group_after = if toolbar { None } else if grouped { group } else { Some(m) };
                     let y = ui.cursor().top() - origin;
+                    // The message's own top: the date line over it goes once
+                    // older messages of its day are there.
+                    let own = if new_day && day.is_some() { y + DATE_LINE + ui.spacing().item_spacing.y } else { y };
                     if y >= viewport.bottom() && gone_look.is_none() {
                         below += 1;
                     }
@@ -3852,23 +3857,23 @@ impl RustCord {
                         ui.scroll_to_rect(Rect::from_min_max(pos2(x, origin + y - 20.0), pos2(x + 1.0, origin + y + h + 6.0)), None);
                     }
                     if let Some((_, was)) = anchor.filter(|(id, _)| *id == m.id) {
-                        shift = y - was;
+                        shift = own - was;
                     }
                     if new_anchor.is_none() || y <= viewport.top() {
-                        new_anchor = Some((m.id, y));
+                        new_anchor = Some((m.id, own));
                     }
                     if first_new == Some(m.id) {
                         line_at = Some(y + 8.0);
                     }
                     if let Some((_, _, off, _)) = restoring.filter(|r| restore_ready && r.1 == m.id) {
-                        restore_to = Some(y + off);
+                        restore_to = Some(own + off);
                     }
                     let editing_this = editing.as_ref().is_some_and(|e| e.msg == m.id);
                     let jump_here = jump.is_some_and(|(id, at, done)| id == m.id && (!done || now - at < 2.0));
                     // The message jumped to is the one that stays put, for as
                     // long as it's in sight.
-                    if jump_here && (jump_pending || (y >= viewport.top() && y < viewport.bottom())) {
-                        jump_anchor = Some((m.id, y));
+                    if jump_here && (jump_pending || (own >= viewport.top() && own < viewport.bottom())) {
+                        jump_anchor = Some((m.id, own));
                     }
                     if let Some(&h) = heights.get(&m.id).filter(|_| !editing_this && !jump_here) {
                         if y + h < near.top() || y > near.bottom() {
@@ -4187,8 +4192,8 @@ impl RustCord {
     /// date on it. Over the first message you missed it's red, with NEW.
     fn divider(&self, ui: &mut Ui, label: &str, unread: bool) {
         let t = &self.theme;
-        ui.add_space(16.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+        let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), DATE_LINE), Sense::hover());
+        let rect = Rect::from_min_size(whole.min + vec2(0.0, 16.0), vec2(whole.width(), 16.0));
         let (left, right, y) = (rect.left() + 16.0, rect.right() - 14.0, rect.top() + 8.0);
         let (text, line) = if unread { (NEW_RED, NEW_RED) } else { (t.text_muted, t.bg_hover) };
         let galley = ui.painter().layout_no_wrap(label.to_string(), bold_font(12.0), text);
@@ -4200,7 +4205,6 @@ impl RustCord {
         if unread {
             new_pill(ui.painter(), right, y);
         }
-        ui.add_space(4.0);
     }
 
     /// Discord's blue bar over the top of the chat: "N new messages since

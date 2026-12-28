@@ -12,6 +12,7 @@
 use super::button::Look as Btn;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
+use crate::role_changes::NextChange;
 use crate::store::{RoleRank, Store};
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, POPOUT_SHADOW, Theme};
 use discord::model::{channel_kind, permissions, Channel, Id, User};
@@ -51,10 +52,13 @@ const BAN_HISTORY: [(u32, &str); 7] = [
 /// Prune: members not seen for this many days.
 const PRUNE_DAYS: [u32; 3] = [1, 7, 30];
 
+/// How the tags of the Members page's searches begin (see below).
+const MEMBER_SEARCH: &str = "ss:members:";
+
 /// The api tag of the Members page's search for a server (the moderation
 /// actions keep that list up to date).
 pub fn member_search_tag(guild: Id) -> String {
-    format!("ss:members:{guild}")
+    format!("{MEMBER_SEARCH}{guild}")
 }
 
 /// What the member menu and its dialogs remember between frames.
@@ -612,10 +616,8 @@ impl RustCord {
     pub fn open_member_menu(&mut self, guild: Id, user: User, pos: Pos2) {
         let key = (guild, user.id);
         if !self.moderation.fetched.contains(&key) {
-            // The Members page may have them already.
-            let hit = self.member_search_hit(guild, user.id).cloned();
-            if let Some(m) = hit {
-                self.mod_remember(guild, &m);
+            // (The Members page's search brought them already.)
+            if self.member_search_hit(guild, user.id).is_some() {
                 self.moderation.fetched.insert(key);
             } else if Some(user.id) != self.store.me_id()
                 && self.store.has_perm(guild, MODERATE_MEMBERS | KICK_MEMBERS | BAN_MEMBERS | permissions::MANAGE_ROLES | MANAGE_NICKNAMES)
@@ -766,6 +768,8 @@ impl RustCord {
                         roles.push(json!(role.to_string()));
                     }
                 });
+                self.store.role_change_answered(guild, user, true);
+                self.ask_role_change(guild, user);
             }
             Op::Timeout { guild, user, until, name } => {
                 match until {
@@ -846,14 +850,9 @@ impl RustCord {
                 return;
             }
             Op::Nick { .. } => "change the nickname",
-            Op::Role { guild, user, role, add } => {
-                // Put the checkbox back.
-                if let Some(m) = self.store.members.get_mut(&(guild, user)) {
-                    m.roles.retain(|r| *r != role);
-                    if !add {
-                        m.roles.push(role);
-                    }
-                }
+            Op::Role { guild, user, add, .. } => {
+                self.store.role_change_answered(guild, user, false);
+                self.ask_role_change(guild, user);
                 if add {
                     "give that role"
                 } else {
@@ -909,6 +908,15 @@ impl RustCord {
             Some(t) => self.moderation.timeouts.insert((guild, user), t),
             None => self.moderation.timeouts.remove(&(guild, user)),
         };
+    }
+
+    /// The Members page's search was answered: as new as RustCord has them.
+    /// (The gateway keeps them current from there, the answer itself not.)
+    pub(crate) fn member_search_answered(&mut self, tag: &str, found: &Value) {
+        let Some(guild) = tag.strip_prefix(MEMBER_SEARCH).and_then(|id| id.parse().ok()).map(Id) else { return };
+        for hit in found["members"].as_array().into_iter().flatten() {
+            self.mod_remember(guild, &hit["member"]);
+        }
     }
 
     /// Someone's member object in the Members page's search results.
@@ -967,38 +975,38 @@ impl RustCord {
         }
     }
 
-    /// The request that gives `user` a role (or takes it), as Discord's web
+    /// The request that gives `user` a role or takes it, as Discord's web
     /// client makes it: all their roles go out, as they will be. (Where
-    /// RustCord doesn't know them all, the one alone: none may get lost.)
-    pub(super) fn role_request(&self, guild: Id, user: Id, role: Id, add: bool) -> (Method, String, Option<Value>) {
-        let linked = || self.store.guilds.get(&guild).is_some_and(|g| g.guild.roles.iter().any(|r| r.id == role && r.is_linked()));
-        if !add && linked() {
+    /// RustCord isn't sure of them, the one alone: none may get lost.)
+    pub(super) fn role_request(&self, guild: Id, user: Id, change: &NextChange) -> (Method, String, Option<Value>) {
+        let NextChange { role, add, roles } = change;
+        let linked = || self.store.guilds.get(&guild).is_some_and(|g| g.guild.roles.iter().any(|r| r.id == *role && r.is_linked()));
+        // A linked role is left this way, by whoever has it: only your own.
+        if !add && Some(user) == self.store.me_id() && linked() {
             return (Method::POST, format!("/guilds/{guild}/roles/{role}/connections/unassign"), None);
         }
-        match self.store.members.get(&(guild, user)) {
-            Some(m) => {
-                let others = m.roles.iter().filter(|r| **r != role);
-                let roles: Vec<String> = others.chain(add.then_some(&role)).map(Id::to_string).collect();
+        match roles {
+            Some(roles) => {
+                let roles: Vec<String> = roles.iter().map(Id::to_string).collect();
                 (Method::PATCH, format!("/guilds/{guild}/members/{user}"), Some(json!({ "roles": roles })))
             }
-            None => (if add { Method::PUT } else { Method::DELETE }, format!("/guilds/{guild}/members/{user}/roles/{role}"), None),
+            None => (if *add { Method::PUT } else { Method::DELETE }, format!("/guilds/{guild}/members/{user}/roles/{role}"), None),
         }
     }
 
     /// Give `user` a role (or take it), shown at once and put back if Discord
     /// says no: the member menu's Roles rows, a profile's roles.
     pub(crate) fn mod_set_role(&mut self, guild: Id, user: Id, role: Id, add: bool) {
-        let (method, path, body) = self.role_request(guild, user, role, add);
-        // Shown at once; put back if Discord says no. (Only on a member
-        // RustCord has: a made-up one with just this role would hide
-        // their nick and other roles until Discord sends them.)
-        if let Some(m) = self.store.members.get_mut(&(guild, user)) {
-            m.roles.retain(|r| *r != role);
-            if add {
-                m.roles.push(role);
-            }
+        if self.store.change_role(guild, user, role, add) {
+            self.ask_role_change(guild, user);
         }
-        self.mod_send(Op::Role { guild, user, role, add }, method, path, body, "");
+    }
+
+    /// Ask for the next change of `user`'s roles, if one waits.
+    fn ask_role_change(&mut self, guild: Id, user: Id) {
+        let Some(change) = self.store.next_role_change(guild, user) else { return };
+        let (method, path, body) = self.role_request(guild, user, &change);
+        self.mod_send(Op::Role { guild, user, role: change.role, add: change.add }, method, path, body, "");
     }
 
     /// Whether the role hierarchy lets you hand out `role` (managed and linked
@@ -1103,13 +1111,12 @@ impl RustCord {
         // Discord: only the owner, to anyone but a bot.
         let can_transfer = me.is_some() && gs.guild.owner_id == me && !is_me && !user.bot;
         // The Roles submenu: every role but @everyone, highest first; the ones
-        // you can't hand out (managed, or not below your top role) greyed.
+        // you can't hand out greyed.
         let role_rows: Vec<(Id, String, u32, bool, bool)> = if open_sub.is_some_and(|(s, _)| s == Sub::Roles) {
             let mine = self.store.members.get(&(g, uid)).map(|m| m.roles.as_slice()).unwrap_or(&[]);
-            let top = self.store.my_top_role(g);
             let mut v: Vec<_> = gs.guild.roles.iter().filter(|r| r.id != g).collect();
             v.sort_by_key(|r| (std::cmp::Reverse(r.position), r.id));
-            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), !r.managed && RoleRank::of(r) < top)).collect()
+            v.into_iter().map(|r| (r.id, r.name.clone(), r.color, mine.contains(&r.id), self.mod_can_give(g, r))).collect()
         } else {
             Vec::new()
         };

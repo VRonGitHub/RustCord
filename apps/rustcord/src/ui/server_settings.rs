@@ -8,6 +8,7 @@ use super::button::Look as Btn;
 use super::toggle_switch;
 use crate::i18n::{tr, trf};
 use crate::app::RustCord;
+use crate::role_changes::NextChange;
 use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font, medium, overlay, rgb, POPOUT_SHADOW, Theme};
 use discord::model::permissions::{MANAGE_CHANNELS, MANAGE_GUILD, MANAGE_ROLES, VIEW_CHANNEL};
@@ -1674,7 +1675,9 @@ impl RustCord {
             }
             Act::RemoveRoleMember(role, user) => {
                 let Some(g) = guild else { return };
-                let (method, path, body) = self.role_request(g, user, role, false);
+                let left = |m: &crate::store::MemberInfo| m.roles.iter().copied().filter(|r| *r != role).collect();
+                let roles = self.store.members.get(&(g, user)).filter(|_| self.store.knows_member(g, user)).map(left);
+                let (method, path, body) = self.role_request(g, user, &NextChange { role, add: false, roles });
                 self.ss_send(st, Pending::RemoveRoleMember(role, user), method, path, body);
             }
             Act::UploadEmoji => {

@@ -1096,8 +1096,9 @@ impl RustCord {
             ui.painter().text(pos2(r.left() + 16.0, r.center().y + 2.0), Align2::LEFT_CENTER, GLYPH_CLOCK, icon_font(14.0), color);
             ui.painter().text(pos2(r.left() + 36.0, r.center().y + 2.0), Align2::LEFT_CENTER, text, crate::style::medium(12.0), color);
         }
-        let (h, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-        let hit = ui.interact(Rect::from_min_max(h.min, pos2(h.right() - 12.0 - buttons.len() as f32 * 40.0, h.bottom())), ui.id().with(("inbox_head", ch.0)), Sense::click());
+        // (The ID is the card's own: several can be from one channel.)
+        let (h, card) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        let hit = ui.interact(Rect::from_min_max(h.min, pos2(h.right() - 12.0 - buttons.len() as f32 * 40.0, h.bottom())), card.id.with("open"), Sense::click());
         let hit = hit.on_hover_cursor(egui::CursorIcon::PointingHand);
         let icon = Rect::from_min_size(pos2(h.left() + 12.0, h.top() + 14.0), vec2(32.0, 32.0));
         match &icon_url {

@@ -755,6 +755,7 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::RegisteredGames, 0, &["Detect Running Games", "Add my games to Recent Activity"]),
     (SettingsTab::GameOverlay, 0, &["Enable Overlay", "Only show in games", "Overlay Position"]),
     (SettingsTab::GameOverlay, 4, &["Keep it on screen in game"]),
+    (SettingsTab::Developer, 0, &["Developer Mode"]),
     (SettingsTab::Themes, 0, &["Load a Theme", "Local Themes", "QuickCSS"]),
     (SettingsTab::ProcessViewer, 0, &["High Performance Mode", "Battery Saver"]),
     (SettingsTab::Experimental, 0, &["Spam Warnings", "Request Log"]),

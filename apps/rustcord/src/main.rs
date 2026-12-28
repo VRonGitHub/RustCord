@@ -19,6 +19,7 @@ mod quiet;
 mod registry;
 mod release_notes;
 mod rgb;
+mod role_changes;
 mod rpc;
 mod rtc_regions;
 mod soundcloud;

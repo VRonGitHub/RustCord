@@ -46,8 +46,8 @@ pub struct AddRole {
     /// The frame it opened (that click doesn't close it).
     opened: u64,
     query: String,
-    /// The row the arrow keys are on.
-    at: Option<usize>,
+    /// The role the arrow keys are on.
+    at: Option<Id>,
 }
 
 /// One role as it will be drawn.
@@ -101,7 +101,9 @@ impl<'a> Pill<'a> {
         }
         let mut click = resp.clicked().then_some(Click::Open(r.id, rect));
         if look.copy_id && resp.secondary_clicked() {
-            ui.data_mut(|d| d.insert_temp(menu_id(), RoleMenu { role: r.id, at: resp.interact_pointer_pos().unwrap_or(dot), opened: ui.ctx().cumulative_pass_nr() }));
+            let at = resp.interact_pointer_pos().unwrap_or(dot);
+            let menu = RoleMenu { role: r.id, at, opened: ui.ctx().cumulative_pass_nr(), window: ui.ctx().viewport_id() };
+            ui.data_mut(|d| d.insert_temp(menu_id(), menu));
         }
         // (Discord names it under the pointer where the pill couldn't.)
         if cut {
@@ -299,6 +301,16 @@ struct RoleMenu {
     role: Id,
     at: egui::Pos2,
     opened: u64,
+    /// (A popped-out call has profiles of its own.)
+    window: egui::ViewportId,
+}
+
+impl RoleMenu {
+    /// The one open in the window being drawn.
+    fn open(ctx: &egui::Context) -> Option<Self> {
+        let window = ctx.viewport_id();
+        ctx.data(|d| d.get_temp::<Self>(menu_id())).filter(|menu| menu.window == window)
+    }
 }
 
 fn menu_id() -> egui::Id {
@@ -363,7 +375,7 @@ impl RustCord {
     /// Whether something small is open over a card that takes the click or
     /// Escape which would close the card.
     pub(super) fn role_windows_open(&self) -> bool {
-        self.add_role.is_some() || self.role_popout.as_ref().is_some_and(|p| p.on_card) || self.ctx.data(|d| d.get_temp::<RoleMenu>(menu_id())).is_some()
+        self.add_role.is_some() || self.role_popout.as_ref().is_some_and(|p| p.on_card) || RoleMenu::open(&self.ctx).is_some()
     }
 
     /// The window under a card's +: the roles you may give them, with a
@@ -391,12 +403,12 @@ impl RustCord {
         // picked until an arrow key says so.
         let mut moved = false;
         let mut pick = None;
-        let last = roles.len().checked_sub(1);
         ctx.input_mut(|i| {
             let mut step = |key: Key, to: &dyn Fn(Option<usize>, usize) -> usize| {
                 if i.consume_key(Modifiers::NONE, key) {
-                    if let Some(last) = last {
-                        p.at = Some(to(p.at, last).min(last));
+                    if let Some(last) = roles.len().checked_sub(1) {
+                        let row = roles.iter().position(|r| Some(r.id) == p.at);
+                        p.at = Some(roles[to(row, last).min(last)].id);
                         moved = true;
                     }
                 }
@@ -408,7 +420,7 @@ impl RustCord {
             step(Key::Home, &|_, _| 0);
             step(Key::End, &|_, last| last);
             if i.consume_key(Modifiers::NONE, Key::Enter) {
-                pick = p.at.and_then(|at| roles.get(at)).map(|r| r.id);
+                pick = p.at.filter(|at| roles.iter().any(|r| r.id == *at));
             }
         });
 
@@ -436,10 +448,12 @@ impl RustCord {
                         let text = tr(if none { "No roles you can add." } else { "No results found" });
                         ui.painter().text(r.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), t.text_muted);
                     }
-                    for (i, role) in roles.iter().enumerate() {
-                        let resp = role_row(ui, &t, role, p.at == Some(i));
-                        if moved && p.at == Some(i) {
-                            resp.scroll_to_me(None);
+                    for role in &roles {
+                        let picked = p.at == Some(role.id);
+                        let resp = role_row(ui, &t, role, picked);
+                        if moved && picked {
+                            // (Rows count as in sight up to this far outside.)
+                            ui.scroll_to_rect(resp.rect.expand(ui.visuals().clip_rect_margin), None);
                         }
                         if resp.clicked() {
                             pick = Some(role.id);
@@ -459,7 +473,7 @@ impl RustCord {
 
     /// Right-clicking a role with Developer Mode on: "Copy Role ID".
     fn role_menu_ui(&mut self, ctx: &egui::Context) {
-        let Some(menu) = ctx.data(|d| d.get_temp::<RoleMenu>(menu_id())) else { return };
+        let Some(menu) = RoleMenu::open(ctx) else { return };
         let t = self.theme.clone();
         let mut close = ctx.input(|i| i.key_pressed(Key::Escape)) || (self.profile.is_none() && self.full_profile.is_none());
         let area = egui::Area::new(menu_id()).order(Order::Foreground).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
@@ -499,8 +513,8 @@ fn search_box(ui: &mut Ui, t: &Theme, query: &mut String, opening: bool) -> bool
 
 /// A role in the window: its dot in a 32 px slot, its name after it.
 fn role_row(ui: &mut Ui, t: &Theme, role: &Role, picked: bool) -> Response {
-    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let (_, row) = ui.allocate_space(vec2(ui.available_width(), ROW));
+    let resp = ui.interact(row, egui::Id::new(("add_role_row", role.id.0)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     if !ui.is_rect_visible(row) {
         return resp;
     }

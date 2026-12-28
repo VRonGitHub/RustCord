@@ -2796,6 +2796,9 @@ impl RustCord {
                     self.store.learn_games(&found);
                     return;
                 }
+                if let Ok(found) = &result {
+                    self.member_search_answered(&tag, found);
+                }
                 if tag == crate::ui::nitro::SUBSCRIPTIONS {
                     self.nitro = Some(result.clone().and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())));
                 }
@@ -4952,10 +4955,17 @@ let friend = crate::diagnostics::dev_var("RUSTCORD_DEV_CAPTCHA_FRIEND").is_ok();
             return;
         }
         if !cm.loaded || cm.stale {
+            cm.loading = true;
+            // A jump into it: only the page around that message, as on
+            // Discord web, and none of the newest ones first.
+            if let Some((_, msg, _)) = self.pending_jump.filter(|(c, _, _)| *c == channel) {
+                self.pending_jump = Some((channel, msg, 1));
+                self.fetch_page(channel, Page::Around(msg));
+                return;
+            }
             // Show the page you saw last time (read from disk in the
             // background, never on this thread) while the fresh one loads;
             // the fresh page then replaces it.
-            cm.loading = true;
             if !cm.loaded && cm.list.is_empty() && !self.demo {
                 if let Some(account) = self.account {
                     self.backend.send(Command::LoadCachedMessages { account, channel });

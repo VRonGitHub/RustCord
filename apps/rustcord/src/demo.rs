@@ -1955,7 +1955,15 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                     SpotifyRequest::Do(cmd) => match cmd {
                         Sp::Play => player.playing = true,
                         Sp::Pause => player.playing = false,
-                        Sp::Next | Sp::Previous | Sp::PlayContext(_) => player.progress_ms = 0,
+                        // (Two songs, the other one too long for the player.)
+                        Sp::Next | Sp::Previous => {
+                            let (track, artists) = match player.track.as_str() {
+                                "Crab Rave" => ("The Crab Who Borrowed Everything and Gave It All Back", "Ferris and the Lifetimes, The Borrow Checkers"),
+                                _ => ("Crab Rave", "Noisestorm"),
+                            };
+                            (player.track, player.artists, player.progress_ms) = (track.into(), artists.into(), 0);
+                        }
+                        Sp::PlayContext(_) => player.progress_ms = 0,
                         Sp::Seek(ms) => player.progress_ms = ms,
                         Sp::Shuffle(on) => player.shuffle = on,
                         Sp::Repeat(m) => player.repeat = m,
