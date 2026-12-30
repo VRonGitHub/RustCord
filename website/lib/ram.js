@@ -22,7 +22,8 @@ const KEPT = 30 * DAY;
 const OLD_ENOUGH = 30 * DAY;
 // How long a name and a picture are good before Discord is asked again.
 const CHECKED = 7 * DAY;
-// What a RustCord with its window open can use, in MB.
+// Averages from here on count in the list (in MB). A lower one is listed apart: Windows can take
+// nearly all of a program's memory back while it does nothing.
 const LEAST = 10;
 const MOST = 100_000;
 // More than RustCord ever posts.
@@ -65,12 +66,13 @@ export async function join(env, { code, secret, system }, now) {
 
 /** Notes somebody's average; false if they aren't on the list (any more), null if it can't be one. */
 export async function report(env, { secret, mb }, now) {
-  if (typeof mb !== "number" || !(mb >= LEAST && mb <= MOST)) return null;
+  const rounded = typeof mb === "number" ? Math.round(mb * 10) / 10 : 0;
+  if (!(rounded > 0 && rounded <= MOST)) return null;
   if (!matches(secret, SECRET)) return false;
   const row = await env.DB.prepare("SELECT discord, system, reported, checked FROM ram WHERE secret = ?").bind(await hash(secret)).first();
   if (!row) return false;
   if (row.reported && now - row.reported < REPORT_SECONDS) return true;
-  await env.DB.prepare("UPDATE ram SET mb = ?, reported = ? WHERE discord = ? AND system = ?").bind(Math.round(mb * 10) / 10, now, row.discord, row.system).run();
+  await env.DB.prepare("UPDATE ram SET mb = ?, reported = ? WHERE discord = ? AND system = ?").bind(rounded, now, row.discord, row.system).run();
   if (now - row.checked >= CHECKED && env.DISCORD_TOKEN) {
     // (Where Discord doesn't answer, the old ones stay for another week.)
     const user = await account(env, row.discord).catch((error) => console.log(`ram: ${error.message}`));
@@ -109,31 +111,36 @@ export async function list(env, now) {
   return body;
 }
 
-const empty = (now) => ({ made: now, ...Object.fromEntries(SYSTEMS.map((system) => [system, { people: 0, top: [], marks: [] }])) });
+const nobody = () => ({ people: 0, top: [], marks: [] });
+const empty = (now) => ({ made: now, ...Object.fromEntries(SYSTEMS.map((system) => [system, { ...nobody(), low: nobody() }])) });
 
 /**
- * The best of each system, and for everybody else's place how many people use each whole number of
- * megabytes. It's kept, so that a look at the list reads one row and not all of them.
+ * The best of each system with when their average came, and for everybody else's place how many
+ * people use each whole number of megabytes. Who is below LEAST comes apart (`low`): RustCord puts
+ * the two together for "Any number", and older versions never read it. The answer is kept, so that a
+ * look at the list reads one row and not all of them.
  */
 async function make(env, now) {
   const counted = "mb IS NOT NULL AND reported > ? AND discord NOT IN (SELECT discord FROM ram_hidden)";
   const [, top, all] = await env.DB.batch([
     env.DB.prepare("DELETE FROM ram WHERE COALESCE(reported, joined) < ?").bind(now - KEPT),
     env.DB.prepare(
-      `SELECT * FROM (SELECT discord, system, name, picture, mb, ROW_NUMBER() OVER (PARTITION BY system ORDER BY mb, reported) AS place FROM ram WHERE ${counted})
+      `SELECT * FROM (SELECT discord, system, name, picture, mb, reported, ROW_NUMBER() OVER (PARTITION BY system, mb < ${LEAST} ORDER BY mb, reported) AS place FROM ram WHERE ${counted})
        WHERE place <= ${TOP} ORDER BY place`,
     ).bind(now - SHOWN),
     env.DB.prepare(`SELECT system, CAST(mb AS INTEGER) AS whole, COUNT(*) AS people FROM ram WHERE ${counted} GROUP BY system, whole ORDER BY whole`).bind(now - SHOWN),
   ]);
-  const body = empty(now);
-  for (const system of SYSTEMS) {
-    const marks = all.results.filter((row) => row.system === system).map(({ whole, people }) => [whole, people]);
-    body[system] = {
+  const part = (system, belongs) => {
+    const marks = all.results.filter((row) => row.system === system && belongs(row.whole)).map(({ whole, people }) => [whole, people]);
+    const rows = top.results.filter((row) => row.system === system && belongs(row.mb));
+    return {
       people: marks.reduce((sum, [, people]) => sum + people, 0),
-      top: top.results.filter((row) => row.system === system).map(({ discord: id, name, picture, mb }) => ({ id, name, picture, mb })),
+      top: rows.map(({ discord: id, name, picture, mb, reported: at }) => ({ id, name, picture, mb, at })),
       marks,
     };
-  }
+  };
+  const body = empty(now);
+  for (const system of SYSTEMS) body[system] = { ...part(system, (mb) => mb >= LEAST), low: part(system, (mb) => mb < LEAST) };
   return body;
 }
 

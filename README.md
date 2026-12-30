@@ -658,7 +658,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   battery. The Process Viewer shows what RustCord uses of the memory, the processor and the
   graphics card
 - RAM Leaderboard (Settings → RAM Leaderboard): who runs RustCord with the least memory, the first
-  three in gold, silver and bronze. You're only on it if you join
+  three in gold, silver and bronze, from 10 MB on or with any number. You're only on it if you join
 - Settings backed up to a file, without logins or keys, and restored from it (Settings → System)
 - Safe Mode: hold Shift while RustCord starts (or start it with `--safe-mode`) to leave out
   plugins, themes and see-through windows once, when something isn't working
@@ -909,7 +909,7 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   RustCord's Discord application (scope `identify`, nothing more), so your name and picture come
   from Discord. RustCord then sends its average memory use at most every six hours, with a random
   secret and nothing else. The site keeps your user ID, name, picture's hash, system, average and
-  when it came, and shows everybody all but the time. **Leave** deletes it at once. What comes
+  when it came, and shows them to everybody. **Leave** deletes them at once. What comes
   back is checked in RustCord before it's shown: names are plain text, pictures only load from
   Discord's own server, and nothing in it is a link ([how that works](apps/rustcord/src/ram_board.rs)).
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed

@@ -151,9 +151,10 @@ system. Nobody is on it who didn't join there. It uses the Discord application a
 - `POST /api/ram` brings an average with that secret, a few times a day at most. One within 50
   minutes of the last changes nothing.
 - `POST /api/ram/leave` deletes the row.
-- `GET /api/ram` is the list: the best 100 of each system, and how many people use each whole
-  number of megabytes, from which everybody else's RustCord works out their place. It's made at
-  most every ten minutes and kept in one row, and Cloudflare keeps the answer for five.
+- `GET /api/ram` is the list: the best 100 of each system with when their average came, and how
+  many people use each whole number of megabytes, from which everybody else's RustCord works out
+  their place. Who is below 10 MB comes apart (`low`) and only shows under "Any number". It's made
+  at most every ten minutes and kept in one row, and Cloudflare keeps the answer for five.
 - IDs, hashes and numbers each have to match exactly, only small JSON posts are read, a name
   that is an address or an advert stays off it, and an account has to be 30 days old. RustCord
   checks what comes back once more.

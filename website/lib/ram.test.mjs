@@ -58,7 +58,8 @@ const add = (n, system = "windows") => post(joins, { code: `code-number-${n}`, s
 const tell = (n, mb) => post(onRequestPost, { secret: secret(n), mb });
 const names = (list) => list.top.map((row) => row.name);
 
-const nobody = { people: 0, top: [], marks: [] };
+const none = { people: 0, top: [], marks: [] };
+const nobody = { ...none, low: none };
 assert.deepEqual(await seen(), { made: now, windows: nobody, macos: nobody, linux: nobody });
 
 // Only whom Discord confirms, and their permission goes back at once.
@@ -79,17 +80,19 @@ for (const [n, mb, system] of [[2, 48.26, "windows"], [3, 71, "windows"], [4, 90
 }
 assert.equal(await tell(1, 60.04), 204);
 assert.deepEqual((await seen()).windows, nobody);
+const at = now;
 now += 601;
 const first = await seen();
 assert.deepEqual(first.windows, {
   people: 4,
   top: [
-    { id: "100000000000000002", name: "User 2", picture: "0123456789abcdef0123456789abcdef", mb: 48.3 },
-    { id: "100000000000000005", name: "User 5", picture: "0123456789abcdef0123456789abcdef", mb: 48.9 },
-    { id: "100000000000000001", name: "User 1", picture: "0123456789abcdef0123456789abcdef", mb: 60 },
-    { id: "100000000000000003", name: "User 3", picture: "0123456789abcdef0123456789abcdef", mb: 71 },
+    { id: "100000000000000002", name: "User 2", picture: "0123456789abcdef0123456789abcdef", mb: 48.3, at },
+    { id: "100000000000000005", name: "User 5", picture: "0123456789abcdef0123456789abcdef", mb: 48.9, at },
+    { id: "100000000000000001", name: "User 1", picture: "0123456789abcdef0123456789abcdef", mb: 60, at },
+    { id: "100000000000000003", name: "User 3", picture: "0123456789abcdef0123456789abcdef", mb: 71, at },
   ],
   marks: [[48, 2], [60, 1], [71, 1]],
+  low: none,
 });
 assert.deepEqual([names(first.linux), first.macos], [["User 4"], nobody]);
 
@@ -102,7 +105,7 @@ now += 601;
 assert.deepEqual(names((await seen()).windows), ["User 1", "User 2", "User 5", "User 3"]);
 
 // Nothing but what RustCord sends.
-for (const mb of [9.9, 100001, -1, "60", null, undefined, [60], {}, true]) assert.equal(await tell(1, mb), 400, String(mb));
+for (const mb of [0, 0.04, 100001, -1, "60", null, undefined, [60], {}, true]) assert.equal(await tell(1, mb), 400, String(mb));
 assert.equal(await post(onRequestPost, '{"secret":"' + secret(1) + '","mb":1e999}'), 400);
 for (const wrong of ["", "x".repeat(64), "A".repeat(64), secret(1) + "0", 5, null, { a: 1 }, [secret(1)]]) {
   assert.equal(await post(onRequestPost, { secret: wrong, mb: 60 }), 404);
@@ -137,6 +140,23 @@ assert.ok([...six.name].length <= 32 && !/[\p{C}\n]/u.test(six.name) && six.pict
 assert.deepEqual([seven.name, seven.picture], ["", "a_0123456789abcdef0123456789abcdef"]);
 assert.deepEqual([eight.name, eight.picture], ["user8", null]);
 
+// Below 10 MB: listed apart, where older versions of RustCord don't look.
+person(14);
+assert.equal(await add(14), 204);
+assert.equal(await tell(14, 9.94), 204);
+person(15);
+assert.equal(await add(15), 204);
+assert.equal(await tell(15, 9.96), 204, "10 MB, rounded as it is shown");
+person(16);
+assert.equal(await add(16), 204);
+assert.equal(await tell(16, 3.2), 204);
+now += 601;
+const low = (await seen()).windows;
+assert.deepEqual([names(low.low), low.low.top.map((row) => row.mb), low.low.people, low.low.marks], [["User 16", "User 14"], [3.2, 9.9], 2, [[3, 1], [9, 1]]]);
+assert.ok(low.top.every((row) => row.mb >= 10) && names(low).includes("User 15") && low.marks.every(([mb]) => mb >= 10));
+assert.equal(low.people, low.top.length);
+for (const n of [14, 15, 16]) assert.equal(await post(leaves, { secret: secret(n) }), 204);
+
 // Another computer takes the place over; another system has its own.
 assert.equal(await post(joins, { code: "code-number-2", secret: secret(22), system: "windows" }), 204);
 assert.equal(await tell(2, 40), 404, "the first computer");
@@ -163,7 +183,7 @@ assert.equal(await tell(1, 31), 204);
 assert.equal(await tell(3, 70), 204);
 now += 601;
 const renamed = (await seen()).windows.top;
-assert.deepEqual(renamed.find((row) => row.mb === 31), { id: "100000000000000001", name: "New name", picture: null, mb: 31 });
+assert.deepEqual(renamed.find((row) => row.mb === 31), { id: "100000000000000001", name: "New name", picture: null, mb: 31, at: now - 601 });
 assert.equal(renamed.find((row) => row.mb === 70).name, "User 3");
 
 // Leaving is at once, and only one's own place.
