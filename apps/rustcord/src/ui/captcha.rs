@@ -12,6 +12,7 @@ use eframe::egui::{
 };
 use serde_json::Value;
 
+pub(super) const ID: &str = "captcha";
 const SIZE: egui::Vec2 = vec2(440.0, 620.0);
 const EDGE: f32 = 16.0;
 
@@ -44,9 +45,12 @@ fn elsewhere(request: &Request) -> Option<String> {
 impl CaptchaPrompt {
     /// `wanted`: Discord's answer to `check`'s request.
     pub fn new(wanted: &Value, check: &Check) -> Self {
-        let challenge = Challenge::read(wanted);
+        let mut challenge = Challenge::read(wanted);
+        if check.again {
+            challenge = challenge.and_then(Challenge::by_hand);
+        }
         let service = wanted["captcha_service"].as_str().unwrap_or("none named");
-        let known = if challenge.is_some() { "" } else { ", which RustCord doesn't know" };
+        let known = if challenge.is_some() { "" } else { ", which RustCord can't show" };
         log::info!("captcha: Discord wants one of {service}{known}");
         let elsewhere = elsewhere(&check.request)
             .or_else(|| challenge.is_none().then(|| "https://discord.com/channels/@me".into()));
@@ -109,7 +113,7 @@ impl CaptchaPrompt {
     fn window(&self, ctx: &egui::Context, t: &Theme) -> (Option<Rect>, bool) {
         let screen = ctx.screen_rect();
         let mut close = false;
-        let area = Area::new(egui::Id::new("captcha_dim")).order(Order::Tooltip);
+        let area = Area::new(egui::Id::new(ID)).order(Order::Tooltip);
         let shown = area.fixed_pos(screen.min).show(ctx, |ui| {
             let (all, _) = ui.allocate_exact_size(screen.size(), Sense::click());
             let p = ui.painter().clone();
@@ -182,6 +186,24 @@ impl CaptchaPrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Else one that solves itself would be solved and refused without end.
+    #[test]
+    fn the_second_captcha_is_done_by_hand() {
+        let prompt = |service: &str, again: bool| {
+            let wanted = serde_json::json!({ "captcha_service": service, "captcha_sitekey": "k", "should_serve_invisible": true });
+            let asked = discord::checks::Wanted::Captcha(wanted.clone());
+            let (mut check, _) = Check::alone(asked, reqwest::Method::POST, "/a");
+            check.again = again;
+            CaptchaPrompt::new(&wanted, &check)
+        };
+        let invisible = |p: CaptchaPrompt| p.challenge.map(|c| c.invisible);
+        assert_eq!(invisible(prompt("hcaptcha", false)), Some(true));
+        assert_eq!(invisible(prompt("hcaptcha", true)), Some(false));
+        assert!(prompt("recaptcha_enterprise", false).error.is_none());
+        let none = prompt("recaptcha_enterprise", true);
+        assert!(none.challenge.is_none() && none.error.is_some() && none.elsewhere.is_some());
+    }
 
     #[test]
     fn joins_and_friend_requests_offer_discords_own_page() {

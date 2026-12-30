@@ -1794,7 +1794,10 @@ impl RustCord {
                 ui.label(RichText::new(crate::i18n::tr(label)).size(12.0).color(t.header_secondary));
                 ui.add_space(4.0);
                 Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
-                    ui.add(TextEdit::singleline(text).password(secret).frame(false).desired_width(ui.available_width()));
+                    let field = ui.add(TextEdit::singleline(text).password(secret).frame(false).desired_width(ui.available_width()));
+                    if secret {
+                        super::no_undo(ui.ctx(), field.id);
+                    }
                 });
                 ui.add_space(12.0);
             };

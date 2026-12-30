@@ -204,7 +204,10 @@ impl RustCord {
         }
         for tag in [CAPTCHA_TAG, AGREE_TAG] {
             match self.api_take(tag) {
-                Some(Ok(_)) if tag == CAPTCHA_TAG => self.store.required_action = None,
+                // (Discord may want something else by now.)
+                Some(Ok(_)) if tag == CAPTCHA_TAG && self.held_by().contains(&Step::Captcha) => {
+                    self.store.required_action = None;
+                }
                 Some(Err(e)) => self.toast(e, true),
                 Some(Ok(_)) | None => {}
             }

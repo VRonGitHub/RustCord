@@ -9,7 +9,7 @@ use super::checks::{lift, Turn};
 use crate::i18n::{tr, trf};
 use crate::passkey;
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
-use discord::checks::{Proof, Way};
+use discord::checks::{Proof, Wanted, Way};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Frame, Id, Key, Margin, Order, Rect,
     Response, RichText, Sense, Stroke, TextEdit, Ui, WidgetType,
@@ -17,7 +17,7 @@ use eframe::egui::{
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
-const ID: &str = "verify";
+pub(super) const ID: &str = "verify";
 /// Discord's small modal (440 px) inside its 1 px edge.
 const WIDTH: f32 = 438.0;
 const PAD: f32 = 24.0;
@@ -143,6 +143,23 @@ impl VerifyPrompt {
         }
     }
 
+    /// Discord wants it anew, with another ticket and maybe other ways.
+    pub fn renew(&mut self, wanted: &Wanted) {
+        let Wanted::Verify { ways, .. } = wanted else {
+            return;
+        };
+        let fresh = Self::new(ways);
+        self.ways = fresh.ways;
+        self.challenge = fresh.challenge;
+        let way = match self.page {
+            Page::BackupCode => Page::Backup,
+            page => page,
+        };
+        if way != Page::Pick && !self.ways.contains(&way) {
+            self.go(fresh.page);
+        }
+    }
+
     /// Discord didn't take it.
     pub fn refused(&mut self, why: String) {
         self.busy = false;
@@ -165,6 +182,12 @@ impl VerifyPrompt {
                 Texted::Failed
             }
         });
+    }
+
+    /// "Verify with something else".
+    #[cfg(test)]
+    pub fn pick(&mut self) {
+        self.go(Page::Pick);
     }
 
     fn go(&mut self, page: Page) {
@@ -377,6 +400,7 @@ impl VerifyPrompt {
             .desired_width(text.width())
             .vertical_align(egui::Align::Center);
         let r = ui.add_enabled_ui(!self.busy, |ui| ui.put(text, edit)).inner;
+        super::no_undo(ui.ctx(), id);
         super::a11y(&r, WidgetType::TextEdit, tr(label));
         if r.changed() {
             self.typed = self.page.clean(&self.typed);
@@ -386,11 +410,13 @@ impl VerifyPrompt {
             self.revealed = !self.revealed;
             r.request_focus();
         }
+        // (Enter takes the keyboard from it.)
+        let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         // It has the keyboard, unless Tab has gone to one of the buttons.
-        if !self.busy && ui.memory(|m| m.focused().is_none()) {
+        if !self.busy && !super::checks::has_keyboard(ui.ctx()) {
             r.request_focus();
         }
-        r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        entered
     }
 
     /// "Verify with something else" and the page's own button, sharing the
@@ -581,6 +607,24 @@ mod tests {
             assert_eq!(Page::of(&way(kind)).unwrap().kind(), kind);
         }
         assert_eq!(Page::BackupCode.kind(), "backup");
+    }
+
+    #[test]
+    fn another_ticket_can_come_with_other_ways() {
+        let anew = |kinds: &[&str]| Wanted::Verify {
+            ticket: "t2".into(),
+            ways: kinds.iter().map(|kind| way(kind)).collect(),
+        };
+        let mut prompt = VerifyPrompt::new(&[way("totp"), way("sms")]);
+        prompt.go(Page::Text);
+        prompt.renew(&anew(&["sms", "backup"]));
+        assert_eq!(prompt.page, Page::Text);
+        assert_eq!(prompt.ways, [Page::Text, Page::Backup]);
+        prompt.go(Page::BackupCode);
+        prompt.renew(&anew(&["sms", "backup"]));
+        assert_eq!(prompt.page, Page::BackupCode);
+        prompt.renew(&anew(&["password"]));
+        assert_eq!(prompt.page, Page::Password);
     }
 
     #[test]

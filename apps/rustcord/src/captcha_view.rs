@@ -92,6 +92,13 @@ impl Challenge {
             flow: text("user_flow"),
         })
     }
+
+    /// The same with something to do in it, once Discord hasn't taken an answer:
+    /// one that solves itself would be solved and refused without end. None: its
+    /// service has only that kind.
+    pub fn by_hand(self) -> Option<Self> {
+        (self.service != Service::RecaptchaEnterprise).then_some(Self { invisible: false, ..self })
+    }
 }
 
 /// What came of a widget.

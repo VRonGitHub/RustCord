@@ -3175,6 +3175,15 @@ pub fn acronym(name: &str) -> String {
     }
 }
 
+/// Forgets what was typed in a field for passwords or codes: Ctrl + Z must
+/// not bring it back, there or in the next window with that field.
+pub(super) fn no_undo(ctx: &egui::Context, field: egui::Id) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, field) {
+        state.clear_undoer();
+        state.store(ctx, field);
+    }
+}
+
 /// Clicking off a dialog closes it: true when the mouse button went down
 /// outside `rect` this frame (on the dimmed app behind it), unless one of the
 /// dialog's own drop-downs is open (those reach outside it), or a window of

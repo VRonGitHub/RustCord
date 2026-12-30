@@ -4,7 +4,7 @@
 //! names (see `fingerprint::browser_emulation`); everything else goes through
 //! an ordinary client.
 
-use crate::checks::{News, Next, Passing, Request};
+use crate::checks::{News, Next, Passing, Request, Wanted};
 use crate::model::{read, read_list, AllowedMentions, Channel, Gif, GuildProfile, Id, Message, OutgoingMessage, ReactionEmoji, Upload, UploadData, User, UserProfile, VoiceMessageMeta};
 use crate::ratelimit::{self, Limits};
 use crate::{guard, reqlog};
@@ -56,7 +56,9 @@ impl ApiError {
     /// What Discord said instead of doing it.
     fn refusal(status: StatusCode, text: String) -> ApiError {
         let answer = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
-        let message = if answer["message"].is_string() { Http::error_message(&answer) } else { text };
+        // (What it says without a message can be a captcha's or a verification's
+        // tickets, and errors are shown and logged.)
+        let message = if answer.is_object() { Http::error_message(&answer) } else { text };
         ApiError { status: status.as_u16(), code: answer["code"].as_u64(), message, retry_after: None, answer: answer.into() }
     }
 
@@ -1584,7 +1586,7 @@ impl Http {
             Sent::done(&mut trace, Some(status.as_u16()), text.len(), None);
             if !status.is_success() {
                 let refusal = ApiError::refusal(status, text);
-                if status == StatusCode::UNAUTHORIZED {
+                if status == StatusCode::UNAUTHORIZED && Wanted::read(401, &refusal.answer).is_none() {
                     note_unauthorized(method, path, &refusal.message, sent);
                 }
                 if is_dead_login(status, refusal.code) {
@@ -1675,13 +1677,17 @@ impl Http {
                 Next::Again => {}
                 Next::GivenUp(e) => return Err(e.into()),
             }
+            // (Its first turn is long over.)
+            if let Err(wait) = self.limits.acquire(&ratelimit::route_key(&passing.request.method, &passing.request.path)).await {
+                return Ok(too_soon(wait));
+            }
         }
     }
 
     /// [`Http::request_raw`] for a request of Discord's checks themselves.
-    pub(crate) async fn request_once(&self, request: &Request) -> Result<(u16, Value)> {
+    pub(crate) async fn request_once(&self, request: &Request, extra: &[(&'static str, String)]) -> Result<(u16, Value)> {
         match self.limits.acquire(&ratelimit::route_key(&request.method, &request.path)).await {
-            Ok(()) => self.send_raw_once(request, &[]).await,
+            Ok(()) => self.send_raw_once(request, extra).await,
             Err(wait) => Ok(too_soon(wait)),
         }
     }

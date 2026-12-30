@@ -20,6 +20,9 @@ const SERVER_LIMITED: std::ops::RangeInclusive<u64> = 400_000..=409_999;
 /// A limited account opened a DM, or sent a friend request.
 const NO_NEW_DMS: u64 = 20026;
 const NO_FRIEND_REQUESTS: u64 = 40068;
+/// How many captchas one request is worth. Some solve themselves: if Discord
+/// took none of them, the request would go round for ever.
+const MOST_CAPTCHAS: u32 = 5;
 
 /// What Discord wants first.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +43,7 @@ pub struct Way {
 
 impl Wanted {
     /// Read it out of a refusal, as Discord's client does for every request.
-    fn read(status: u16, body: &Value) -> Option<Self> {
+    pub(crate) fn read(status: u16, body: &Value) -> Option<Self> {
         let captcha = !matches!(&body["captcha_key"], Value::Null | Value::Bool(false));
         if status == 400 && captcha {
             return Some(Self::Captcha(body.clone()));
@@ -129,7 +132,7 @@ impl Check {
         wanted: Wanted,
         method: Method,
         path: &str,
-    ) -> (Self, UnboundedReceiver<(Proof, Option<Request>)>) {
+    ) -> (Self, Proofs) {
         let (proof, proofs) = unbounded_channel();
         let request = Request {
             method,
@@ -153,8 +156,13 @@ impl Check {
 pub enum News {
     /// A request waits for this.
     Asked(Check),
-    /// That wasn't right, and why. The request still waits.
-    Refused { id: u64, why: String },
+    /// That wasn't right, and why. The request still waits: for `wanted` from
+    /// now on, if there is one.
+    Refused {
+        id: u64,
+        why: String,
+        wanted: Option<Wanted>,
+    },
     /// A request was refused because Discord has limited what you can do.
     Limited(Limit),
 }
@@ -237,6 +245,8 @@ pub(crate) struct Passing<'a> {
     pub headers: Vec<(&'static str, String)>,
     /// It has gone out with a captcha's answer.
     solved: bool,
+    /// How many captchas it has met.
+    captchas: u32,
     /// The verification window that is open for it.
     open: Option<Open>,
 }
@@ -244,8 +254,12 @@ pub(crate) struct Passing<'a> {
 struct Open {
     id: u64,
     ticket: String,
-    proofs: UnboundedReceiver<(Proof, Option<Request>)>,
+    proofs: Proofs,
 }
+
+/// What the person did, and the request that goes out in the first one's place
+/// (see [`Check::prove_for`]).
+type Proofs = UnboundedReceiver<(Proof, Option<Request>)>;
 
 impl<'a> Passing<'a> {
     pub fn new(http: &'a Http, request: Request, headers: Vec<(&'static str, String)>) -> Self {
@@ -254,6 +268,7 @@ impl<'a> Passing<'a> {
             request,
             headers,
             solved: false,
+            captchas: 0,
             open: None,
         }
     }
@@ -280,14 +295,16 @@ impl<'a> Passing<'a> {
         let Some(tell) = self.http.checks() else {
             return Next::Done;
         };
+        let wanted = Wanted::read(status, body);
         if let Some(open) = &mut self.open {
             if matches!(body["code"].as_u64(), Some(MFA_REQUIRED | MFA_INVALID)) {
-                if let Some(Wanted::Verify { ticket, .. }) = Wanted::read(status, body) {
-                    open.ticket = ticket;
+                if let Some(Wanted::Verify { ticket, .. }) = &wanted {
+                    open.ticket.clone_from(ticket);
                 }
                 tell(News::Refused {
                     id: open.id,
                     why: Http::error_message(body),
+                    wanted,
                 });
                 return self.verified().await;
             }
@@ -301,33 +318,52 @@ impl<'a> Passing<'a> {
             );
             tell(News::Limited(limit));
         }
-        let Some(wanted) = Wanted::read(status, body) else {
-            return Next::Done;
-        };
+        match wanted {
+            None => Next::Done,
+            Some(wanted @ Wanted::Captcha(_)) => self.captcha(wanted).await,
+            Some(Wanted::Verify { ticket, ways }) => {
+                let wanted = Wanted::Verify {
+                    ticket: ticket.clone(),
+                    ways,
+                };
+                let (id, proofs) = self.ask(wanted, tell);
+                self.open = Some(Open { id, ticket, proofs });
+                self.verified().await
+            }
+        }
+    }
+
+    /// Opens the window for it.
+    fn ask(&mut self, wanted: Wanted, tell: &(dyn Fn(News) + Send + Sync)) -> (u64, Proofs) {
         ASKED.fetch_add(1, Relaxed);
-        let (proof, mut proofs) = unbounded_channel();
-        let id = next_id();
-        let again = std::mem::take(&mut self.solved);
         let what = match &wanted {
             Wanted::Captcha(_) => "a captcha",
             Wanted::Verify { .. } => "a verification",
         };
         log::info!("http: Discord wants {what} for {}", self.shape());
-        let ticket = match &wanted {
-            Wanted::Captcha(_) => None,
-            Wanted::Verify { ticket, .. } => Some(ticket.clone()),
-        };
+        let (proof, proofs) = unbounded_channel();
+        let id = next_id();
         tell(News::Asked(Check {
             id,
             wanted,
             request: self.request.clone(),
-            again,
+            again: std::mem::take(&mut self.solved),
             proof,
         }));
-        if let Some(ticket) = ticket {
-            self.open = Some(Open { id, ticket, proofs });
-            return self.verified().await;
+        (id, proofs)
+    }
+
+    /// Wait for the captcha's answer.
+    async fn captcha(&mut self, wanted: Wanted) -> Next {
+        let Some(tell) = self.http.checks() else {
+            return Next::Done;
+        };
+        self.captchas += 1;
+        if self.captchas > MOST_CAPTCHAS {
+            log::warn!("http: Discord takes no captcha for {}", self.shape());
+            return Next::GivenUp(GivenUp::Captcha);
         }
+        let (_, mut proofs) = self.ask(wanted, tell);
         let Some((
             Proof::Captcha(CaptchaAnswer {
                 key,
@@ -358,12 +394,18 @@ impl<'a> Passing<'a> {
                 break;
             };
             match self.http.finish_mfa(&open.ticket, &kind, &data).await {
+                // The window was closed meanwhile: nothing is to be done with it any more.
+                _ if open.proofs.is_closed() => break,
                 Ok(token) => {
                     self.set("X-Discord-MFA-Authorization", Some(token));
                     self.renew(renewed);
                     return Next::Again;
                 }
-                Err(why) => tell(News::Refused { id: open.id, why }),
+                Err(why) => tell(News::Refused {
+                    id: open.id,
+                    why,
+                    wanted: None,
+                }),
             }
         }
         self.open = None;
@@ -396,14 +438,25 @@ impl Http {
             path: "/mfa/finish".into(),
             body,
         };
-        let (_, answer) = self
-            .request_once(&request)
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        answer["token"]
-            .as_str()
-            .map(String::from)
-            .ok_or_else(|| Self::error_message(&answer))
+        // (Discord can want a captcha for this one as well.)
+        let mut passing = Passing::new(self, request, Vec::new());
+        loop {
+            let (status, answer) = self
+                .request_once(&passing.request, &passing.headers)
+                .await
+                .map_err(|e| format!("{e:#}"))?;
+            if let Some(wanted @ Wanted::Captcha(_)) = Wanted::read(status, &answer) {
+                match passing.captcha(wanted).await {
+                    Next::Again => continue,
+                    Next::GivenUp(e) => return Err(e.to_string()),
+                    Next::Done => {}
+                }
+            }
+            return answer["token"]
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| Self::error_message(&answer));
+        }
     }
 }
 
@@ -545,6 +598,11 @@ mod tests {
             let Windows { told: tell, open } = &*kept;
             let mut open = open.lock().unwrap();
             let proof = person(&news);
+            let asked = match &news {
+                News::Asked(check) => check.id,
+                News::Refused { id, .. } => *id,
+                News::Limited(_) => 0,
+            };
             tell.lock().unwrap().push(match &news {
                 News::Asked(check) => format!(
                     "asked {} {}",
@@ -555,14 +613,20 @@ mod tests {
                     },
                     if check.again { "again" } else { "first" }
                 ),
-                News::Refused { why, .. } => format!("refused: {why}"),
+                News::Refused { why, wanted, .. } => {
+                    let anew = if wanted.is_some() { " anew" } else { "" };
+                    format!("refused{anew}: {why}")
+                }
                 News::Limited(limit) => format!("{limit:?}"),
             });
             if let News::Asked(check) = news {
                 open.push(check);
             }
             match proof {
-                Some(proof) => open.last().unwrap().prove(proof),
+                Some(proof) => {
+                    let check = open.iter().find(|check| check.id == asked);
+                    check.unwrap().prove(proof);
+                }
                 // Closed.
                 None => drop(open.pop()),
             }
@@ -744,6 +808,7 @@ mod tests {
             (200, json!({})),
         ])
         .await;
+        let open = Mutex::new(Vec::new());
         http.on_check(move |news| {
             let News::Asked(check) = news else { return };
             assert!(check.request.body.is_some());
@@ -763,6 +828,7 @@ mod tests {
                     Some(member(&["3", "4", "5"])),
                 ),
             }
+            open.lock().unwrap().push(check);
         });
         let Request { method, path, body } = member(&["3"]);
         http.request(method, &path, body).await.unwrap();
@@ -799,15 +865,116 @@ mod tests {
         assert_eq!(server.await.unwrap().len(), 1);
     }
 
+    /// Closed while Discord still looks at the code: then nothing is to be
+    /// done with it any more.
+    #[tokio::test]
+    async fn closing_it_after_the_code_does_too() {
+        let verify =
+            json!({ "code": 60003, "mfa": { "ticket": "t", "methods": [{ "type": "totp" }] } });
+        let (http, server) =
+            discord(vec![(401, verify), (200, json!({ "token": "proof" }))]).await;
+        http.on_check(|news| {
+            if let News::Asked(check) = news {
+                check.prove(Proof::Verify {
+                    kind: "totp".into(),
+                    data: "123456".into(),
+                });
+            }
+        });
+        let e = http
+            .request(Method::DELETE, "/guilds/1", None)
+            .await
+            .unwrap_err();
+        assert_eq!(GivenUp::of(&e), Some(GivenUp::Verify));
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                "DELETE /guilds/1 | ",
+                r#"POST /mfa/finish | {"ticket":"t","mfa_type":"totp","data":"123456"}"#
+            ]
+        );
+    }
+
+    /// (Some captchas solve themselves.)
+    #[tokio::test]
+    async fn captchas_discord_never_takes_come_to_an_end() {
+        let wants = json!({ "captcha_key": ["captcha-required"], "captcha_sitekey": "s" });
+        let most = MOST_CAPTCHAS as usize;
+        let (http, server) = discord(vec![(400, wants); most + 1]).await;
+        let news = windows(&http, |_| {
+            Some(Proof::Captcha(CaptchaAnswer {
+                key: "solved".into(),
+                ..Default::default()
+            }))
+        });
+        let e = http.request(Method::POST, "/a", None).await.unwrap_err();
+        assert_eq!(GivenUp::of(&e), Some(GivenUp::Captcha));
+        assert_eq!(server.await.unwrap().len(), most + 1);
+        assert_eq!(told(&news).len(), most);
+    }
+
+    /// Discord can want a captcha for the verification, and another
+    /// verification for the request it was for: then with the new ticket.
+    #[tokio::test]
+    async fn a_verification_can_take_more_than_one_step() {
+        let verify = |ticket: &str| json!({ "message": "Two factor is required for this operation", "code": 60003, "mfa": { "ticket": ticket, "methods": [{ "type": "totp" }] } });
+        let captcha = json!({ "captcha_key": ["captcha-required"], "captcha_sitekey": "s" });
+        let (http, server) = discord(vec![
+            (401, verify("t1")),
+            (400, captcha),
+            (200, json!({ "token": "one" })),
+            (401, verify("t2")),
+            (200, json!({ "token": "two" })),
+            (200, json!({ "ok": true })),
+        ])
+        .await;
+        let news = windows(&http, |news| match news {
+            News::Asked(Check {
+                wanted: Wanted::Captcha(_),
+                ..
+            }) => Some(Proof::Captcha(CaptchaAnswer {
+                key: "solved".into(),
+                ..Default::default()
+            })),
+            _ => Some(Proof::Verify {
+                kind: "totp".into(),
+                data: "123456".into(),
+            }),
+        });
+        http.request(Method::DELETE, "/guilds/1", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                "DELETE /guilds/1 | ",
+                r#"POST /mfa/finish | {"ticket":"t1","mfa_type":"totp","data":"123456"}"#,
+                r#"POST /mfa/finish | x-captcha-key: solved | {"ticket":"t1","mfa_type":"totp","data":"123456"}"#,
+                "DELETE /guilds/1 | x-discord-mfa-authorization: one | ",
+                r#"POST /mfa/finish | {"ticket":"t2","mfa_type":"totp","data":"123456"}"#,
+                "DELETE /guilds/1 | x-discord-mfa-authorization: two | ",
+            ]
+        );
+        assert_eq!(
+            told(&news),
+            [
+                "asked verify first",
+                "asked captcha first",
+                "refused anew: Two factor is required for this operation"
+            ]
+        );
+    }
+
     /// Without windows (another account's logout) a refusal is just that. And
     /// a limit is told to the person, while whoever asked still gets the error.
     #[tokio::test]
     async fn other_refusals_go_to_whoever_asked() {
-        let (http, server) =
-            discord(vec![(400, json!({ "captcha_key": ["captcha-required"] }))]).await;
+        let wants = json!({ "captcha_key": ["captcha-required"], "captcha_rqtoken": "secret" });
+        let (http, server) = discord(vec![(400, wants)]).await;
+        let e = http.request(Method::POST, "/a", None).await.unwrap_err();
         assert_eq!(
-            GivenUp::of(&http.request(Method::POST, "/a", None).await.unwrap_err()),
-            None
+            (GivenUp::of(&e), format!("{e:#}").as_str()),
+            (None, "Discord returned 400: Discord refused that.")
         );
         server.await.unwrap();
         let (http, server) = discord(vec![(
