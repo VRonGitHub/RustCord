@@ -529,7 +529,8 @@ mod tests {
 
     /// Discord on this PC: gives these answers one after the other, and tells
     /// what it was sent (the request's first line, its captcha and
-    /// verification headers, and its body).
+    /// verification headers by name, as a Mac writes them in another order,
+    /// and its body).
     async fn discord(answers: Vec<(u16, Value)>) -> (Http, tokio::task::JoinHandle<Vec<String>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -568,17 +569,19 @@ mod tests {
                 let text = String::from_utf8_lossy(&request).into_owned();
                 let (head, body) = text.split_once("\r\n\r\n").unwrap();
                 let mut lines = head.lines();
-                let mut note = lines
-                    .next()
-                    .unwrap()
-                    .trim_end_matches(" HTTP/1.1")
-                    .to_string();
-                for line in lines.filter(|line| {
-                    ["x-captcha", "x-discord-mfa"]
-                        .iter()
-                        .any(|name| line.to_lowercase().starts_with(name))
-                }) {
-                    note += &format!(" | {}", line.to_lowercase());
+                let first = lines.next().unwrap().trim_end_matches(" HTTP/1.1");
+                let mut proofs: Vec<_> = lines
+                    .map(str::to_lowercase)
+                    .filter(|line| {
+                        ["x-captcha", "x-discord-mfa"]
+                            .iter()
+                            .any(|name| line.starts_with(name))
+                    })
+                    .collect();
+                proofs.sort();
+                let mut note = first.to_string();
+                for line in proofs {
+                    note += &format!(" | {line}");
                 }
                 seen.push(format!("{note} | {body}"));
             }
@@ -673,7 +676,7 @@ mod tests {
             server.await.unwrap(),
             [
                 r#"PATCH /users/@me | {"bio":"hi"}"#,
-                r#"PATCH /users/@me | x-captcha-rqtoken: r | x-captcha-key: one | {"bio":"hi"}"#,
+                r#"PATCH /users/@me | x-captcha-key: one | x-captcha-rqtoken: r | {"bio":"hi"}"#,
                 r#"PATCH /users/@me | x-captcha-key: two | {"bio":"hi"}"#,
             ]
         );
