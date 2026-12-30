@@ -309,3 +309,68 @@ impl RustCord {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{CentralPanel, Context, Event, FullOutput, Id, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape};
+
+    /// One frame of a window `size` big with the bar in it.
+    fn frame(ctx: &Context, size: egui::Vec2, text: &str, button: bool, events: Vec<Event>) -> (Nagbar, FullOutput) {
+        let mut answer = Nagbar::default();
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), events, ..Default::default() };
+        let output = ctx.run(input, |ctx| {
+            answer = bar(ctx, &Theme::default(), text, button);
+            CentralPanel::default().show(ctx, |_| {});
+        });
+        (answer, output)
+    }
+
+    fn context() -> Context {
+        let ctx = Context::default();
+        crate::style::install_fonts(&ctx);
+        ctx
+    }
+
+    /// Where the bar's words are, without the button's.
+    fn words(output: &FullOutput) -> Rect {
+        let texts = output.shapes.iter().filter_map(|s| if let Shape::Text(t) = &s.shape { Some(t) } else { None });
+        texts.max_by_key(|t| t.galley.text().len()).unwrap().visual_bounding_rect()
+    }
+
+    #[test]
+    fn the_button_has_its_place_beside_the_text() {
+        for (width, text) in [(1900.0, "Hello!"), (900.0, "Hello!"), (1200.0, &"word ".repeat(56)), (480.0, &"word ".repeat(56))] {
+            let ctx = context();
+            let show = |button| {
+                frame(&ctx, vec2(width, 600.0), text, button, vec![]);
+                frame(&ctx, vec2(width, 600.0), text, button, vec![]).1
+            };
+            let alone = words(&show(false));
+            assert!((alone.center().x - width / 2.0).abs() < 2.0, "{width}: {alone:?}");
+            assert!(ctx.read_response(Id::new("team_message_join")).is_none());
+            let words = words(&show(true));
+            let button = ctx.read_response(Id::new("team_message_join")).unwrap().rect;
+            let close = ctx.read_response(Id::new(("team_message", "dismiss"))).unwrap().rect;
+            assert!(words.left() > 0.0 && words.right() < button.left() && button.right() < close.left(), "{width}: {words:?}, {button:?}, {close:?}");
+            assert!((words.center().y - button.center().y).abs() < 3.0, "{width}: {words:?}, {button:?}");
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_button_is_no_click_on_the_cross() {
+        let ctx = context();
+        let size = vec2(1200.0, 600.0);
+        let click = |id: Id| {
+            frame(&ctx, size, "Hello!", true, vec![]);
+            let pos = ctx.read_response(id).unwrap().rect.center();
+            let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            frame(&ctx, size, "Hello!", true, vec![Event::PointerMoved(pos), press(true)]);
+            let answer = frame(&ctx, size, "Hello!", true, vec![press(false)]).0;
+            (answer.action, answer.dismiss)
+        };
+        frame(&ctx, size, "Hello!", true, vec![]);
+        assert_eq!(click(Id::new("team_message_join")), (true, false));
+        assert_eq!(click(Id::new(("team_message", "dismiss"))), (false, true));
+    }
+}
