@@ -132,6 +132,12 @@ fn tile_click(screen: bool, watched: bool, me: bool, picture: bool) -> TileClick
     }
 }
 
+/// A stream's tile that "Show Unwatched Streams" turned off hides: not
+/// your own, nor one you watch.
+fn unwatched_stream(tile: &Tile, watched: impl Fn(Id) -> bool) -> bool {
+    tile.screen && !tile.me && !watched(tile.id)
+}
+
 /// The menu a right-click on a tile opens: your own stream has one of its own,
 /// everyone else's tiles (and yours without the stream) their person's.
 fn tile_menu(own_stream: bool, user: Id, channel: Id) -> super::voice_menu::VoiceMenuKind {
@@ -141,6 +147,10 @@ fn tile_menu(own_stream: bool, user: Id, channel: Id) -> super::voice_menu::Voic
     } else {
         VoiceMenuKind::User(user, channel)
     }
+}
+
+fn hidden_streams_text(n: usize) -> String {
+    crate::i18n::trf(if n == 1 { "{n} stream hidden" } else { "{n} streams hidden" }, &[("n", &n)])
 }
 
 /// "12:34" or "1:02:03".
@@ -598,6 +608,21 @@ impl RustCord {
         (in_call && self.camera.on.is_some()) || self.store.voice.get(&channel).is_some_and(|users| users.iter().any(|id| self.store.voice_flags_in(channel, *id).video))
     }
 
+    /// You watch `streamer`'s stream in `channel` (from the moment you ask for it).
+    fn watches(&self, channel: Id, streamer: Id) -> bool {
+        self.watching.iter().any(|w| w.channel == channel && w.streamer == streamer)
+    }
+
+    /// How many streams in `channel` "Show Unwatched Streams" hides now.
+    fn hidden_streams(&self, channel: Id) -> usize {
+        if self.voice_ui.prefs.show_unwatched_streams {
+            return 0;
+        }
+        let me = self.store.me_id();
+        let hidden = |id: Id| Some(id) != me && self.store.voice_flags_in(channel, id).streaming && !self.watches(channel, id);
+        self.store.voice.get(&channel).map_or(0, |users| users.iter().filter(|id| hidden(**id)).count())
+    }
+
     /// The participant grid. Returns true if "Invite to Voice" was clicked.
     /// `names`: the name tags show names (while the controls show), not only
     /// mute marks.
@@ -607,6 +632,11 @@ impl RustCord {
             return false;
         }
         let mut tiles = self.call_tile_data(channel, gid);
+        // Hidden before anything asks for their previews.
+        let hidden_streams = self.hidden_streams(channel);
+        if hidden_streams > 0 {
+            tiles.retain(|tile| !unwatched_stream(tile, |id| self.watches(channel, id)));
+        }
         let ctx = ui.ctx().clone();
         let own_stream = self.own_stream_texture(&ctx);
         // The streams you watch play in their tiles, the one on the stage too (a tile
@@ -648,7 +678,7 @@ impl RustCord {
         }
         if tiles.is_empty() {
             let c = area.center();
-            ui.painter().text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, crate::i18n::tr("No one is sharing video"), bold_font(18.0), t.header_primary);
+            ui.painter().text(c - vec2(0.0, 22.0), Align2::CENTER_CENTER, if hidden_streams > 0 { hidden_streams_text(hidden_streams) } else { crate::i18n::tr("No one is sharing video").to_string() }, bold_font(18.0), t.header_primary);
             ui.painter().text(c + vec2(0.0, 4.0), Align2::CENTER_CENTER, crate::i18n::trf(if hidden == 1 { "{n} non-video participant hidden" } else { "{n} non-video participants hidden" }, &[("n", &hidden)]), FontId::proportional(14.0), t.text_muted);
             let b = Rect::from_center_size(c + vec2(0.0, 44.0), vec2(150.0, 36.0));
             let r = ui.interact(b, egui::Id::new("call_show_all"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -656,6 +686,7 @@ impl RustCord {
             ui.painter().text(b.center(), Align2::CENTER_CENTER, crate::i18n::tr("Show Everyone"), bold_font(14.0), t.header_primary);
             if r.clicked() {
                 self.voice_ui.prefs.show_non_video = true;
+                self.voice_ui.prefs.show_unwatched_streams = true;
                 self.voice_ui.changed();
             }
             return false;
@@ -956,7 +987,19 @@ impl RustCord {
             (_, true, false) => 3.0,
             _ => 0.0,
         };
-        let mut x = centred_between(bar, total, if can_invite { 52.0 } else { 8.0 }, if ends > 0.0 { 16.0 + 46.0 * ends } else { 8.0 });
+        let right_end = if ends > 0.0 { 16.0 + 46.0 * ends } else { 8.0 };
+        // Hidden streams have a button at the left end; in a narrow window it takes
+        // Invite's place (More Options has that too).
+        let channel = self.voice.as_ref().map(|v| v.channel);
+        let hidden_streams = channel.map_or(0, |c| self.hidden_streams(c));
+        let room = bar.width() >= 98.0 + total + right_end && !channel.is_some_and(|c| self.is_stage(c));
+        let can_invite = can_invite && (hidden_streams == 0 || room);
+        let left_end = match (can_invite, hidden_streams > 0) {
+            (true, true) => 98.0,
+            (true, false) | (false, true) => 52.0,
+            (false, false) => 8.0,
+        };
+        let mut x = centred_between(bar, total, left_end, right_end);
         let group = |ui: &mut Ui, r: Rect| {
             ui.painter().rect_filled(r, 12.0, SECTION_BG);
             ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0_f32, SECTION_BORDER));
@@ -1076,6 +1119,19 @@ impl RustCord {
                 if let Some(c) = self.voice.as_ref().map(|v| v.channel) {
                     self.open_invite(c, "Voice Channel UI Invite Button");
                 }
+            }
+        }
+        if hidden_streams > 0 {
+            // The way back to streams you don't watch: a DM's call has no other list of them.
+            let b = Rect::from_center_size(pos2(bar.left() + if can_invite { 74.0 } else { 28.0 }, cy), vec2(40.0, 40.0));
+            let tip = format!("{}. {}", hidden_streams_text(hidden_streams), crate::i18n::tr("Click to show"));
+            let r = round_button(ui, b, egui::Id::new("call_hidden_streams"), Color32::TRANSPARENT, overlay(0.16), crate::golive::SCREEN, 20.0, t.interactive_normal, &tip);
+            let badge = b.center() + vec2(11.0, -9.0);
+            ui.painter().circle_filled(badge, 8.0, crate::golive::LIVE_RED);
+            ui.painter().text(badge, Align2::CENTER_CENTER, hidden_streams.min(99), bold_font(10.0), Color32::WHITE);
+            if r.clicked() {
+                self.voice_ui.prefs.show_unwatched_streams = true;
+                self.voice_ui.changed();
             }
         }
         if self.camera.focused.is_some() || self.golive_ui.own_stage {
@@ -1484,6 +1540,16 @@ mod tests {
         assert_eq!(cols, 3, "wide areas put people side by side");
         assert_eq!(elapsed(std::time::Duration::from_secs(75)), "1:15");
         assert_eq!(elapsed(std::time::Duration::from_secs(3723)), "1:02:03");
+    }
+
+    #[test]
+    fn only_streams_of_others_that_you_dont_watch_are_hidden() {
+        let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, color2: None });
+        let tile = |id, me| Tile { id: Id(id), person: person.clone(), muted: false, deafened: false, server: false, speaking: false, screen: false, stream_preview: None, preview: None, me, ringing: false, beside: false, watched: false, stream_muted: None, background: None };
+        let hides = |id, me| tiles_of(tile(id, me), true).map(|t| unwatched_stream(&t, |s| s == Id(5))).collect::<Vec<_>>();
+        assert_eq!(hides(5, false), [false, false], "watched");
+        assert_eq!(hides(6, false), [false, true], "their own tile stays");
+        assert_eq!(hides(7, true), [false, false], "your own stream");
     }
 
     #[test]

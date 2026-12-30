@@ -94,6 +94,7 @@ enum Act {
     Settings,
     Invite,
     ShowNonVideo,
+    ShowUnwatchedStreams,
     ShowOwnCamera,
     MessagePreviews(Id),
     StreamSettings,
@@ -493,6 +494,7 @@ impl RustCord {
         let mut out_vol = self.voice_ui.prefs.output_volume;
         let deaf = self.self_deaf;
         let show_non_video = self.voice_ui.prefs.show_non_video;
+        let show_unwatched = self.voice_ui.prefs.show_unwatched_streams;
         let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
         let can_invite = call_channel
@@ -709,6 +711,9 @@ impl RustCord {
                             }
                             if check_row(ui, &t, "Show Non-Video Participants", show_non_video).clicked() {
                                 acts.push(Act::ShowNonVideo);
+                            }
+                            if check_row(ui, &t, "Show Unwatched Streams", show_unwatched).clicked() {
+                                acts.push(Act::ShowUnwatchedStreams);
                             }
                             if let Some((channel, on)) = previews {
                                 if check_row(ui, &t, "Show New Message Previews", on).clicked() {
@@ -1095,6 +1100,10 @@ impl RustCord {
                 }
                 Act::ShowNonVideo => {
                     self.voice_ui.prefs.show_non_video = !self.voice_ui.prefs.show_non_video;
+                    self.voice_ui.changed();
+                }
+                Act::ShowUnwatchedStreams => {
+                    self.voice_ui.prefs.show_unwatched_streams = !show_unwatched;
                     self.voice_ui.changed();
                 }
                 Act::ShowOwnCamera => {
