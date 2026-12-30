@@ -32,29 +32,24 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.64",
+    version: "0.4.65",
     date: (2026, 12, 30),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Change what you stream.", "Switch to another window or screen while you're live. The stream keeps running."),
-                ("RAM Leaderboard.", "Settings shows who runs RustCord with the least memory. Nobody is on the list without joining it."),
-                ("Ignore a call.", "It stops the ringing on your side, and the caller isn't told."),
-            ],
-        },
-        Section {
-            kind: Kind::Improved,
-            changes: &[
-                ("Lighter screen sharing.", "Sharing your screen takes about half the processor time it took before."),
-                ("Account safety.", "RustCord's requests to Discord are now even closer to a browser's."),
+                ("Discord's checks, everywhere.", "A captcha or a request to verify it's you now shows for every action, as in Discord's own app."),
+                ("Warnings from Discord.", "RustCord shows when Discord limits your account or a server, or needs something from you."),
+                ("Call timers in the channel list.", "Voice channels with people in them show in green how long the call has been going, whether you're in it or not."),
+                ("Two lists on the RAM Leaderboard.", "One for 10 MB and up, one for any number. Point at a name to see when it was recorded."),
             ],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Frozen and blurry streams.", "They recover by themselves within seconds, also when someone streams from a phone."),
-                ("Lost connections.", "After a network problem, your chats and your call come back by themselves."),
+                ("Streams that crashed.", "RustCord no longer closes when your graphics card is busy for a moment."),
+                ("Yellow borders.", "Windows 10 no longer draws one around the window or screen you share."),
+                ("Custom invite links.", "Changing your server's link no longer hangs when Discord wants to verify you first."),
             ],
         },
     ],
