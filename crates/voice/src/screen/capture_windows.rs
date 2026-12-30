@@ -756,7 +756,27 @@ fn start_item<T: Item>(
         ColorFormat::Bgra8,
         flags,
     );
-    Handler::start_free_threaded(native).map_err(|error| start_failure(&error))
+    // The Windows capture API can hang while creating a session if its capture service
+    // stops responding. Keep that wait off the share worker so Go Live can report a failure.
+    const START_TIMEOUT: Duration = Duration::from_secs(10);
+    let (started, result) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("rustcord-wgc-start".into())
+        .spawn(move || {
+            let _ = started.send(Handler::start_free_threaded(native));
+        })
+        .map_err(|_| "Could not start Windows screen capture")?;
+    match result.recv_timeout(START_TIMEOUT) {
+        Ok(Ok(control)) => Ok(control),
+        Ok(Err(error)) => Err(start_failure(&error)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            log::error!("Go Live: Windows Graphics Capture did not start within {START_TIMEOUT:?}");
+            Err("Windows screen capture did not respond; restart the Windows capture service and try again")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("Windows could not start its screen-capture service")
+        }
+    }
 }
 
 /// One still of a source: its first captured frame, within half a second.
