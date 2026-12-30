@@ -21,10 +21,13 @@ on:
       - "trailer/**"
       - "website/**"
       - ".github/ISSUE_TEMPLATE/**"
+      - ".github/web-client/**"
       - ".github/*.*"
+      - ".github/workflows/build-cache.yml"
       - ".github/workflows/linux.yml"
       - ".github/workflows/macos.yml"
       - ".github/workflows/package-managers.yml"
+      - ".github/workflows/web-client.yml"
       - ".github/workflows/website.yml"
   pull_request:
     paths-ignore: *no-app-code
@@ -35,8 +38,9 @@ permissions:
 
 concurrency:
   # A newer push to the same branch or pull request stops the build before it. Version
-  # tags are never stopped: their build makes the release's files.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # tags are never stopped: their build makes the release's files. (Nor does a push stop a
+  # build that was started by hand or by build-cache.yml.)
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 # The installer and the tests run side by side, each on its own machine: they compile
@@ -55,6 +59,10 @@ jobs:
           - runner: windows-11-arm
             arch: arm64
     runs-on: ${{ matrix.runner }}
+    env:
+      # Optimising all crates together takes more than half of the build. Only a version's
+      # files need it, and x64's come from the maintainer's PC.
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.ref_type == 'tag' && matrix.arch == 'arm64' && 'thin' || 'off' }}
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -73,20 +81,24 @@ jobs:
       - &rust
         uses: dtolnay/rust-toolchain@stable
 
+      - &pack-tighter
+        if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pack-tighter
+
       - &cache
-        # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
-        # 10 GB for the whole repository, and copies from pull requests and version tags,
-        # which no other run can use, mostly pushed main's out before one could use them.
+        # The compiled dependencies, kept between runs. Only the runs that build-cache.yml
+        # starts store them: GitHub keeps 10 GB for the whole repository, and copies from every
+        # other run mostly pushed out the ones that were still needed.
         uses: Swatinem/rust-cache@v2
         with:
           # (Cargo doesn't notice a change inside ARM64's CMake file.)
           key: ${{ hashFiles('packaging/windows-arm64.*') }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
 
       - name: Check Cargo.lock is up to date
         # build-installer.cmd would quietly update it (a version bump needs
         # that on the maintainer's PC); here it must already match.
-        run: cargo fetch --locked
+        run: cargo fetch --locked --target ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}-pc-windows-msvc
 
       - name: Build the installer
         # RustCord, the uninstaller and the setup program, in release mode.
@@ -172,6 +184,7 @@ jobs:
       - *checkout
       - *nasm
       - *rust
+      - *pack-tighter
       - *cache
 
       - name: Test

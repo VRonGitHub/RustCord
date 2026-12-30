@@ -1,0 +1,18 @@
+# The stored build parts packed a third smaller, in the same time: `actions/cache` packs them with
+# zstd as it is, which looks back a few megabytes only, and libraries hold the same code in many
+# places. Whoever unpacks them needs nothing for it: zstd's own limit is this very size (2^27).
+name: Pack the stored build parts tighter
+description: Goes before the step that stores them
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        mkdir -p "$RUNNER_TEMP/pack-tighter"
+        # (`zstdmt` on Linux and macOS, `zstd -T0` on Windows.)
+        for name in zstd zstdmt; do
+          real=$(command -v "$name") || continue
+          printf '#!/bin/sh\nexec "%s" --long=27 "$@"\n' "$real" > "$RUNNER_TEMP/pack-tighter/$name"
+          chmod +x "$RUNNER_TEMP/pack-tighter/$name"
+        done
+        echo "$RUNNER_TEMP/pack-tighter" >> "$GITHUB_PATH"

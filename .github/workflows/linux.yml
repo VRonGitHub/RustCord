@@ -24,9 +24,12 @@ on:
       - "trailer/**"
       - "website/**"
       - ".github/ISSUE_TEMPLATE/**"
+      - ".github/web-client/**"
       - ".github/*.*"
+      - ".github/workflows/build-cache.yml"
       - ".github/workflows/macos.yml"
       - ".github/workflows/package-managers.yml"
+      - ".github/workflows/web-client.yml"
       - ".github/workflows/website.yml"
       - ".github/workflows/windows.yml"
   pull_request:
@@ -38,8 +41,9 @@ permissions:
 
 concurrency:
   # A newer push to the same branch or pull request stops the build before it. Version
-  # tags are never stopped: their build makes the release's files.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # tags are never stopped: their build makes the release's files. (Nor does a push stop a
+  # build that was started by hand or by build-cache.yml.)
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 # The build and the tests run side by side, each on its own machine: they compile everything
@@ -63,6 +67,10 @@ jobs:
             runner: ubuntu-22.04-arm
             appimagetool: f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
     runs-on: ${{ matrix.runner }}
+    env:
+      # Optimising all crates together takes more than half of the build. Only a version's
+      # files need it; without it the same code is checked, and an artifact is a little slower.
+      CARGO_PROFILE_RELEASE_LTO: ${{ github.ref_type == 'tag' && 'thin' || 'off' }}
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -85,15 +93,19 @@ jobs:
       - &rust
         uses: dtolnay/rust-toolchain@stable
 
+      - &pack-tighter
+        if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/pack-tighter
+
       - &cache
-        # The compiled dependencies, kept between runs. Only main saves them: GitHub keeps
-        # 10 GB for the whole repository, and copies from pull requests and version tags,
-        # which no other run can use, mostly pushed main's out before one could use them.
+        # The compiled dependencies, kept between runs. Only the runs that build-cache.yml
+        # starts store them: GitHub keeps 10 GB for the whole repository, and copies from every
+        # other run mostly pushed out the ones that were still needed.
         uses: Swatinem/rust-cache@v2
         with:
           # (v0's copies hold the build and the tests together, from when they were one job.)
           prefix-key: v1-rust
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' }}
 
       - name: Build
         # The badge registry's address comes from a repository secret, like
@@ -154,6 +166,7 @@ jobs:
       - *checkout
       - *system-libraries
       - *rust
+      - *pack-tighter
       - *cache
 
       - name: Video decoders for the tests
