@@ -5065,6 +5065,7 @@
   "Turn On Camera (once you're connected)": "カメラをオン（接続後）",
   "Turn off highlights": "ハイライトをオフにする",
   "Turn off mobile push notifications": "モバイルのプッシュ通知をオフにする",
+  "Turn off what you don't want to see, on yourself too: it is then neither downloaded nor drawn. Others still see what you wear.": "自分のものも含め、見たくないものをオフにできます。オフにするとダウンロードも表示もされません。他の人には、あなたが付けているものが引き続き表示されます。",
   "Turn off {name}": "{name}をオフにする",
   "Turn on {name}": "{name}をオンにする",
   "Turn people and streams up past 200% with clipping protection.": "音割れを防ぎながら、ユーザーや配信の音量を200%より大きくできます。",

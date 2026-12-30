@@ -309,7 +309,7 @@ fn owned(purchases: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<Owned> {
             let string = |key: &str| item[key].as_str().filter(|s| !s.is_empty()).map(str::to_string);
             let cosmetic = Cosmetic { sku, asset: string("asset").unwrap_or_default(), palette: string("palette") };
             let (picture, plate) = match kind {
-                DECORATION => (super::decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
+                DECORATION => (super::chosen_decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
                 EFFECT => (string("thumbnailPreviewSrc"), None),
                 NAMEPLATE => (None, Some(wearing(&cosmetic))),
                 _ => (None, None),
@@ -689,7 +689,7 @@ impl RustCord {
         let draft = self.profile_editor.draft.clone();
         let tag = draft.tag.map(|g| self.primary_guild_of(g));
         let (profile, banner, avatar) = preview(user, profile, guild, &draft, tag);
-        let decoration = super::decoration_uri(&profile.user, false);
+        let decoration = super::chosen_decoration_uri(&profile.user, false);
         // An effect you own has its thumbnail at hand; another waits for its product.
         let effect = draft.effect.as_ref().map(|c| c.sku);
         let owned = effect.and_then(|sku| match &self.profile_editor.owned {
@@ -794,7 +794,7 @@ impl RustCord {
         if !server {
             tile_title(ui, t, "Nameplate", false);
             let (r, resp) = tile(ui, vec2(ui.available_width(), 40.0), crate::i18n::tr("Change Nameplate"), false);
-            super::paint_nameplate(ui, r, 8.0, user, super::Plate::MemberList, resp.hovered(), false, None);
+            super::paint_chosen_nameplate(ui, r, 8.0, user, resp.hovered());
             ui.painter().circle_filled(pos2(r.left() + 22.0, r.center().y), 12.0, overlay(0.2));
             ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + 42.0, r.center().y - 6.0), vec2(r.width() * 0.5, 12.0)), 6.0, overlay(0.2));
             if resp.clicked() {
@@ -1062,7 +1062,7 @@ impl RustCord {
                     let (r, resp) = tile(ui, size, &o.name, worn == Some(o.item.sku));
                     match &o.plate {
                         Some(user) => {
-                            super::paint_nameplate(ui, r, 8.0, user, super::Plate::MemberList, resp.hovered(), false, None);
+                            super::paint_chosen_nameplate(ui, r, 8.0, user, resp.hovered());
                             ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, &o.name, FontId::proportional(14.0), t.header_primary);
                         }
                         None => {

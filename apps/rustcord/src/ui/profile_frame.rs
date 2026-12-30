@@ -131,6 +131,11 @@ impl RustCord {
     /// The profile frame `user` wears (in `guild`), asking Discord what it is
     /// made of the first time.
     pub(super) fn want_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
+        self.chosen_profile_frame(super::worn(&super::PROFILE_FRAMES, Some(user))?, guild)
+    }
+
+    /// The same, shown or not: for the profile editor.
+    pub(super) fn chosen_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
         let sku = self.profile_for(user, guild)?.profile_frame()?;
         let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
         self.api_get_once(&format!("frame:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));

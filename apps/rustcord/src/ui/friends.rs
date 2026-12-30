@@ -1118,7 +1118,7 @@ impl RustCord {
         let name = self.friend_name(g.user);
         let av = Rect::from_min_size(header.min + vec2(15.0, 18.0), vec2(32.0, 32.0));
         paint_avatar(ui, av, Some(user.avatar_or_default(64)), &name);
-        if let Some(deco) = user.decoration_url() {
+        if let Some(deco) = super::decoration_uri(&user, false) {
             egui::Image::new(deco).paint_at(ui, av.expand(3.2));
         }
         // Game icon in the header's corner.

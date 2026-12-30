@@ -4042,8 +4042,8 @@ impl RustCord {
         // profile (moved in and back out, not copied).
         let key = (me, guild);
         let saved = self.profiles.insert(key, Ok(std::mem::take(profile)));
-        let effect = self.want_profile_effect(me, guild);
-        let frame = self.want_profile_frame(me, guild);
+        let effect = self.chosen_profile_effect(me, guild);
+        let frame = self.chosen_profile_frame(me, guild);
         let ct = self.card_text_theme(me, guild);
         let bg = self.popout_background(me, guild);
         let mut draft = std::mem::take(&mut self.profile_editor.draft);

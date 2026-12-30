@@ -1158,6 +1158,12 @@ pub static GROUP_SPACING: std::sync::atomic::AtomicU32 = std::sync::atomic::Atom
 pub static UNDERLINE_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SWITCH_ICONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static NAME_STYLES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Appearance → Profiles: which of the cosmetics people wear are shown. One
+/// that isn't is never asked for, so it costs no download and no memory.
+pub static AVATAR_DECORATIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static NAMEPLATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static PROFILE_EFFECTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+pub static PROFILE_FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 /// Accessibility → Chat Message Display → Compact, and its small avatars.
 pub static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static COMPACT_AVATARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1500,9 +1506,20 @@ pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> Stri
     }
 }
 
+/// What someone wears of a kind of cosmetic, unless its `switch` is off.
+pub fn worn<T>(switch: &std::sync::atomic::AtomicBool, cosmetic: Option<T>) -> Option<T> {
+    cosmetic.filter(|_| switch.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// The avatar decoration to draw on someone, if decorations are shown.
+pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
+    chosen_decoration_uri(worn(&AVATAR_DECORATIONS, Some(user))?, playing)
+}
+
 /// A user's avatar decoration (frame): Discord's animated PNG while `playing`
 /// (played by the animation player), the still otherwise or while it loads.
-pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
+/// Shown or not: for the profile editor, where you choose one.
+pub fn chosen_decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
     let d = user.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty())?;
     let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset);
     if playing && animating() && d.asset.starts_with("a_") {
@@ -2421,6 +2438,11 @@ fn strip_mesh(
     mesh
 }
 
+/// The nameplate being chosen in the profile editor, shown or not elsewhere.
+pub fn paint_chosen_nameplate(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model::User, hovered: bool) {
+    ui.painter().extend(chosen_nameplate_shapes(ui, rect, rounding, user, Plate::MemberList, hovered, false, None));
+}
+
 /// A user's nameplate (shop cosmetic) behind `rect`, the way Discord draws
 /// it: a horizontal tint in the nameplate's palette colour, and the picture
 /// fitted to the row's height on the right at the placement's opacity. In
@@ -2435,6 +2457,12 @@ pub fn paint_nameplate(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model
 /// [`paint_nameplate`]'s shapes, for rows that know where their name ends
 /// only after drawing it (put them in a slot reserved beforehand).
 pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model::User, place: Plate, hovered: bool, selected: bool, name_right: Option<f32>) -> Vec<egui::Shape> {
+    let Some(user) = worn(&NAMEPLATES, Some(user)) else { return Vec::new() };
+    chosen_nameplate_shapes(ui, rect, rounding, user, place, hovered, selected, name_right)
+}
+
+/// [`nameplate_shapes`], shown or not: for the profile editor.
+fn chosen_nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::model::User, place: Plate, hovered: bool, selected: bool, name_right: Option<f32>) -> Vec<egui::Shape> {
     let mut out = Vec::new();
     let Some(url) = user.nameplate_url() else { return out };
     if !ui.is_rect_visible(rect) {
@@ -3899,5 +3927,47 @@ mod contained_tests {
         assert_eq!(contained(cell, vec2(96.0, 48.0)), Rect::from_min_size(pos2(10.0, 30.0), vec2(40.0, 20.0)));
         assert_eq!(contained(cell, vec2(24.0, 96.0)), Rect::from_min_size(pos2(25.0, 20.0), vec2(10.0, 40.0)));
         assert_eq!(contained(cell, vec2(0.0, 96.0)), cell);
+    }
+}
+
+#[cfg(test)]
+mod cosmetics_tests {
+    use super::*;
+    use discord::model::{AvatarDecoration, Collectibles, Nameplate, User};
+    use std::sync::atomic::Ordering::Relaxed;
+
+    /// A kind of cosmetic that is off asks for no picture; the profile
+    /// editor still shows what you are choosing (#660). (One test: the
+    /// switches are shared by the whole process.)
+    #[test]
+    fn a_cosmetic_turned_off_is_not_drawn() {
+        let user = User {
+            avatar_decoration_data: Some(AvatarDecoration { asset: "abc".into(), sku_id: None }),
+            collectibles: Some(Box::new(Collectibles { nameplate: Some(Nameplate { asset: "plate/".into(), palette: Some("cobalt".into()), label: None, sku_id: None }) })),
+            ..Default::default()
+        };
+        let row = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 40.0));
+        let plates = |choosing: bool| {
+            let mut drawn = 0;
+            let _ = egui::Context::default().run(Default::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    drawn = if choosing { chosen_nameplate_shapes(ui, row, 6.0, &user, Plate::MemberList, false, false, None) } else { nameplate_shapes(ui, row, 6.0, &user, Plate::MemberList, false, false, None) }.len();
+                });
+            });
+            drawn
+        };
+        assert!(decoration_uri(&user, false).is_some() && plates(false) > 0);
+        assert_eq!(worn(&PROFILE_EFFECTS, Some(1)), Some(1));
+
+        for switch in [&AVATAR_DECORATIONS, &NAMEPLATES, &PROFILE_EFFECTS] {
+            switch.store(false, Relaxed);
+        }
+        let off = (decoration_uri(&user, false), plates(false), worn(&PROFILE_EFFECTS, Some(1)));
+        let choosing = (chosen_decoration_uri(&user, false), plates(true));
+        for switch in [&AVATAR_DECORATIONS, &NAMEPLATES, &PROFILE_EFFECTS] {
+            switch.store(true, Relaxed);
+        }
+        assert_eq!(off, (None, 0, None));
+        assert!(choosing.0.is_some() && choosing.1 > 0, "the editor shows them");
     }
 }
