@@ -1582,8 +1582,33 @@ struct ScreenEncoder {
     hardware: Option<hardware::Encoder>,
     settings: Settings,
     bitrate: u32,
-    /// The previous picture was dropped after encoding: the next one must be a keyframe.
-    restart: bool,
+    restart: Restart,
+}
+
+/// After a picture that was left out, viewers can go on only from a keyframe: the pictures before
+/// one refer to it.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[derive(Default)]
+struct Restart {
+    due: bool,
+    /// How many pictures weren't one since.
+    others: u32,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Restart {
+    /// An encoder that was asked for a keyframe this often doesn't make any.
+    const PATIENCE: u32 = 10;
+
+    /// Whether this picture can go out.
+    fn takes(&mut self, keyframe: bool) -> Result<bool, &'static str> {
+        if keyframe || !self.due {
+            *self = Self::default();
+            return Ok(true);
+        }
+        self.others += 1;
+        if self.others < Self::PATIENCE { Ok(false) } else { Err("The hardware encoder makes no keyframe") }
+    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
@@ -1611,7 +1636,7 @@ impl ScreenEncoder {
             hardware,
             settings,
             bitrate,
-            restart: false,
+            restart: Restart::default(),
         })
     }
 
@@ -1656,19 +1681,17 @@ impl ScreenEncoder {
         force_keyframe: bool,
     ) -> Result<(Vec<u8>, bool), &'static str> {
         let size = (self.settings.width as usize, self.settings.height as usize);
-        let force_keyframe = force_keyframe || self.restart;
         let mut software_force = force_keyframe;
         if let Some(hardware) = self.hardware.as_mut() {
-            match frame.encode_hardware(hardware, size, force_keyframe) {
-                Ok(encoded) => {
-                    self.restart = false;
-                    return Ok(encoded);
-                }
+            let encoded = frame
+                .encode_hardware(hardware, size, force_keyframe || self.restart.due)
+                .and_then(|encoded| Ok(self.restart.takes(encoded.1)?.then_some(encoded)));
+            match encoded {
+                Ok(encoded) => return Ok(encoded.unwrap_or_default()),
                 // One picture over the transport limit, or one a busy graphics card doesn't
-                // get done in time, is dropped: that is no broken encoder. Later pictures
-                // would reference it, so the next one is a keyframe.
+                // get done in time, is dropped: that is no broken encoder.
                 Err(reason @ (OVERSIZED | LATE)) => {
-                    if !std::mem::replace(&mut self.restart, true) {
+                    if !std::mem::replace(&mut self.restart.due, true) {
                         log::info!("video: a picture is left out ({reason})");
                     }
                     return Ok((Vec::new(), false));
@@ -2409,6 +2432,23 @@ mod tests {
         }
         // Another size than the encoder's.
         assert!(encode_nv12(&mut software, &mut colours, &planes(638), (width, height), true).is_err());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn only_a_keyframe_follows_a_picture_that_was_left_out() {
+        let mut restart = Restart::default();
+        assert_eq!(restart.takes(false), Ok(true));
+        restart.due = true;
+        for _ in 0..3 {
+            assert_eq!(restart.takes(false), Ok(false));
+        }
+        assert_eq!(restart.takes(true), Ok(true));
+        assert_eq!(restart.takes(false), Ok(true));
+        // An encoder that doesn't make any is given up.
+        restart.due = true;
+        let given_up = (1..100).find(|_| restart.takes(false).is_err());
+        assert_eq!(given_up, Some(Restart::PATIENCE));
     }
 
     /// The real encoder path (the system's hardware encoder where there is one, else OpenH264)

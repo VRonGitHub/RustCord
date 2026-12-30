@@ -62,6 +62,8 @@ pub(super) struct Freshness {
     origin: Instant,
     /// When it last changed, in milliseconds after `origin`.
     changed: AtomicU64,
+    /// When Windows last brought one, changed or not, counted from 1 in the same way.
+    arrived: AtomicU64,
     fingerprint: AtomicU64,
 }
 
@@ -70,8 +72,19 @@ impl Freshness {
         Self {
             origin: Instant::now(),
             changed: AtomicU64::new(0),
+            arrived: AtomicU64::new(0),
             fingerprint: AtomicU64::new(0),
         }
+    }
+
+    /// Windows has brought a picture, whether it goes out or not.
+    pub(super) fn arrived(&self) {
+        let now = self.millis(Instant::now()).saturating_add(1);
+        self.arrived.store(now, Ordering::Relaxed);
+    }
+
+    pub(super) fn arrived_since(&self, at: Instant) -> bool {
+        self.arrived.load(Ordering::Relaxed) > self.millis(at)
     }
 
     /// One BGRA picture whose rows lie `width * 4` bytes apart.
@@ -648,6 +661,18 @@ mod tests {
         std::thread::sleep(Duration::from_millis(5));
         freshness.record(&picture, 64, 36);
         assert!(freshness.changed_since(first));
+    }
+
+    #[test]
+    fn a_picture_that_does_not_go_out_has_arrived_too() {
+        let freshness = Freshness::new();
+        let first = Instant::now();
+        assert!(!freshness.arrived_since(first));
+        freshness.arrived();
+        assert!(freshness.arrived_since(first));
+        assert!(!freshness.changed_since(first));
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!freshness.arrived_since(Instant::now()));
     }
 
     #[test]

@@ -6,8 +6,6 @@
 //! Duplication, which OBS's display capture also uses, draws no border. Where Windows refuses
 //! it, Windows Graphics Capture shares the screen as before. Windows 11 keeps Windows Graphics
 //! Capture, which hides its border there, for as long as it answers.
-//!
-//! A single window's part of the screen's pictures goes to borderless_windows.rs.
 #![allow(unsafe_code)]
 
 use super::Flags;
@@ -19,11 +17,11 @@ use std::sync::{
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::{
-    Foundation::{E_ACCESSDENIED, E_INVALIDARG, HMODULE, RECT},
+    Foundation::{E_ACCESSDENIED, E_INVALIDARG, HMODULE},
     Graphics::{
         Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
         Direct3D11::{
-            D3D11_BOX, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+            D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
             D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
             D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
         },
@@ -33,8 +31,8 @@ use windows::Win32::{
                 DXGI_MODE_ROTATION_ROTATE180, DXGI_MODE_ROTATION_ROTATE270, DXGI_SAMPLE_DESC,
             },
             CreateDXGIFactory1, DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
-            DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
-            IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+            DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIFactory1, IDXGIOutput1,
+            IDXGIOutputDuplication, IDXGIResource,
         },
         Gdi::HMONITOR,
     },
@@ -53,9 +51,11 @@ const GONE_AFTER: Duration = Duration::from_secs(3);
 
 /// Why the screen can't be duplicated (now).
 pub(super) enum Error {
-    /// Not at the moment: the display mode is changing, the secure desktop (a UAC prompt,
-    /// Ctrl+Alt+Del) is up, or another capture still holds the screen.
+    /// Not at the moment: the display mode is changing, or the secure desktop (a UAC prompt,
+    /// Ctrl+Alt+Del) is up.
     Lost,
+    /// RustCord itself is still duplicating the screen, or too many programs are.
+    Held,
     /// For good: the screen is gone, or Windows refuses.
     Failed(&'static str),
 }
@@ -117,6 +117,7 @@ impl Error {
     pub(super) fn reason(&self) -> &'static str {
         match self {
             Error::Lost => "the screen is not available right now",
+            Error::Held => "the screen is still being captured",
             Error::Failed(reason) => reason,
         }
     }
@@ -125,59 +126,39 @@ impl Error {
 /// Hands on pictures until stopped, opening the screen again whenever Windows takes it away.
 /// A screen that is gone for good ends the share, as Windows Graphics Capture does.
 fn run(mut screen: Screen, monitor: HMONITOR, flags: &mut Flags, quit: &AtomicBool) {
-    let stopped =
-        |flags: &Flags| quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire);
-    while !stopped(flags) {
-        // Nothing is taken before it is due: if it were left out, and nothing changed after
-        // it, viewers would never see it. Windows adds to it what changes meanwhile.
-        let wait = flags.due_in();
-        if !wait.is_zero() {
-            std::thread::sleep(wait.min(Duration::from_millis(u64::from(WAIT_MS))));
-            continue;
+    let gone = |flags: &Flags, error: &Error| {
+        log::warn!("Go Live: the screen can't be shared any more ({})", error.reason());
+        flags.stop.store(true, Ordering::Release);
+    };
+    while let Err(error) = screen.hand_on_all(flags, quit) {
+        if matches!(error, Error::Failed(_)) {
+            return gone(flags, &error);
         }
-        let handed_on = match screen.take() {
-            Ok(Some(taken)) if flags.due() => taken.hand_on(flags, None),
-            Ok(_) => continue,
-            Err(error) => Err(error),
-        };
-        let Err(error) = handed_on else {
-            if flags.once {
-                return;
-            }
-            continue;
-        };
-        // A picture that didn't go out frees the encoder's slot for the next one.
-        flags.pending.store(false, Ordering::Release);
-        if let Error::Failed(reason) = error {
-            log::warn!("Go Live: the screen can't be shared any more ({reason})");
-            flags.stop.store(true, Ordering::Release);
-            return;
-        }
+        // Windows lets a program duplicate a screen once at a time: this one has to go before
+        // the screen can be opened again.
+        drop(screen);
         let lost = Instant::now();
-        loop {
+        screen = loop {
             std::thread::sleep(REOPEN_DELAY);
-            if stopped(flags) {
+            if over(flags, quit) {
                 return;
             }
             match Screen::open(monitor) {
-                Ok(reopened) => {
-                    screen = reopened;
-                    break;
-                }
+                Ok(screen) => break screen,
                 Err(Error::Lost) => {}
-                Err(Error::Failed(_)) if lost.elapsed() < GONE_AFTER => {}
-                Err(Error::Failed(reason)) => {
-                    log::warn!("Go Live: the screen can't be shared any more ({reason})");
-                    flags.stop.store(true, Ordering::Release);
-                    return;
-                }
+                Err(_) if lost.elapsed() < GONE_AFTER => {}
+                Err(error) => return gone(flags, &error),
             }
-        }
+        };
     }
 }
 
+fn over(flags: &Flags, quit: &AtomicBool) -> bool {
+    quit.load(Ordering::Acquire) || flags.stop.load(Ordering::Acquire)
+}
+
 /// One screen's duplication and the Direct3D device it copies pictures with.
-pub(super) struct Screen {
+struct Screen {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
@@ -241,9 +222,8 @@ impl Turn {
 }
 
 /// A picture the screen has handed out. Dropping it gives it back.
-pub(super) struct Taken<'a> {
+struct Taken<'a> {
     screen: &'a mut Screen,
-    info: DXGI_OUTDUPL_FRAME_INFO,
     picture: Option<IDXGIResource>,
     given_back: bool,
 }
@@ -264,34 +244,8 @@ impl Taken<'_> {
         unsafe { self.screen.duplication.ReleaseFrame() }.map_err(|_| Error::Lost)
     }
 
-    /// Whether anything in this part of the screen is new since the picture before.
-    pub(super) fn changed(&self, area: &RECT) -> bool {
-        let size = self.info.TotalMetadataBufferSize;
-        let touches = |rect: &RECT| {
-            rect.left < area.right && rect.right > area.left && rect.top < area.bottom && rect.bottom > area.top
-        };
-        let mut drawn = vec![RECT::default(); size as usize / size_of::<RECT>()];
-        let mut moved = vec![DXGI_OUTDUPL_MOVE_RECT::default(); size as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>()];
-        let (mut drawn_size, mut moved_size) = (0, 0);
-        // SAFETY: both lists have room for `size` bytes, which holds all there is of either.
-        let read = size > 0
-            && unsafe {
-                let duplication = &self.screen.duplication;
-                duplication.GetFrameDirtyRects(size, drawn.as_mut_ptr(), &mut drawn_size).is_ok()
-                    && duplication.GetFrameMoveRects(size, moved.as_mut_ptr(), &mut moved_size).is_ok()
-            };
-        // (Without the lists, it may well be.)
-        !read
-            || drawn.iter().take(drawn_size as usize / size_of::<RECT>()).any(touches)
-            || moved
-                .iter()
-                .take(moved_size as usize / size_of::<DXGI_OUTDUPL_MOVE_RECT>())
-                .any(|moved| touches(&moved.DestinationRect))
-    }
-
-    /// Hands on the picture, or this part of it.
-    pub(super) fn hand_on(mut self, flags: &mut Flags, area: Option<RECT>) -> Result<(), Error> {
-        let copied = self.screen.copy(self.picture.take(), area);
+    fn hand_on(mut self, flags: &mut Flags) -> Result<(), Error> {
+        let copied = self.screen.copy(self.picture.take());
         // It goes back as soon as it is copied.
         let given_back = self.give_back();
         let (staging, width, height) = copied?;
@@ -301,12 +255,30 @@ impl Taken<'_> {
 }
 
 impl Screen {
-    /// Whether it is turned: a part of its pictures isn't where it is on the desktop then.
-    pub(super) fn is_turned(&self) -> bool {
-        self.turn != Turn::Not
+    /// Hands on pictures until the share is over.
+    fn hand_on_all(&mut self, flags: &mut Flags, quit: &AtomicBool) -> Result<(), Error> {
+        while !over(flags, quit) {
+            // Nothing is taken before it is due: if it were left out, and nothing changed after
+            // it, viewers would never see it. Windows adds to it what changes meanwhile.
+            let wait = flags.due_in();
+            if !wait.is_zero() {
+                std::thread::sleep(wait.min(Duration::from_millis(u64::from(WAIT_MS))));
+                continue;
+            }
+            let Some(taken) = self.take()? else { continue };
+            if !flags.due() {
+                continue;
+            }
+            // (A picture that didn't go out frees the encoder's slot for the next one.)
+            taken.hand_on(flags).inspect_err(|_| flags.pending.store(false, Ordering::Release))?;
+            if flags.once {
+                break;
+            }
+        }
+        Ok(())
     }
 
-    pub(super) fn open(monitor: HMONITOR) -> Result<Self, Error> {
+    fn open(monitor: HMONITOR) -> Result<Self, Error> {
         // SAFETY: DXGI and Direct3D 11 calls on interfaces this function holds; every out
         // pointer is a local of the type the call writes.
         unsafe {
@@ -344,21 +316,13 @@ impl Screen {
                     let output: IDXGIOutput1 = output
                         .cast()
                         .map_err(|_| Error::Failed("Desktop Duplication is unavailable"))?;
-                    let duplication = output.DuplicateOutput(&device).map_err(|error| {
-                        // The secure desktop is up, or another switch is under way; or
-                        // RustCord itself is still duplicating this screen, or too many
-                        // programs are.
-                        const FOR_NOW: [windows::core::HRESULT; 4] = [
-                            E_ACCESSDENIED,
-                            DXGI_ERROR_ACCESS_LOST,
-                            E_INVALIDARG,
-                            DXGI_ERROR_NOT_CURRENTLY_AVAILABLE,
-                        ];
-                        if FOR_NOW.contains(&error.code()) {
-                            return Error::Lost;
+                    let duplication = output.DuplicateOutput(&device).map_err(|error| match error.code() {
+                        E_ACCESSDENIED | DXGI_ERROR_ACCESS_LOST => Error::Lost,
+                        E_INVALIDARG | DXGI_ERROR_NOT_CURRENTLY_AVAILABLE => Error::Held,
+                        code => {
+                            log::info!("Go Live: Windows refused to duplicate the screen ({code:?})");
+                            Error::Failed("Windows refused to duplicate the screen")
                         }
-                        log::info!("Go Live: Windows refused to duplicate the screen ({:?})", error.code());
-                        Error::Failed("Windows refused to duplicate the screen")
                     })?;
                     return Ok(Self {
                         device,
@@ -375,7 +339,7 @@ impl Screen {
     }
 
     /// Waits a moment for a new picture.
-    pub(super) fn take(&mut self) -> Result<Option<Taken<'_>>, Error> {
+    fn take(&mut self) -> Result<Option<Taken<'_>>, Error> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut picture: Option<IDXGIResource> = None;
         // SAFETY: both out pointers are locals of the types the call writes.
@@ -388,7 +352,7 @@ impl Screen {
             Err(error) if error.code() == DXGI_ERROR_ACCESS_LOST => return Err(Error::Lost),
             Err(_) => return Err(Error::Failed("Windows stopped duplicating the screen")),
         }
-        let mut taken = Taken { screen: self, info, picture, given_back: false };
+        let mut taken = Taken { screen: self, picture, given_back: false };
         // Nothing was drawn: the pointer moved, or it is what comes first, before the screen's
         // own first picture, which is black and on some PCs in a format of its own.
         if info.LastPresentTime == 0 {
@@ -413,24 +377,20 @@ impl Screen {
         let picture = unsafe {
             std::slice::from_raw_parts(mapped.pData.cast::<u8>(), stride * height as usize)
         };
-        let delivered = if self.is_turned() {
+        let delivered = if self.turn == Turn::Not {
+            flags.deliver(picture, stride, width, height)
+        } else {
             let size = (width as usize, height as usize);
             let (wide, high) = self.turn.apply(picture, stride, size, &mut self.upright);
             flags.deliver(&self.upright, wide * 4, wide as u32, high as u32)
-        } else {
-            flags.deliver(picture, stride, width, height)
         };
         // SAFETY: mapped above.
         unsafe { self.context.Unmap(staging, 0) };
         delivered.map_err(Error::Failed)
     }
 
-    /// Copies the picture, or this part of it, into the staging texture; its size comes with it.
-    fn copy(
-        &mut self,
-        resource: Option<IDXGIResource>,
-        area: Option<RECT>,
-    ) -> Result<(ID3D11Texture2D, u32, u32), Error> {
+    /// Copies the picture into the staging texture; its size comes with it.
+    fn copy(&mut self, resource: Option<IDXGIResource>) -> Result<(ID3D11Texture2D, u32, u32), Error> {
         let picture: ID3D11Texture2D = resource
             .and_then(|resource| resource.cast().ok())
             .ok_or(Error::Lost)?;
@@ -441,24 +401,7 @@ impl Screen {
         if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
             return Err(Error::Failed("the screen's picture format is not BGRA"));
         }
-        let all = RECT { left: 0, top: 0, right: desc.Width as i32, bottom: desc.Height as i32 };
-        let area = area.unwrap_or(all);
-        // (The display mode may have changed since the window was looked at.)
-        if area.left < 0 || area.top < 0 || area.right > all.right || area.bottom > all.bottom {
-            return Err(Error::Lost);
-        }
-        let from = D3D11_BOX {
-            left: area.left as u32,
-            top: area.top as u32,
-            front: 0,
-            right: area.right as u32,
-            bottom: area.bottom as u32,
-            back: 1,
-        };
-        let (width, height) = (from.right.saturating_sub(from.left), from.bottom.saturating_sub(from.top));
-        if width == 0 || height == 0 {
-            return Err(Error::Lost);
-        }
+        let (width, height) = (desc.Width, desc.Height);
         let staging = match &self.staging {
             Some((texture, w, h)) if (*w, *h) == (width, height) => texture.clone(),
             _ => {
@@ -489,12 +432,8 @@ impl Screen {
                 texture
             }
         };
-        // SAFETY: two textures of the same format on this device; `from` lies in the picture, and
-        // the staging texture has its size.
-        unsafe {
-            self.context
-                .CopySubresourceRegion(&staging, 0, 0, 0, 0, &picture, 0, Some(&from));
-        }
+        // SAFETY: two textures of the same size and format on this device.
+        unsafe { self.context.CopyResource(&staging, &picture) };
         Ok((staging, width, height))
     }
 }
@@ -547,6 +486,20 @@ mod tests {
             assert_eq!(again.apply(&turned, size.0 * 4, size, &mut back), (101, 67));
             assert_eq!(back, plain, "{there:?}");
         }
+    }
+
+    /// What happens when the screen is opened anew while it still is open, as before 0.4.65:
+    /// `cargo test -p voice --lib -- --ignored a_screen_is_duplicated_once`.
+    #[test]
+    #[ignore = "looks at the main screen"]
+    fn a_screen_is_duplicated_once_at_a_time() {
+        let monitor = windows_capture::monitor::Monitor::primary().unwrap();
+        let monitor = HMONITOR(monitor.as_raw_hmonitor());
+        let first = Screen::open(monitor).map_err(|error| error.reason()).unwrap();
+        let second = Screen::open(monitor).map(|_| ()).map_err(|error| error.reason());
+        assert_eq!(second, Err(Error::Held.reason()));
+        drop(first);
+        assert!(Screen::open(monitor).is_ok());
     }
 
     #[test]

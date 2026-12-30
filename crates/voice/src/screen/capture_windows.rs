@@ -7,9 +7,9 @@
 // buffers recycled from the encoder, one-frame thumbnails, a failed system-audio loopback
 // no longer ends the share, the pointer is drawn by the share instead of by Windows, whole
 // screens go through Desktop Duplication on Windows 10, or where Windows Graphics Capture has
-// stopped answering (duplication_windows.rs), and so do windows, with what the window draws
-// itself (borderless_windows.rs), and a game whose exclusive fullscreen froze the picture is
-// made capturable (fullscreen_windows.rs).
+// stopped answering (duplication_windows.rs), windows are recorded there by their preview, or
+// draw themselves (borderless_windows.rs), and a game whose exclusive fullscreen froze the
+// picture is made capturable (fullscreen_windows.rs).
 //! Windows Graphics Capture of one monitor or window (via `windows-capture`).
 use super::{AudioChunk, NativeSource, RawFrame, Settings, SourceId};
 use std::sync::{
@@ -62,7 +62,7 @@ const MAX_SOURCE_HEIGHT: u32 = 4320;
 const MAX_FRAME_WIDTH: u32 = 3840;
 const MAX_FRAME_HEIGHT: u32 = 2160;
 const MAX_RAW_BYTES: usize = MAX_FRAME_WIDTH as usize * MAX_FRAME_HEIGHT as usize * 4;
-/// With what lies between the rows of a window cut out of the largest one there can be.
+/// With what lies beside a window in the picture it draws of itself.
 const MAX_SOURCE_BYTES: usize = MAX_SOURCE_WIDTH as usize * MAX_SOURCE_HEIGHT as usize * 4;
 
 fn bounded_name(mut name: String) -> String {
@@ -289,6 +289,8 @@ struct Flags {
     once: bool,
     /// When the shared picture last changed (not for thumbnails).
     freshness: Option<Arc<fullscreen::Freshness>>,
+    /// For a session that records a window's preview instead of the window.
+    preview: Option<borderless::Previewed>,
 }
 
 impl Flags {
@@ -362,19 +364,27 @@ impl Flags {
         if let Some(freshness) = &self.freshness {
             freshness.record(&data, width, height);
         }
-        if self
-            .frames
-            .try_send(RawFrame {
-                width,
-                height,
-                stride: row_bytes,
-                data,
-            })
-            .is_err()
-        {
-            self.pending.store(false, Ordering::Release);
+        let frame = RawFrame {
+            width,
+            height,
+            stride: row_bytes,
+            data,
+        };
+        let frame = match &self.preview {
+            Some(preview) => preview.first_look(frame),
+            None => Some(frame),
+        };
+        if let Some(frame) = frame {
+            self.pass_on(frame);
         }
         Ok(())
+    }
+
+    /// Passes on a picture that holds the encoder's slot.
+    fn pass_on(&self, frame: RawFrame) {
+        if self.frames.try_send(frame).is_err() {
+            self.pending.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -510,7 +520,10 @@ impl GraphicsCaptureApiHandler for Handler {
             control.stop();
             return Ok(());
         }
-        if !self.flags.due() {
+        if let Some(freshness) = &self.flags.freshness {
+            freshness.arrived();
+        }
+        if self.flags.preview.as_ref().is_some_and(|preview| !preview.shows_it()) || !self.flags.due() {
             return Ok(());
         }
         let width = frame.width();
@@ -625,6 +638,7 @@ impl Capture {
             interval: Duration::from_secs_f64(1.0 / f64::from(settings.fps)),
             once: false,
             freshness: Some(freshness.clone()),
+            preview: None,
         };
         let mut app = None;
         let (started, target) = match settings.source {
@@ -735,7 +749,7 @@ fn start_display(monitor: Monitor, flags: Flags, cancel: &AtomicBool) -> Result<
     };
     // (On Windows 10 what is left is for graphics cards too old for either, #727.)
     let otherwise = if draws_border() {
-        borderless::start_screen(monitor, flags).map(Started::Borderless)
+        borderless::start_screen(monitor, flags, cancel).map(Started::Borderless)
     } else {
         duplicate(monitor, flags, cancel)
     };
@@ -745,30 +759,31 @@ fn start_display(monitor: Monitor, flags: Flags, cancel: &AtomicBool) -> Result<
     })
 }
 
-/// A single window. On Windows 10 without Windows Graphics Capture, for the border it draws
-/// there as well. On Windows 11 that way is for windows it doesn't take, and for when it doesn't
-/// answer. (Never the whole screen in the window's place: that would show more than was picked.)
+/// A single window. On Windows 10 by its preview, for the border Windows Graphics Capture draws
+/// there as well, and on Windows 11 if it doesn't take the window itself. Where it takes neither,
+/// or doesn't answer, the window draws itself. (Never the whole screen in the window's place: that
+/// would show more than was picked.)
 fn start_window(window: Window, flags: Flags, cancel: &AtomicBool) -> Result<Started, &'static str> {
-    let without = |flags, graphics| borderless::start(HWND(window.as_raw_hwnd()), flags, graphics).map(Started::Borderless);
-    if draws_border() {
-        match without(flags.clone(), true) {
-            Ok(started) => return Ok(started),
-            Err(reason) => log::info!("Go Live: the window can't be shared without a border ({reason}), using Windows Graphics Capture"),
-        }
+    use borderless::Way;
+    let without = |way| {
+        borderless::start(HWND(window.as_raw_hwnd()), flags.clone(), way, cancel)
+            .map(Started::Borderless)
+            .inspect_err(|reason| log::info!("Go Live: the window can't be shared that way ({way:?}: {reason})"))
+    };
+    let preview_first = draws_border();
+    if preview_first && let Ok(started) = without(Way::Preview) {
+        return Ok(started);
     }
     let refused = match start_item(window, flags.clone(), cancel) {
         Ok(started) => return Ok(Started::Graphics(started)),
         Err(refused) => refused,
     };
-    let otherwise = matches!(refused, Refused::NoAnswer | Refused::Because(NOT_THIS_WINDOW)) && !draws_border();
-    let refused = refused.reason(STUCK_WINDOW);
-    if !otherwise {
-        return Err(refused);
-    }
-    without(flags, false).inspect(|_| log::info!("Go Live: sharing the window without Windows Graphics Capture")).map_err(|reason| {
-        log::warn!("Go Live: the window can't be shared without Windows Graphics Capture either ({reason})");
-        refused
-    })
+    let otherwise = match refused {
+        Refused::Because(NOT_THIS_WINDOW) if !preview_first => without(Way::Preview).or_else(|_| without(Way::Drawn)),
+        Refused::Because(NOT_THIS_WINDOW) | Refused::NoAnswer => without(Way::Drawn),
+        Refused::Because(reason) => Err(reason),
+    };
+    otherwise.map_err(|_| refused.reason(STUCK_WINDOW))
 }
 
 /// Whether Windows Graphics Capture draws a border that nothing turns off: on Windows 10.
@@ -803,7 +818,9 @@ fn duplicate(monitor: Monitor, flags: Flags, cancel: &AtomicBool) -> Result<Star
     loop {
         match duplication::start(screen, flags.clone()) {
             Ok(duplication) => return Ok(Started::Duplication(duplication)),
-            Err(duplication::Error::Lost) if asked.elapsed() < SCREEN_WAIT && !cancel.load(Ordering::Acquire) => {
+            Err(duplication::Error::Lost | duplication::Error::Held)
+                if asked.elapsed() < SCREEN_WAIT && !cancel.load(Ordering::Acquire) =>
+            {
                 std::thread::sleep(CONSENT_POLL);
             }
             Err(error) => return Err(error.reason()),
@@ -983,6 +1000,7 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
         interval: Duration::from_millis(1),
         once: true,
         freshness: None,
+        preview: None,
     };
     if draws_border() {
         let drawn = match id {
@@ -1185,6 +1203,7 @@ mod tests {
             interval: Duration::from_secs(1) / fps,
             once,
             freshness: None,
+            preview: None,
         };
         (flags, received, stop)
     }

@@ -20,13 +20,16 @@ use std::{
     marker::PhantomData,
     mem::ManuallyDrop,
     rc::Rc,
-    sync::mpsc::sync_channel,
+    sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
 use windows::{
     Win32::{
         Media::MediaFoundation::*,
-        System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        System::Com::{
+            CO_MTA_USAGE_COOKIE, COINIT_MULTITHREADED, CoDecrementMTAUsage, CoIncrementMTAUsage,
+            CoInitializeEx, CoTaskMemFree, CoUninitialize,
+        },
         System::Variant::VARIANT,
     },
     core::Interface,
@@ -45,6 +48,12 @@ const SILENT_FOR: Duration = Duration::from_secs(3);
 const FIRST_WITHIN: Duration = Duration::from_secs(1);
 /// How long an encoder with a picture inside is waited for before it is left behind.
 const CLOSE_WITHIN: Duration = Duration::from_secs(20);
+/// After so many were left behind, the graphics card's encoder isn't used any more: each keeps
+/// memory, and one of the few encoders a graphics card runs at once.
+const MOST_LEFT: u32 = 3;
+
+/// How many encoders were left behind.
+static LEFT: AtomicU32 = AtomicU32::new(0);
 
 struct Runtime(PhantomData<Rc<()>>);
 
@@ -70,6 +79,36 @@ impl Drop for Runtime {
         unsafe {
             let _ = MFShutdown();
             CoUninitialize();
+        }
+    }
+}
+
+/// Keeps COM's multithreaded apartment and Media Foundation there on whichever thread has it.
+struct Hold(CO_MTA_USAGE_COOKIE);
+
+// SAFETY: Both are counted for the whole process, not for a thread.
+unsafe impl Send for Hold {}
+
+impl Hold {
+    fn take() -> Option<Self> {
+        // SAFETY: `drop` gives back what was taken here.
+        unsafe {
+            let apartment = CoIncrementMTAUsage().ok()?;
+            if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
+                let _ = CoDecrementMTAUsage(apartment);
+                return None;
+            }
+            Some(Self(apartment))
+        }
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        // SAFETY: Taken by `Hold::take`, and given back once.
+        unsafe {
+            let _ = MFShutdown();
+            let _ = CoDecrementMTAUsage(self.0);
         }
     }
 }
@@ -154,27 +193,30 @@ impl Session {
     /// with nothing there any more. One that never does stays open.
     fn close_later(self) {
         let session = ManuallyDrop::new(self);
-        let (opened, runtime) = sync_channel(1);
+        // (Taken here, where both are still there.)
+        let Some(hold) = Hold::take().map(ManuallyDrop::new) else {
+            return left_behind();
+        };
         let closing = std::thread::Builder::new()
             .name("rustcord-encoder-closing".into())
             .spawn(move || {
-                let runtime = Runtime::open().map(ManuallyDrop::new);
-                let _ = opened.send(());
-                let Ok(runtime) = runtime else { return };
                 if !session.finish() {
-                    log::warn!("video: the graphics card's encoder didn't finish its last picture");
-                    return;
+                    return left_behind();
                 }
                 // (And it is out of its own code again.)
                 std::thread::sleep(Duration::from_millis(100));
                 drop(ManuallyDrop::into_inner(session));
-                drop(ManuallyDrop::into_inner(runtime));
+                drop(ManuallyDrop::into_inner(hold));
             });
-        if closing.is_ok() {
-            // This thread lets go of Media Foundation only once that one has hold of it.
-            let _ = runtime.recv_timeout(Duration::from_secs(1));
+        if closing.is_err() {
+            left_behind();
         }
     }
+}
+
+fn left_behind() {
+    let count = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
+    log::warn!("video: the graphics card's encoder didn't finish its last picture ({count} so far)");
 }
 
 impl Drop for Encoder {
@@ -220,6 +262,9 @@ impl Drop for Activated {
 
 impl Encoder {
     pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
+        if LEFT.load(Ordering::Relaxed) >= MOST_LEFT {
+            return Err(UNAVAILABLE);
+        }
         let runtime = Runtime::open()?;
         // SAFETY: Media Foundation owns returned COM objects; the activation array is cleared
         // before its CoTaskMem allocation is released.
@@ -686,8 +731,9 @@ mod tests {
             assert!(encoder.session.busy);
             let closing = Instant::now();
             drop(encoder);
-            assert!(closing.elapsed() < Duration::from_millis(900), "round {round}");
+            assert!(closing.elapsed() < Duration::from_millis(500), "round {round}");
         }
         std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(LEFT.load(Ordering::Relaxed), 0);
     }
 }
