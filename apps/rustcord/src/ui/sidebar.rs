@@ -674,8 +674,9 @@ struct RowExtras {
     /// Room kept after the name for Rencord marks (BetterNsfwTag's badge,
     /// TypingIndicator's dots).
     marks_w: f32,
-    /// A voice channel with a call going on: Discord's green speaker.
-    live: bool,
+    /// When the call going on in a voice channel began (Unix seconds):
+    /// Discord's green speaker, and the time since then.
+    since: Option<u64>,
     fold: Option<Fold>,
     /// A forum's posts since you last looked at it.
     news: ForumNews,
@@ -707,10 +708,18 @@ pub(super) struct RowRight {
     users: Option<(usize, u32)>,
     /// Room kept after the name for Rencord marks.
     marks_w: f32,
-    /// See [`RowExtras::live`].
-    live: bool,
+    /// See [`RowExtras::since`].
+    since: Option<u64>,
     fold: Option<Fold>,
     news: ForumNews,
+}
+
+impl RowRight {
+    /// The hover buttons show. (In the open channel they stay, unless it has a
+    /// call's time to show.)
+    fn show_buttons(&self, selected: bool, hovered: bool) -> bool {
+        self.buttons > 0 && (hovered || selected && self.since.is_none())
+    }
 }
 
 struct RowOut {
@@ -735,7 +744,7 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
         icon_text
     };
     let buttons = ex.can_edit as u8 + ex.can_invite as u8 + ex.can_chat as u8;
-    let right = RowRight { id: Some(id), buttons, users: ex.users, marks_w: ex.marks_w, live: ex.live, fold: ex.fold, news: ex.news };
+    let right = RowRight { id: Some(id), buttons, users: ex.users, marks_w: ex.marks_w, since: ex.since, fold: ex.fold, news: ex.news };
     let (mut resp, marks, fold) = channel_row(ui, t, selected, unread, muted, mentions, icon_text, name, right);
     if ex.no_entry {
         resp = resp.on_hover_cursor(egui::CursorIcon::NotAllowed);
@@ -744,7 +753,8 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit, mut chat) = (false, false, false);
     let hovered = eframe::pointer_over(ui, r);
-    if buttons > 0 && (hovered || selected || ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == resp.id.with(("chan_btn", i)))))) {
+    let focused = || ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == resp.id.with(("chan_btn", i)))));
+    if right.show_buttons(selected, hovered || focused()) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
         for (glyph, tip, which, shown, pressed) in [
@@ -804,7 +814,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         t.channel_default
     };
-    let icon_c = if right.live {
+    let icon_c = if right.since.is_some() {
         text_positive(t)
     } else if selected || unread || hovered {
         fg
@@ -832,10 +842,11 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         crate::style::medium(16.0)
     };
-    let show_buttons = right.buttons > 0 && (selected || eframe::pointer_over(ui, rect));
+    let show_buttons = right.show_buttons(selected, eframe::pointer_over(ui, rect));
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));
+    let clock = right.since.filter(|_| !show_buttons && mentions == 0 && users.is_none()).map(|since| call_clock(ui, t, since));
     // Discord's "3 New" for a forum, or in grey how many of its posts go on.
     let count = |n: u32| if n < 1000 { n.to_string() } else { format!("{}k+", (n / 1000).min(9)) };
     let news = match right.news {
@@ -856,6 +867,8 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
         30.0
     } else if let Some(p) = &users {
         p.width() + 12.0
+    } else if let Some(c) = &clock {
+        c.size().x + 28.0
     } else if let Some(n) = &news {
         n.size().x + 12.0
     } else if let Some(n) = &away {
@@ -876,7 +889,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     if let Some(p) = users {
         p.paint(ui.painter(), t, pos2(inner.right() - 8.0, inner.center().y));
     }
-    if let Some(n) = news {
+    for n in [clock, news].into_iter().flatten() {
         ui.painter().galley(pos2(inner.right() - 8.0 - n.size().x, inner.center().y - n.size().y / 2.0), n, Color32::PLACEHOLDER);
     }
     if let Some(n) = away {
@@ -899,6 +912,18 @@ fn paint_icon_turned(painter: &egui::Painter, center: egui::Pos2, glyph: &str, s
     let mut shape = egui::Shape::from(egui::epaint::TextShape::new(corner, galley, color).with_angle(angle));
     shape.transform(egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale));
     painter.add(shape);
+}
+
+/// How long the call that began `since` (Unix seconds) has been going on, as
+/// Discord shows it on a voice channel, whether you are in it or not. It
+/// counts every second, but only every 15 behind other windows or with
+/// reduced motion, like Discord's.
+fn call_clock(ui: &Ui, t: &Theme, since: u64) -> std::sync::Arc<egui::Galley> {
+    let now = crate::app::now_ms();
+    let every = if ui.input(|i| i.focused) && super::motion::enabled() { 1000 } else { 15_000 };
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(every - now % every + 5));
+    let time = super::call::elapsed(std::time::Duration::from_secs((now / 1000).saturating_sub(since)));
+    ui.painter().layout_no_wrap(time, FontId::monospace(12.0), text_positive(t))
 }
 
 /// Discord's `--text-feedback-positive` (the speaker of a voice channel with
@@ -2821,7 +2846,7 @@ impl RustCord {
                         can_chat: channel_kind::is_voice(*kind) && !no_entry && ch.is_some_and(|c| !self.store.is_hidden(c)),
                         users,
                         marks_w: if nsfw_tag { NSFW_TAG_W } else { 0.0 } + if typing.is_some() { TYPING_DOTS_W } else { 0.0 },
-                        live: ch.is_some_and(|c| self.store.voice_is_live(c)),
+                        since: ch.and_then(|c| self.store.voice_started_at(c)),
                         fold,
                         news: ch.map_or_else(ForumNews::default, |c| self.store.forum_news(c)),
                     };
@@ -4108,6 +4133,15 @@ mod rail_tests {
                 });
             });
         }
+    }
+
+    /// (As in Discord. An open channel without a call has its buttons there.)
+    #[test]
+    fn an_open_channel_shows_its_calls_time_until_you_point_at_it() {
+        let row = |since| RowRight { buttons: 3, since, ..Default::default() };
+        assert!(row(None).show_buttons(true, false) && !row(Some(1)).show_buttons(true, false));
+        assert!(row(Some(1)).show_buttons(true, true) && row(Some(1)).show_buttons(false, true));
+        assert!(!RowRight::default().show_buttons(true, true));
     }
 
     #[test]

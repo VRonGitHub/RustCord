@@ -105,15 +105,15 @@ impl RustCord {
                     self.backend.send(Command::RamBoard(Ask::Report { me, mb }));
                 }
             }
-            Told::Reported(me, Ok(true)) => {
+            Told::Reported(me, Ok(Some(mb))) => {
                 if let Some(own) = self.prefs.ram_board.iter_mut().find(|own| own.id == me) {
-                    own.sent = crate::app::now_ms() / 1000;
+                    own.reported(mb, crate::app::now_ms() / 1000);
                 }
                 self.ram_board.paused = None;
                 self.save_prefs();
             }
             Told::Reported(_, Err(e)) => log::warn!("ram board: the average didn't get through: {e}"),
-            Told::Reported(me, Ok(false)) | Told::Left(me, Ok(false)) => {
+            Told::Reported(me, Ok(None)) | Told::Left(me, Ok(false)) => {
                 self.ram_board.leaving = None;
                 self.ram_board.dropped = true;
                 self.ram_board_forget(me);
@@ -201,11 +201,11 @@ impl RustCord {
                 podium(ui, t, list, me);
                 ui.add_space(16.0);
                 rows(ui, t, list, me);
-                if let (Some(own), Some(user)) = (own.filter(|own| own.sent > 0 && (any || !is_low(own.mb))), &self.store.me) {
-                    if let Some(place @ Place::About(_)) = list.place(own.id, own.mb) {
+                if let (Some(own), Some(user)) = (own.filter(|own| own.sent > 0 && (any || !is_low(own.listed()))), &self.store.me) {
+                    if let Some(place @ Place::About(_)) = list.place(own.id, own.listed()) {
                         ui.add_space(8.0);
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                        let person = Person::new(own.id, user.display_name(), own.mb, own.sent as i64);
+                        let person = Person::new(own.id, user.display_name(), own.listed(), own.sent as i64);
                         row(ui, t, r, &said(place), &person, Some(super::avatar_uri(user, 64, false)), true, 0.0);
                     }
                 }
@@ -250,8 +250,8 @@ impl RustCord {
         let Some(user) = self.store.me.clone() else { return };
         let (joined, saved) = (self.ram_board_me().is_some(), self.ram_board_me().cloned().unwrap_or_else(|| Own::new(user.id)));
         let any = self.ram_board.any;
-        let low = !any && is_low(saved.mb);
-        let place = self.ram_board.board.as_ref().filter(|_| saved.sent > 0 && !low).and_then(|b| b.of(System::HERE, any).place(user.id, saved.mb));
+        let low = !any && is_low(saved.listed());
+        let place = self.ram_board.board.as_ref().filter(|_| saved.sent > 0 && !low).and_then(|b| b.of(System::HERE, any).place(user.id, saved.listed()));
         let people = self.ram_board.board.as_ref().map_or(0, |b| b.of(System::HERE, any).people);
         let (title, text) = if !joined {
             let text = if self.ram_board.dropped { "Another PC with this account took your place, or it ran out after a month. Join again to be on the list." } else { "RustCord measures and sends nothing for this until you join." };

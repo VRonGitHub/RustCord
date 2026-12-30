@@ -34,6 +34,8 @@ const C_RENCORD: u64 = 13;
 const C_LINKS: u64 = 14;
 const C_RUST_VOICE_CAT: u64 = 15;
 const C_HANGOUT: u64 = 16;
+/// One without a user limit: the time its call has been going on shows.
+const C_LOUNGE: u64 = 27;
 /// Many GIFs at once (clips and files), for playback performance.
 const C_GIFS: u64 = 17;
 /// Stickers of every kind, for playback and the sticker popout.
@@ -251,7 +253,7 @@ fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
         }
         Ask::Join { me, .. } => Told::Joined(me, Ok(())),
         Ask::Measure { me } => Told::Measured(me, 52.3),
-        Ask::Report { me, .. } => Told::Reported(me, Ok(true)),
+        Ask::Report { me, mb } => Told::Reported(me, Ok(Some(mb))),
         Ask::Leave { me } => Told::Left(me, Ok(true)),
     }
 }
@@ -988,7 +990,7 @@ fn demo_ready() -> Value {
             {
                 "id": G_RUST.to_string(), "name": "Rust Lounge", "icon": null, "owner_id": ME.to_string(),
                 "roles": roles_json(G_RUST),
-                "voice_states": hangout_voice(),
+                "voice_states": voice_states(),
                 "channels": [
                     chan(C_RUST_TEXT, 4, "Text Channels", None, 0),
                     chan(C_GENERAL, 0, "general", Some(C_RUST_TEXT), 0),
@@ -999,6 +1001,7 @@ fn demo_ready() -> Value {
                     chan(C_IDEAS, 15, "ideas", Some(C_RUST_TEXT), 5),
                     chan(C_RUST_VOICE_CAT, 4, "Voice Channels", None, 1),
                     hangout,
+                    chan(C_LOUNGE, 2, "Lounge", Some(C_RUST_VOICE_CAT), 1),
                 ],
             },
             {
@@ -1411,14 +1414,23 @@ async fn group_call(em: Emitter) {
     }
 }
 
+/// The calls going on in the demo's voice channels (op 43's answer).
+fn calls_since(guild: &Value) -> Value {
+    let since = |id: u64, secs: u64| json!({ "id": id.to_string(), "status": null, "voice_start_time": history_now() / 1000 - secs });
+    json!({ "guild_id": guild, "channels": [since(C_HANGOUT, 754), since(C_LOUNGE, 4_523)] })
+}
+
 /// Who's in Hangout: Clippy, and with RUSTCORD_DEV_CALL (a pretend call, for
 /// looking at a fuller one) Ferris (muted), Corro (deafened) and the bot too.
-fn hangout_voice() -> Value {
-    let state = |id: u64, mute: bool, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": C_HANGOUT.to_string(), "self_mute": mute, "self_deaf": deaf });
-    let mut people = vec![state(CLIPPY, false, false)];
+/// Without it, those two are in Lounge.
+fn voice_states() -> Value {
+    let state = |channel: u64, id: u64, mute: bool, deaf: bool| json!({ "user_id": id.to_string(), "channel_id": channel.to_string(), "self_mute": mute, "self_deaf": deaf });
+    let mut people = vec![state(C_HANGOUT, CLIPPY, false, false)];
     people[0]["self_stream"] = crate::diagnostics::dev_var_os("RUSTCORD_DEV_STREAM").is_some().into();
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_CALL").is_some() {
-        people.extend([state(FERRIS, true, false), state(CORRO, true, true), state(BLOCKED, false, false)]);
+        people.extend([state(C_HANGOUT, FERRIS, true, false), state(C_HANGOUT, CORRO, true, true), state(C_HANGOUT, BLOCKED, false, false)]);
+    } else {
+        people.extend([state(C_LOUNGE, FERRIS, false, false), state(C_LOUNGE, CORRO, true, false)]);
     }
     Value::Array(people)
 }
@@ -2087,6 +2099,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             // (No call audio in the demo: the sound stops here, decoded.)
             Command::VoiceMicSound { sound, .. } => log::info!("demo: a soundboard sound for the mic arrived ({} samples, {} ms)", sound.len(), sound.len() / 48),
             Command::VoiceMicApp { app, .. } => log::info!("demo: live application audio for the mic asked for {app:?}"),
+            Command::GatewaySend(v) if v["op"] == 43 => dispatch(&em, "CHANNEL_INFO", calls_since(&v["d"]["guild_id"])),
             // Servers' soundboard sounds (op 31), asked for when the soundboard opens.
             Command::GatewaySend(v) if v["op"] == 31 => {
                 for guild in v["d"]["guild_ids"].as_array().into_iter().flatten().filter_map(|g| g.as_str()?.parse::<u64>().ok()) {

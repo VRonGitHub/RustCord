@@ -83,14 +83,31 @@ pub struct Own {
     pub mb: f32,
     #[serde(default)]
     pub minutes: u32,
-    /// When it last went out (Unix seconds).
+    /// When it last went out (Unix seconds), and what it was then: that is
+    /// the one on the list.
     #[serde(default)]
     pub sent: u64,
+    #[serde(default)]
+    listed: f32,
 }
 
 impl Own {
     pub fn new(id: Id) -> Own {
-        Own { id, mb: 0.0, minutes: 0, sent: 0 }
+        Own { id, mb: 0.0, minutes: 0, sent: 0, listed: 0.0 }
+    }
+
+    /// The site took `mb` just now.
+    pub fn reported(&mut self, mb: f32, now: u64) {
+        (self.listed, self.sent) = (mb, now);
+    }
+
+    /// The average as the list has it. (Settings from 0.4.64 don't say.)
+    pub fn listed(&self) -> f32 {
+        if self.listed > 0.0 {
+            self.listed
+        } else {
+            self.mb
+        }
     }
 
     /// Another minute's figure. Old ones fade once there are enough.
@@ -284,8 +301,8 @@ pub enum Told {
     Board(Result<Board, String>),
     Joined(Id, Result<(), String>),
     Measured(Id, f32),
-    /// Whether the site still knew you.
-    Reported(Id, Result<bool, String>),
+    /// The average the site took. (None: it doesn't know you any more.)
+    Reported(Id, Result<Option<f32>, String>),
     Left(Id, Result<bool, String>),
 }
 
@@ -297,7 +314,7 @@ pub async fn answer(ask: Ask) -> Told {
             let known = tell("/join", me, json!({ "code": code, "system": System::HERE.key() })).await;
             Told::Joined(me, known.and_then(|known| known.then_some(()).ok_or_else(|| "rustcord.app didn't accept Discord's answer".into())))
         }
-        Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await),
+        Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await.map(|known| known.then_some(mb))),
         Ask::Leave { me } => Told::Left(me, tell("/leave", me, json!({})).await),
     }
 }
@@ -366,8 +383,11 @@ mod tests {
         assert!(!saved.due(1_000_000));
         saved.add(59.0);
         assert!(saved.due(1_000_000) && saved.mb > 57.0, "{saved:?}");
-        saved.sent = 1_000_000;
+        saved.reported(57.5, 1_000_000);
         assert!(!saved.due(1_000_000 + EVERY - 1) && saved.due(1_000_000 + EVERY));
+        // The list goes on having that one, whatever is measured now.
+        saved.add(90.0);
+        assert!(saved.mb > 57.5 && saved.listed() == 57.5);
         assert!(saved.due(999_000), "the clock was put back");
         // Nothing that isn't a figure.
         let before = saved.clone();
