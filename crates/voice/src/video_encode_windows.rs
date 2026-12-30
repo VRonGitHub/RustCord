@@ -17,9 +17,7 @@
 use super::{HardwareConfig as Config, LATE, OVERSIZED};
 use crate::stats::Engine;
 use std::{
-    marker::PhantomData,
     mem::ManuallyDrop,
-    rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
 };
@@ -27,8 +25,7 @@ use windows::{
     Win32::{
         Media::MediaFoundation::*,
         System::Com::{
-            CO_MTA_USAGE_COOKIE, COINIT_MULTITHREADED, CoDecrementMTAUsage, CoIncrementMTAUsage,
-            CoInitializeEx, CoTaskMemFree, CoUninitialize,
+            CO_MTA_USAGE_COOKIE, CoDecrementMTAUsage, CoIncrementMTAUsage, CoTaskMemFree,
         },
         System::Variant::VARIANT,
     },
@@ -46,66 +43,39 @@ const PATIENCE: Duration = Duration::from_millis(250);
 const SILENT_FOR: Duration = Duration::from_secs(3);
 /// The same for one that hasn't encoded anything yet.
 const FIRST_WITHIN: Duration = Duration::from_secs(1);
-/// How long an encoder with a picture inside is waited for before it is left behind.
+/// How long an encoder with a picture inside is waited for before it is left open for good.
 const CLOSE_WITHIN: Duration = Duration::from_secs(20);
-/// After so many were left behind, the graphics card's encoder isn't used any more: each keeps
-/// memory, and one of the few encoders a graphics card runs at once.
-const MOST_LEFT: u32 = 3;
+/// With so many waiting to be closed, or left open, no new one is opened: each keeps memory, and
+/// one of the few encoders a graphics card runs at once.
+const MOST_CLOSING: u32 = 3;
 
-/// How many encoders were left behind.
-static LEFT: AtomicU32 = AtomicU32::new(0);
+/// How many encoders are waiting to be closed, or were left open.
+static CLOSING: AtomicU32 = AtomicU32::new(0);
 
-struct Runtime(PhantomData<Rc<()>>);
+/// Media Foundation, and the multithreaded apartment of COM that it needs, for whichever thread
+/// has this.
+struct Runtime(CO_MTA_USAGE_COOKIE);
+
+// SAFETY: Both are counted for the whole process, not for a thread.
+unsafe impl Send for Runtime {}
 
 impl Runtime {
     fn open() -> Result<Self, &'static str> {
-        // SAFETY: The screen encoder owns this worker thread and balances both calls in Drop.
+        // SAFETY: `drop` gives back what is taken here.
         unsafe {
-            CoInitializeEx(None, COINIT_MULTITHREADED)
-                .ok()
-                .map_err(|_| UNAVAILABLE)?;
+            let apartment = CoIncrementMTAUsage().map_err(|_| UNAVAILABLE)?;
             if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-                CoUninitialize();
+                let _ = CoDecrementMTAUsage(apartment);
                 return Err(UNAVAILABLE);
             }
+            Ok(Self(apartment))
         }
-        Ok(Self(PhantomData))
     }
 }
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        // SAFETY: Balanced with Runtime::open on the same worker thread.
-        unsafe {
-            let _ = MFShutdown();
-            CoUninitialize();
-        }
-    }
-}
-
-/// Keeps COM's multithreaded apartment and Media Foundation there on whichever thread has it.
-struct Hold(CO_MTA_USAGE_COOKIE);
-
-// SAFETY: Both are counted for the whole process, not for a thread.
-unsafe impl Send for Hold {}
-
-impl Hold {
-    fn take() -> Option<Self> {
-        // SAFETY: `drop` gives back what was taken here.
-        unsafe {
-            let apartment = CoIncrementMTAUsage().ok()?;
-            if MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_err() {
-                let _ = CoDecrementMTAUsage(apartment);
-                return None;
-            }
-            Some(Self(apartment))
-        }
-    }
-}
-
-impl Drop for Hold {
-    fn drop(&mut self) {
-        // SAFETY: Taken by `Hold::take`, and given back once.
+        // SAFETY: Taken by `Runtime::open`, and given back once.
         unsafe {
             let _ = MFShutdown();
             let _ = CoDecrementMTAUsage(self.0);
@@ -116,8 +86,6 @@ impl Drop for Hold {
 pub(crate) struct Encoder {
     /// Closed by `drop`.
     session: ManuallyDrop<Session>,
-    codec: ICodecAPI,
-    _runtime: Runtime,
     frame: i64,
     duration: i64,
     need_input: usize,
@@ -131,10 +99,13 @@ pub(crate) struct Encoder {
 /// What there is to close.
 struct Session {
     transform: IMFTransform,
+    codec: ICodecAPI,
     events: IMFMediaEventGenerator,
     _activate: Activated,
     /// Whether a picture was handed in that hasn't come out yet.
     busy: bool,
+    /// (Given back last.)
+    _runtime: Runtime,
 }
 
 // SAFETY: An asynchronous MFT may be called from every thread of the multithreaded apartment,
@@ -192,31 +163,24 @@ impl Session {
     /// on that in the background, and takes the whole application down with it when it gets done
     /// with nothing there any more. One that never does stays open.
     fn close_later(self) {
+        CLOSING.fetch_add(1, Ordering::Relaxed);
         let session = ManuallyDrop::new(self);
-        // (Taken here, where both are still there.)
-        let Some(hold) = Hold::take().map(ManuallyDrop::new) else {
-            return left_behind();
-        };
         let closing = std::thread::Builder::new()
             .name("rustcord-encoder-closing".into())
             .spawn(move || {
                 if !session.finish() {
-                    return left_behind();
+                    log::warn!("video: the graphics card's encoder didn't finish its last picture");
+                    return;
                 }
                 // (And it is out of its own code again.)
                 std::thread::sleep(Duration::from_millis(100));
                 drop(ManuallyDrop::into_inner(session));
-                drop(ManuallyDrop::into_inner(hold));
+                CLOSING.fetch_sub(1, Ordering::Relaxed);
             });
         if closing.is_err() {
-            left_behind();
+            log::warn!("video: nothing is there to close the graphics card's encoder");
         }
     }
-}
-
-fn left_behind() {
-    let count = LEFT.fetch_add(1, Ordering::Relaxed) + 1;
-    log::warn!("video: the graphics card's encoder didn't finish its last picture ({count} so far)");
 }
 
 impl Drop for Encoder {
@@ -262,7 +226,7 @@ impl Drop for Activated {
 
 impl Encoder {
     pub(crate) fn new(config: Config) -> Result<Self, &'static str> {
-        if LEFT.load(Ordering::Relaxed) >= MOST_LEFT {
+        if CLOSING.load(Ordering::Relaxed) >= MOST_CLOSING {
             return Err(UNAVAILABLE);
         }
         let runtime = Runtime::open()?;
@@ -348,14 +312,14 @@ impl Encoder {
                 .map_err(|_| UNAVAILABLE)?;
             let session = Session {
                 transform,
+                codec,
                 events,
                 _activate: activate,
                 busy: false,
+                _runtime: runtime,
             };
             Ok(Self {
                 session: ManuallyDrop::new(session),
-                codec,
-                _runtime: runtime,
                 frame: 0,
                 duration: 10_000_000 / i64::from(config.fps),
                 max_bytes: config.max_bytes,
@@ -371,7 +335,8 @@ impl Encoder {
     pub(crate) fn set_bitrate(&mut self, bitrate: u32) -> Result<(), &'static str> {
         // SAFETY: Dynamic codec control stays on the encoder's owning worker.
         unsafe {
-            self.codec
+            self.session
+                .codec
                 .SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate))
                 .map_err(|_| FAILED)
         }
@@ -407,7 +372,8 @@ impl Encoder {
         if force_keyframe {
             // SAFETY: Codec control is called on the owning worker before this input sample.
             unsafe {
-                self.codec
+                self.session
+                    .codec
                     // Microsoft specifies ULONG (VT_UI4), not VARIANT_BOOL. A rejected
                     // command otherwise silently sends camera and screen share to software.
                     .SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &force_keyframe_value())
@@ -733,7 +699,10 @@ mod tests {
             drop(encoder);
             assert!(closing.elapsed() < Duration::from_millis(500), "round {round}");
         }
-        std::thread::sleep(Duration::from_millis(500));
-        assert_eq!(LEFT.load(Ordering::Relaxed), 0);
+        let asked = Instant::now();
+        while CLOSING.load(Ordering::Relaxed) > 0 {
+            assert!(asked.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

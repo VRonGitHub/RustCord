@@ -176,11 +176,14 @@ pub fn is_low(mb: f32) -> bool {
 }
 
 impl List {
-    /// This list with those below 10 MB in front.
+    /// This list with those below 10 MB in front. (Unless some of those aren't listed: they
+    /// would be missing in between.)
     fn with(&self, low: List) -> List {
         let mut top = low.top;
-        top.extend(self.top.iter().cloned());
-        top.truncate(TOP);
+        if low.people as usize <= top.len() {
+            top.extend(self.top.iter().cloned());
+            top.truncate(TOP);
+        }
         let mut marks = low.marks;
         marks.extend(&self.marks);
         List { people: low.people.saturating_add(self.people), top, marks }

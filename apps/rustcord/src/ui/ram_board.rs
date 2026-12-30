@@ -18,7 +18,7 @@ use eframe::egui::{self, epaint::Shadow, epaint::TextShape, pos2, vec2, Align2, 
 const FRESH: Duration = Duration::from_secs(5 * 60);
 const MINUTE: Duration = Duration::from_secs(60);
 /// After a report that didn't get through.
-const PAUSE: Duration = Duration::from_secs(30 * 60);
+const PAUSE: Duration = Duration::from_secs(60 * 60);
 /// Discord's two answers on the way to joining.
 const LOOK: &str = "ram:look";
 const AGREE: &str = "ram:agree";

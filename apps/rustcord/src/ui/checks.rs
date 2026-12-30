@@ -25,6 +25,9 @@ const LAYERS: [&str; 3] = [super::captcha::ID, super::verify::ID, LIMITED];
 /// How long nothing may be typed before the keyboard is the chat's again,
 /// once a window has gone by itself.
 const REST: Duration = Duration::from_millis(500);
+/// How long a limit isn't told again after somebody has read about it: requests
+/// that nobody made by hand are refused as well.
+const TOLD: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub struct Checks {
@@ -32,6 +35,8 @@ pub struct Checks {
     open: Vec<(Check, Window)>,
     /// Discord refused something because of this: its window is up.
     limited: Option<Limit>,
+    /// The one whose window was closed last, and when.
+    told: Option<(Limit, Instant)>,
     /// What was typed in this frame, for the window that is up.
     keys: Vec<Event>,
     /// What had the keyboard before there was a window.
@@ -160,6 +165,8 @@ impl Checks {
         let (up, was_up) = (self.is_up(), in_front(ctx));
         if up != was_up {
             ctx.data_mut(|d| d.insert_temp(up_id(), up));
+            // (It would take the first digit of a code.)
+            crate::keybinds::stop_recording(ctx);
         }
         if up {
             if !has_keyboard(ctx) {
@@ -179,6 +186,19 @@ impl Checks {
         if self.resting.is_some() && !take_keys(ctx).is_empty() {
             self.resting = Some(Instant::now() + REST);
         }
+    }
+
+    /// Discord refused something because of `limit`.
+    fn limit(&mut self, limit: Limit) {
+        let told = |(last, at): (Limit, Instant)| last == limit && at.elapsed() < TOLD;
+        if !self.told.is_some_and(told) {
+            self.limited.get_or_insert(limit);
+        }
+    }
+
+    /// Its window was closed.
+    fn limit_read(&mut self) {
+        self.told = self.limited.take().map(|limit| (limit, Instant::now()));
     }
 
     /// Gives the window that is up what was typed for it: none of it in its
@@ -237,7 +257,7 @@ impl RustCord {
                     prompt.refused(why);
                 }
             }
-            News::Limited(limit) => self.checks.limited = Some(limit),
+            News::Limited(limit) => self.checks.limit(limit),
         }
     }
 
@@ -277,9 +297,7 @@ impl RustCord {
         };
         match turn {
             Turn::Stays => self.checks.open.insert(at, (check, window)),
-            Turn::Closed => {
-                log::info!("checks: the window was closed; the request isn't sent again")
-            }
+            Turn::Closed => log::info!("checks: the window was closed"),
             Turn::TextMe => {
                 if let Wanted::Verify { ticket, .. } = &check.wanted {
                     self.api(
@@ -340,7 +358,7 @@ impl RustCord {
         let answer = alert.show(ctx, &self.theme, |_| {});
         lift(ctx, LIMITED);
         if answer.confirm || answer.cancel || escape {
-            self.checks.limited = None;
+            self.checks.limit_read();
         }
     }
 
@@ -440,6 +458,8 @@ mod tests {
         sent: u32,
         /// What the last window was used for.
         proved: Vec<String>,
+        /// The chat asks for the keyboard in every frame, as some dialogs do.
+        greedy: bool,
     }
 
     impl App {
@@ -452,6 +472,7 @@ mod tests {
                 chat: String::new(),
                 sent: 0,
                 proved: Vec::new(),
+                greedy: false,
             };
             app.frame(vec![]);
             app.frame(vec![]);
@@ -472,7 +493,7 @@ mod tests {
                     let chat = TextEdit::singleline(&mut self.chat).id(Id::new("chat"));
                     let r = ui.add(chat);
                     self.sent += u32::from(ui.input(|i| i.key_pressed(Key::Enter)));
-                    if ui.memory(|m| m.focused().is_none()) {
+                    if self.greedy || ui.memory(|m| m.focused().is_none()) {
                         r.request_focus();
                     }
                 });
@@ -567,6 +588,40 @@ mod tests {
         app.frame(vec![]);
         app.frame(vec![typed("hi")]);
         assert_eq!(app.chat, "hi");
+    }
+
+    #[test]
+    fn a_dialog_that_wants_the_keyboard_all_the_time_does_not_get_it() {
+        let mut app = App::new();
+        app.greedy = true;
+        let _answers = app.ask(&["totp"]);
+        app.frame(vec![]);
+        for part in ["12", "34", "56"] {
+            app.frame(vec![typed(part)]);
+        }
+        app.frame(vec![enter()]);
+        assert_eq!(
+            (app.proved.as_slice(), app.chat.as_str()),
+            (&["123456".to_string()][..], "")
+        );
+    }
+
+    #[test]
+    fn a_limit_is_told_once_in_a_while() {
+        let mut checks = Checks::default();
+        checks.limit(Limit::Account);
+        // (Another one doesn't take its place.)
+        checks.limit(Limit::Server(None));
+        assert_eq!(checks.limited, Some(Limit::Account));
+        checks.limit_read();
+        checks.limit(Limit::Account);
+        assert!(!checks.is_up());
+        checks.limit(Limit::Server(None));
+        assert_eq!(checks.limited, Some(Limit::Server(None)));
+        checks.limit_read();
+        checks.told = checks.told.map(|(limit, at)| (limit, at - TOLD));
+        checks.limit(Limit::Server(None));
+        assert!(checks.is_up());
     }
 
     #[test]

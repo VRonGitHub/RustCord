@@ -151,6 +151,8 @@ impl VerifyPrompt {
         let fresh = Self::new(ways);
         self.ways = fresh.ways;
         self.challenge = fresh.challenge;
+        // (A code that was sent before is for the other ticket.)
+        self.text = None;
         let way = match self.page {
             Page::BackupCode => Page::Backup,
             page => page,
@@ -367,6 +369,9 @@ impl VerifyPrompt {
         ui.add_space(8.0);
         let id = Id::new((ID, self.page));
         let secret = self.page == Page::Password;
+        // (Before it takes what was typed: a dialog behind this window can ask for the keyboard in
+        // every frame.)
+        self.hold_keyboard(ui, id);
         let focused = ui.memory(|m| m.has_focus(id));
         let (rect, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), Size::Md.height()),
@@ -410,13 +415,17 @@ impl VerifyPrompt {
             self.revealed = !self.revealed;
             r.request_focus();
         }
-        // (Enter takes the keyboard from it.)
         let entered = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        // It has the keyboard, unless Tab has gone to one of the buttons.
-        if !self.busy && !super::checks::has_keyboard(ui.ctx()) {
-            r.request_focus();
-        }
+        // (Enter takes the keyboard from it.)
+        self.hold_keyboard(ui, id);
         entered
+    }
+
+    /// The field has the keyboard, unless Tab has gone to one of the buttons.
+    fn hold_keyboard(&self, ui: &Ui, field: Id) {
+        if !self.busy && !super::checks::has_keyboard(ui.ctx()) {
+            ui.memory_mut(|m| m.request_focus(field));
+        }
     }
 
     /// "Verify with something else" and the page's own button, sharing the

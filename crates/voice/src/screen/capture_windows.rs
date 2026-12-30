@@ -371,7 +371,7 @@ impl Flags {
             data,
         };
         let frame = match &self.preview {
-            Some(preview) => preview.first_look(frame),
+            Some(preview) => preview.first_look(frame, &self.pending),
             None => Some(frame),
         };
         if let Some(frame) = frame {
@@ -380,9 +380,10 @@ impl Flags {
         Ok(())
     }
 
-    /// Passes on a picture that holds the encoder's slot.
+    /// Passes on a picture that holds the encoder's slot. (Not one of a session that was given
+    /// up while it was read.)
     fn pass_on(&self, frame: RawFrame) {
-        if self.frames.try_send(frame).is_err() {
+        if self.given_up.load(Ordering::Acquire) || self.frames.try_send(frame).is_err() {
             self.pending.store(false, Ordering::Release);
         }
     }
@@ -760,7 +761,7 @@ fn start_display(monitor: Monitor, flags: Flags, cancel: &AtomicBool) -> Result<
 }
 
 /// A single window. On Windows 10 by its preview, for the border Windows Graphics Capture draws
-/// there as well, and on Windows 11 if it doesn't take the window itself. Where it takes neither,
+/// there as well, and on Windows 11 if it doesn't take the window itself. Where it can't be used
 /// or doesn't answer, the window draws itself. (Never the whole screen in the window's place: that
 /// would show more than was picked.)
 fn start_window(window: Window, flags: Flags, cancel: &AtomicBool) -> Result<Started, &'static str> {
@@ -779,9 +780,11 @@ fn start_window(window: Window, flags: Flags, cancel: &AtomicBool) -> Result<Sta
         Err(refused) => refused,
     };
     let otherwise = match refused {
+        // (What the privacy settings forbid stays forbidden.)
+        Refused::Because(reason) if reason == DENIED || cancel.load(Ordering::Acquire) => Err(reason),
         Refused::Because(NOT_THIS_WINDOW) if !preview_first => without(Way::Preview).or_else(|_| without(Way::Drawn)),
-        Refused::Because(NOT_THIS_WINDOW) | Refused::NoAnswer => without(Way::Drawn),
-        Refused::Because(reason) => Err(reason),
+        // (Anything else, on a graphics card too old for it for example, #727.)
+        Refused::Because(_) | Refused::NoAnswer => without(Way::Drawn),
     };
     otherwise.map_err(|_| refused.reason(STUCK_WINDOW))
 }
@@ -1004,13 +1007,11 @@ pub(crate) fn thumbnail(id: SourceId) -> Option<RawFrame> {
     };
     if draws_border() {
         let drawn = match id {
-            SourceId::Display(id) => borderless::screen_still(find_monitor(id).ok()?, flags.clone()),
-            SourceId::Window(id) => borderless::still(HWND(find_window(id).ok()?.as_raw_hwnd()), flags.clone()),
+            SourceId::Display(id) => borderless::screen_still(find_monitor(id).ok()?, flags),
+            SourceId::Window(id) => borderless::still(HWND(find_window(id).ok()?.as_raw_hwnd()), flags),
             _ => false,
         };
-        if drawn {
-            return frames.try_recv().ok();
-        }
+        return frames.try_recv().ok().filter(|_| drawn);
     }
     let cancel = AtomicBool::new(false);
     let started = match id {

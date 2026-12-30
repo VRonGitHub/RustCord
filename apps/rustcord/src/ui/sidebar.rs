@@ -722,6 +722,11 @@ impl RowRight {
     }
 }
 
+/// One of a row's hover buttons has the keyboard.
+fn button_focused(ui: &Ui, row: egui::Id) -> bool {
+    ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == row.with(("chan_btn", i)))))
+}
+
 struct RowOut {
     resp: Response,
     invite: bool,
@@ -753,8 +758,7 @@ fn channel_row_ex(ui: &mut Ui, id: egui::Id, t: &Theme, selected: bool, unread: 
     let inner = Rect::from_min_max(pos2(r.left() + 8.0, r.top() + 1.0), pos2(r.right() - 8.0, r.bottom() - 1.0));
     let (mut invite, mut edit, mut chat) = (false, false, false);
     let hovered = eframe::pointer_over(ui, r);
-    let focused = || ui.memory(|m| m.focused().is_some_and(|f| (0..3).any(|i| f == resp.id.with(("chan_btn", i)))));
-    if right.show_buttons(selected, hovered || focused()) {
+    if right.show_buttons(selected, hovered || button_focused(ui, resp.id)) {
         // Discord: 16 px icons, the gear 8 px in from the right, 4 px apart.
         let mut x = inner.right() - 16.0;
         for (glyph, tip, which, shown, pressed) in [
@@ -842,7 +846,7 @@ pub(super) fn channel_row(ui: &mut Ui, t: &Theme, selected: bool, unread: bool, 
     } else {
         crate::style::medium(16.0)
     };
-    let show_buttons = right.show_buttons(selected, eframe::pointer_over(ui, rect));
+    let show_buttons = right.show_buttons(selected, eframe::pointer_over(ui, rect) || button_focused(ui, resp.id));
     let mentions = if show_buttons { 0 } else { mentions };
     // Discord shows the user count only where nothing else sits.
     let users = right.users.filter(|_| !show_buttons && mentions == 0 && !selected).map(|(n, limit)| UserLimitPill::new(ui, t, n, limit));

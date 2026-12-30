@@ -317,6 +317,10 @@ impl<'a> Passing<'a> {
         match wanted {
             None => Next::Done,
             Some(wanted @ Wanted::Captcha(_)) => self.captcha(wanted).await,
+            // (For the code to the phone: its window would wait behind the one that wants the code.)
+            Some(Wanted::Verify { .. }) if self.request.path.starts_with("/auth/mfa/") => {
+                Next::Done
+            }
             Some(Wanted::Verify { ticket, ways }) => {
                 let wanted = Wanted::Verify {
                     ticket: ticket.clone(),

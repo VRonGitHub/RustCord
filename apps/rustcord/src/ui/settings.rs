@@ -1358,7 +1358,6 @@ impl RustCord {
         self.let_go_of_nitro_pictures(ctx);
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
-            d.remove::<bool>(egui::Id::new("settings_ptt_recording"));
             d.remove::<Sought>(sought_id());
         });
         // (Anything typed for an account change is forgotten.)
@@ -1795,9 +1794,7 @@ impl RustCord {
                 ui.add_space(4.0);
                 Frame::none().fill(Color32::from_black_alpha(31)).stroke(Stroke::new(1.0_f32, overlay(0.2))).rounding(8.0).inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
                     let field = ui.add(TextEdit::singleline(text).password(secret).frame(false).desired_width(ui.available_width()));
-                    if secret {
-                        super::no_undo(ui.ctx(), field.id);
-                    }
+                    super::no_undo(ui.ctx(), field.id);
                 });
                 ui.add_space(12.0);
             };
@@ -4104,7 +4101,7 @@ impl RustCord {
     /// The Push-to-Talk shortcut: its key, and a button that records the
     /// next key (or extra mouse button) you press, wherever the pointer is.
     fn ptt_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
-        let rec_id = egui::Id::new("settings_ptt_recording");
+        let rec_id = egui::Id::new(crate::keybinds::PUSH_TO_TALK);
         let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
         let key = self.voice_ui.prefs.ptt_key;
         ui.horizontal(|ui| {
@@ -4921,7 +4918,7 @@ pub fn mic_meter(ui: &mut Ui, level_db: f32, threshold_db: f32, width: f32) {
 
 /// The invite code of RustCord's community server (About's "Join the
 /// RustCord community"; the button is hidden while this is empty).
-const COMMUNITY_INVITE: &str = "TgKP2PYwc8";
+pub(super) const COMMUNITY_INVITE: &str = "TgKP2PYwc8";
 
 impl RustCord {
     fn about_tab(&mut self, ui: &mut Ui, t: &Theme) {

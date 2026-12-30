@@ -56,9 +56,10 @@ use windows::{
             WindowsAndMessaging::{
                 CS_GLOBALCLASS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 GetMessageW, GetWindowDisplayAffinity, GetWindowRect, IsHungAppWindow, IsIconic,
-                IsWindow, IsWindowVisible, MSG, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WINDOWPOS, WM_TIMER,
-                WM_WINDOWPOSCHANGING, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                IsWindow, IsWindowVisible, MSG, PostQuitMessage, RegisterClassW, SW_SHOWNOACTIVATE,
+                SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow,
+                WINDOWPOS, WM_CLOSE, WM_DESTROY, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSW,
+                WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -475,11 +476,11 @@ impl Share {
             Err(reason) => return End::Nothing(reason),
         };
         let end = match self.first_good(&pictures) {
-            Ok(picture) => {
+            Ok(first) => {
                 // The next ones go out without a look. (None is under way: this one has the
                 // encoder's place.)
                 drop(pictures);
-                self.flags.pass_on(picture);
+                self.flags.pass_on(first.into_picture());
                 self.begun();
                 log::info!("Go Live: sharing the window by its preview");
                 IN_VAIN.store(0, Ordering::Relaxed);
@@ -489,10 +490,6 @@ impl Share {
             }
             Err(end) => {
                 session.end();
-                // (One that came after all gives the encoder's place back.)
-                if pictures.try_recv().is_ok() {
-                    self.flags.pending.store(false, Ordering::Release);
-                }
                 end
             }
         };
@@ -505,7 +502,7 @@ impl Share {
 
     /// The preview's first picture that isn't black. A black one may only mean that Windows
     /// shows nothing there.
-    fn first_good(&mut self, pictures: &Receiver<RawFrame>) -> Result<RawFrame, End> {
+    fn first_good(&mut self, pictures: &Receiver<First>) -> Result<First, End> {
         let (mut asked, mut nothing) = (Instant::now(), "it brings nothing");
         while asked.elapsed() < FIRST_WAIT {
             if self.over() {
@@ -519,12 +516,15 @@ impl Share {
                 }
                 Place::Shown(_) => {}
             }
-            if let Ok(picture) = pictures.recv_timeout(PAUSE / 10) {
-                if lit(&picture.data) {
-                    return Ok(picture);
+            if let Ok(first) = pictures.recv_timeout(PAUSE / 10) {
+                if first
+                    .picture
+                    .as_ref()
+                    .is_some_and(|picture| lit(&picture.data))
+                {
+                    return Ok(first);
                 }
                 nothing = "it is black";
-                self.flags.pending.store(false, Ordering::Release);
             }
         }
         Err(End::Nothing(nothing))
@@ -663,7 +663,28 @@ impl Session {
 pub(super) struct Previewed {
     window: usize,
     /// Takes its first pictures.
-    first: SyncSender<RawFrame>,
+    first: SyncSender<First>,
+}
+
+/// One of a preview's first pictures. It holds the encoder's place, and gives it back unless it
+/// goes out.
+struct First {
+    picture: Option<RawFrame>,
+    pending: Arc<AtomicBool>,
+}
+
+impl First {
+    fn into_picture(mut self) -> RawFrame {
+        self.picture.take().expect("taken only once")
+    }
+}
+
+impl Drop for First {
+    fn drop(&mut self) {
+        if self.picture.is_some() {
+            self.pending.store(false, Ordering::Release);
+        }
+    }
 }
 
 impl Previewed {
@@ -675,9 +696,17 @@ impl Previewed {
 
     /// Its first pictures are looked at before they go out ([`Share::first_good`]). The others
     /// come back.
-    pub(super) fn first_look(&self, picture: RawFrame) -> Option<RawFrame> {
-        match self.first.try_send(picture) {
-            Err(TrySendError::Disconnected(picture)) => Some(picture),
+    pub(super) fn first_look(
+        &self,
+        picture: RawFrame,
+        pending: &Arc<AtomicBool>,
+    ) -> Option<RawFrame> {
+        let first = First {
+            picture: Some(picture),
+            pending: pending.clone(),
+        };
+        match self.first.try_send(first) {
+            Err(TrySendError::Disconnected(first)) => Some(first.into_picture()),
             // (There is room for it: one at a time is under way.)
             Ok(()) | Err(TrySendError::Full(_)) => None,
         }
@@ -931,16 +960,22 @@ impl Drop for Stage {
 
 /// The kind of window the preview is in. It is only black: viewers see that where a window is
 /// see-through. And it stays where it is, whoever moves it: Windows itself moves windows when
-/// screens come and go.
+/// screens come and go. Nobody else closes it, either.
 fn black_window() -> PCWSTR {
     unsafe extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        // SAFETY: with that message comes a WINDOWPOS that is there to be changed. Everything
-        // goes on to Windows' own answer.
+        // SAFETY: with `WM_WINDOWPOSCHANGING` comes a WINDOWPOS that is there to be changed.
+        // Everything but a request to close goes on to Windows' own answer.
         unsafe {
-            if message == WM_WINDOWPOSCHANGING
-                && let Some(place) = (l.0 as *mut WINDOWPOS).as_mut()
-            {
-                (place.x, place.y) = (FAR_AWAY, FAR_AWAY);
+            match message {
+                WM_CLOSE => return LRESULT(0),
+                // (So that its thread doesn't wait for messages that never come.)
+                WM_DESTROY => PostQuitMessage(0),
+                WM_WINDOWPOSCHANGING => {
+                    if let Some(place) = (l.0 as *mut WINDOWPOS).as_mut() {
+                        (place.x, place.y) = (FAR_AWAY, FAR_AWAY);
+                    }
+                }
+                _ => {}
             }
             DefWindowProcW(window, message, w, l)
         }
@@ -1387,22 +1422,44 @@ mod tests {
         let (first, looked_at) = sync_channel(1);
         flags.preview = Some(Previewed { window: 0, first });
         assert_eq!(picture(&pixels).hand_on(&mut flags), Ok(true));
-        assert_eq!(looked_at.try_recv().unwrap().data[0], 4);
+        let black = looked_at.try_recv().unwrap();
         assert!(received.try_recv().is_err());
-        // It keeps the encoder's place until it goes out, or somebody says that it doesn't.
+        // It keeps the encoder's place until it goes out, or is thrown away.
         assert_eq!(picture(&pixels).hand_on(&mut flags), Ok(false));
-        flags.pending.store(false, Ordering::Release);
+        drop(black);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(picture(&pixels).hand_on(&mut flags), Ok(true));
-        let good = looked_at.try_recv().unwrap();
+        let good = looked_at.try_recv().unwrap().into_picture();
         // Nobody looks at the next ones.
         drop(looked_at);
+        assert!(flags.pending.load(Ordering::Acquire));
         flags.pass_on(good);
         assert_eq!(received.try_recv().unwrap().data[0], 4);
         flags.pending.store(false, Ordering::Release);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(picture(&pixels).hand_on(&mut flags), Ok(true));
         assert!(received.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_session_that_was_given_up_leaves_the_encoder_free() {
+        let pixels: Vec<u8> = (0..80).collect();
+        let (mut flags, received) = flags(1000);
+        let next = |flags: &mut Flags| {
+            std::thread::sleep(Duration::from_millis(5));
+            picture(&pixels).hand_on(flags)
+        };
+        // With one of its first pictures still on the way to being looked at.
+        let (first, looked_at) = sync_channel(1);
+        flags.preview = Some(Previewed { window: 0, first });
+        assert_eq!(next(&mut flags), Ok(true));
+        drop(looked_at);
+        assert!(!flags.pending.load(Ordering::Acquire));
+        // With one that was being read just then.
+        flags.given_up.store(true, Ordering::Release);
+        assert_eq!(next(&mut flags), Ok(true));
+        assert!(received.try_recv().is_err());
+        assert!(!flags.pending.load(Ordering::Acquire));
     }
 
     #[test]

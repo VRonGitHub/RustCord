@@ -9,6 +9,8 @@ import { shownName } from "./donations.js";
 
 const SYSTEMS = ["windows", "macos", "linux"];
 const TOP = 100;
+// Of those below LEAST: with more, the answer could be too long for RustCords from before them.
+const TOP_LOW = 50;
 // The list is made at most this often, however many people look at it.
 const LIST_SECONDS = 10 * 60;
 // RustCord reports every few hours; more often changes nothing.
@@ -126,7 +128,7 @@ async function make(env, now) {
     env.DB.prepare("DELETE FROM ram WHERE COALESCE(reported, joined) < ?").bind(now - KEPT),
     env.DB.prepare(
       `SELECT * FROM (SELECT discord, system, name, picture, mb, reported, ROW_NUMBER() OVER (PARTITION BY system, mb < ${LEAST} ORDER BY mb, reported) AS place FROM ram WHERE ${counted})
-       WHERE place <= ${TOP} ORDER BY place`,
+       WHERE place <= CASE WHEN mb < ${LEAST} THEN ${TOP_LOW} ELSE ${TOP} END ORDER BY place`,
     ).bind(now - SHOWN),
     env.DB.prepare(`SELECT system, CAST(mb AS INTEGER) AS whole, COUNT(*) AS people FROM ram WHERE ${counted} GROUP BY system, whole ORDER BY whole`).bind(now - SHOWN),
   ]);

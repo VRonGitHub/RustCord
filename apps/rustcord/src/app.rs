@@ -855,9 +855,9 @@ pub struct RustCord {
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
     /// The RustCord team's message (`team_message`), one being tried out here
-    /// only, and the page that sends one.
+    /// only (its text and its button's invite), and the page that sends one.
     pub team_messages: crate::team_message::Mailbox,
-    pub team_test: Option<String>,
+    pub team_test: Option<(String, Option<String>)>,
     pub team_desk: crate::team_message::send::Desk,
     /// The settings backup "Restore these settings?" asks about.
     pub restoring: Option<crate::backup::Backup>,
@@ -2087,6 +2087,8 @@ impl RustCord {
         self.call_refused = None;
         self.checks = Default::default();
         self.account_alerts = Default::default();
+        // (A new email or password is typed there.)
+        self.account_edit = Default::default();
         // (The last account's playlists and devices.)
         self.spotify_panel = Default::default();
         self.friend_nickname = None;
@@ -4138,7 +4140,8 @@ impl RustCord {
                 return;
             }
             "team-message" => {
-                self.team_test = Some(crate::diagnostics::dev_var("RUSTCORD_DEV_TEXT").unwrap_or_else(|_| "Voice calls are failing for some people right now. It's on Discord's side, and it should be fixed soon.".into()));
+                let text = crate::diagnostics::dev_var("RUSTCORD_DEV_TEXT").unwrap_or_else(|_| "Voice calls are failing for some people right now. It's on Discord's side, and it should be fixed soon.".into());
+                self.team_test = Some((text, crate::diagnostics::dev_var("RUSTCORD_DEV_INVITE").ok()));
                 return;
             }
             // The bar for a version that is ready, out (this copy can install
@@ -7061,7 +7064,7 @@ impl eframe::App for RustCord {
         // (Discord wants something done first: nothing else shows.)
         let held = self.account_held();
         if hibernated {
-            self.game_mode_ui(ctx);
+            self.game_mode_ui(ctx, held);
         } else {
             // Under a Nitro client theme: the gradient behind everything (gaps
             // between panels show it, not the window's clear colour).

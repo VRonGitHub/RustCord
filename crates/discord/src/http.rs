@@ -28,7 +28,6 @@ pub const STRANGER_REQUEST_NEEDS_CONFIRMATION: u64 = 80013;
 
 /// A request Discord refused. Shown as "Discord returned 400: why"; `code`
 /// is Discord's JSON error code, for callers that act on a particular one.
-#[derive(Debug)]
 pub struct ApiError {
     pub status: u16,
     pub code: Option<u64>,
@@ -50,6 +49,13 @@ impl std::fmt::Display for ApiError {
     }
 }
 
+/// (Without the answer: a captcha's or a verification's tickets can be in it.)
+impl std::fmt::Debug for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ApiError({self}, code {:?})", self.code)
+    }
+}
+
 impl std::error::Error for ApiError {}
 
 impl ApiError {
@@ -57,8 +63,12 @@ impl ApiError {
     fn refusal(status: StatusCode, text: String) -> ApiError {
         let answer = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
         // (What it says without a message can be a captcha's or a verification's
-        // tickets, and errors are shown and logged.)
-        let message = if answer.is_object() { Http::error_message(&answer) } else { text };
+        // tickets, and errors are shown and logged. So can half an answer.)
+        let message = match &answer {
+            Value::Object(_) => Http::error_message(&answer),
+            _ if text.trim_start().starts_with(['{', '[', '"']) => "its answer can't be read".into(),
+            _ => text,
+        };
         ApiError { status: status.as_u16(), code: answer["code"].as_u64(), message, retry_after: None, answer: answer.into() }
     }
 
