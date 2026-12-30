@@ -1326,7 +1326,7 @@ impl RustCord {
         if send && !name.is_empty() {
             let note = request_note(&self.add_friend_note);
             self.did_risky(super::lock_window::Risky::FriendRequest);
-            self.backend.send(crate::backend::Command::SendFriendRequest { name, note, captcha: None });
+            self.backend.send(crate::backend::Command::SendFriendRequest { name, note });
         }
     }
 

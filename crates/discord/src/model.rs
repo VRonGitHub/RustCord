@@ -2480,9 +2480,6 @@ pub struct OutgoingMessage {
     /// own).
     #[serde(skip)]
     pub stickers: Vec<Id>,
-    /// The answer to a captcha Discord demanded for this message, solved by the person.
-    #[serde(skip)]
-    pub captcha: Option<CaptchaAnswer>,
     /// An invite to your game or Spotify: `{type, session_id, party_id}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity: Option<Value>,
@@ -2519,16 +2516,6 @@ pub struct VoiceMessageMeta {
     pub duration_secs: f64,
     /// Base64 of up to 256 loudness bytes, 0 (silent) to 255.
     pub waveform: String,
-}
-
-/// A solved captcha, sent back with the request that Discord challenged.
-#[derive(Clone, Debug, Default)]
-pub struct CaptchaAnswer {
-    /// The captcha widget's response.
-    pub key: String,
-    /// `captcha_rqtoken` and `captcha_session_id` of Discord's challenge.
-    pub rqtoken: Option<String>,
-    pub session_id: Option<String>,
 }
 
 fn is_zero(v: &u64) -> bool {

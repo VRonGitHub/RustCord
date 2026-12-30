@@ -2,7 +2,7 @@
 
 mod badge_notice;
 mod call;
-pub(crate) mod captcha;
+mod captcha;
 pub(crate) mod call_popout;
 mod chat;
 mod code_view;
@@ -10,6 +10,8 @@ mod conversation;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
 mod chat_placeholder;
+pub mod account_alerts;
+pub mod checks;
 pub mod emoji_frecency;
 pub(crate) mod compose_tools;
 mod format_bar;
@@ -55,6 +57,7 @@ pub mod message_motion;
 pub mod press;
 mod popups;
 mod user_history;
+mod verify;
 mod new_guild_settings;
 mod message_log;
 pub(crate) mod own_look;
@@ -235,6 +238,7 @@ impl RustCord {
         let t = self.theme.clone();
         let location: Option<(Option<String>, String)> = match self.screen {
             Screen::Login => Some((None, "RustCord".into())),
+            Screen::Main if self.account_held() => Some((None, "RustCord".into())),
             Screen::Main if self.discover.is_some() => Some((Some("discover:".into()), crate::i18n::tr("Discover").into())),
             Screen::Main if crate::hibernate::active() => Some((None, crate::i18n::tr("Game Mode").into())),
             Screen::Main => match self.current_guild {
@@ -291,7 +295,7 @@ impl RustCord {
                     }
                 }
                 // (Game Mode shows one chat: nothing to go to.)
-                let main = self.screen == Screen::Main && !crate::hibernate::active();
+                let main = self.screen == Screen::Main && !crate::hibernate::active() && !self.account_held();
                 // Help and Inbox, left of the window buttons.
                 let mut open_inbox = None;
                 if main {
@@ -538,8 +542,11 @@ impl RustCord {
         // A Discover preview opened once it arrives, or left for elsewhere.
         self.discover_tick();
         // Notices sit above the channel list and chat, right of the server list.
-        let notice = self.voice_notice_shown();
-        self.voice_notice_ui(ctx);
+        let limited = self.limited_notice_ui(ctx);
+        let notice = limited || self.voice_notice_shown();
+        if !limited {
+            self.voice_notice_ui(ctx);
+        }
         let notice = (!notice && self.mic_notice_ui(ctx)) || notice;
         let notice = (!notice && self.safe_mode_notice_ui(ctx)) || notice;
         let notice = self.preview_bar(ctx) || notice;
@@ -3170,9 +3177,10 @@ pub fn acronym(name: &str) -> String {
 
 /// Clicking off a dialog closes it: true when the mouse button went down
 /// outside `rect` this frame (on the dimmed app behind it), unless one of the
-/// dialog's own drop-downs is open (those reach outside it).
+/// dialog's own drop-downs is open (those reach outside it), or a window of
+/// `checks.rs` is over it.
 pub fn pressed_outside(ctx: &egui::Context, rect: Rect) -> bool {
-    !ctx.memory(|m| m.any_popup_open()) && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)))
+    !ctx.memory(|m| m.any_popup_open()) && !checks::in_front(ctx) && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)))
 }
 
 /// An on/off switch. Returns a response that is `changed()` when toggled.

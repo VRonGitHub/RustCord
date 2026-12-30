@@ -6243,6 +6243,7 @@ name = "rustcord"
 version = "0.4.64"
 dependencies = [
  "ab_glyph",
+ "anyhow",
  "arboard",
  "base64 0.22.1",
  "block2 0.6.2",

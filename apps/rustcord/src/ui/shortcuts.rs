@@ -873,7 +873,7 @@ impl RustCord {
         if self.settings_open && crate::keybinds::recording(ctx).is_some() {
             return;
         }
-        let signed_in = self.screen == Screen::Main && self.captcha.is_none();
+        let signed_in = self.screen == Screen::Main && !self.checks.is_up() && !self.account_held();
         let combos = self.shortcuts_open;
         let keybinds = &self.prefs.keybinds;
         // (A Custom Keybind answers in any app, this window too.)

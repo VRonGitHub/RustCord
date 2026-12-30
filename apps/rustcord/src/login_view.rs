@@ -156,6 +156,8 @@ struct Answers {
     tokens: SyncSender<String>,
     /// Discord refused a sign-in until the account's password is changed.
     locked: Arc<AtomicBool>,
+    /// It took one, and wants the password changed.
+    new_password: Arc<AtomicBool>,
     calls: Arc<Mutex<Calls>>,
     in_flight: Arc<AtomicUsize>,
     ctx: egui::Context,
@@ -196,6 +198,8 @@ impl Answers {
                     }
                     if !login.required_actions.is_empty() {
                         log::info!("login page: Discord's login answer lists required actions: {}", login.required_actions.join(", "));
+                        let password = login.required_actions.iter().any(|a| a.eq_ignore_ascii_case("update_password"));
+                        self.new_password.store(password, Ordering::Relaxed);
                     }
                     log::info!("login page: signed in (login answer)");
                     let _ = self.tokens.try_send(login.token);
@@ -225,8 +229,9 @@ pub struct LoginView {
     /// The page couldn't be fetched: no connection, or discord.com is blocked.
     unreachable: Arc<AtomicBool>,
     tokens: Receiver<String>,
-    /// See [`LoginView::locked`].
+    /// See [`LoginView::locked`] and [`LoginView::new_password`].
     locked: Arc<AtomicBool>,
+    new_password: Arc<AtomicBool>,
     /// Problems the page reports that need the person's attention.
     notes: Receiver<String>,
     /// Links on the page that lead away from Discord: for the browser.
@@ -343,7 +348,12 @@ pub fn build_hidden(builder: WebViewBuilder, parent: &impl HasWindowHandle) -> w
         // (A page that can't be shown is no page either: dropped, its window goes with it.)
         let built = builder.with_visible(false).with_focused(false).build_as_child(parent).and_then(|view| {
             view.set_visible(true)?;
-            let _ = view.focus();
+            // (Not while another program is in front: that one keeps the keyboard.)
+            // SAFETY: no arguments; it gives a handle or null.
+            let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if window_of(parent) == Some(front as isize) {
+                let _ = view.focus();
+            }
             Ok(view)
         });
         if built.is_err() {
@@ -360,17 +370,20 @@ pub fn build_hidden(builder: WebViewBuilder, parent: &impl HasWindowHandle) -> w
     builder.build_as_child(parent)
 }
 
+#[cfg(windows)]
+fn window_of(parent: &impl HasWindowHandle) -> Option<isize> {
+    use wry::raw_window_handle::RawWindowHandle;
+    parent.window_handle().ok().and_then(|h| match h.as_raw() {
+        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
+        _ => None,
+    })
+}
+
 /// The windows wry has made for pages directly in `parent`.
 #[cfg(windows)]
 fn page_windows(parent: &impl HasWindowHandle) -> Vec<isize> {
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW;
-    use wry::raw_window_handle::RawWindowHandle;
-    let Some(parent) = parent.window_handle().ok().and_then(|h| match h.as_raw() {
-        RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
-        _ => None,
-    }) else {
-        return Vec::new();
-    };
+    let Some(parent) = window_of(parent) else { return Vec::new() };
     let class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
     let mut found = Vec::new();
     let mut after = std::ptr::null_mut();
@@ -479,7 +492,8 @@ impl LoginView {
             .replace("__RUSTCORD_MAX_REQUEST__", &MAX_PAGE_REQUEST.to_string());
         let calls = Arc::new(Mutex::new(Calls::default()));
         let locked = Arc::new(AtomicBool::new(false));
-        let replies = Answers { send: send_answer, tokens: send.clone(), locked: locked.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
+        let new_password = Arc::new(AtomicBool::new(false));
+        let replies = Answers { send: send_answer, tokens: send.clone(), locked: locked.clone(), new_password: new_password.clone(), calls: calls.clone(), in_flight: Default::default(), ctx: ctx.clone() };
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
         let loaded = Arc::new(AtomicBool::new(false));
@@ -601,7 +615,7 @@ impl LoginView {
         watch_processes(&view, send_failed, unreachable.clone(), ctx.clone());
         #[cfg(not(windows))]
         drop(send_failed);
-        Ok(Self { view, _context: context, failed, loaded, empty_since, unreachable, tokens, locked, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
+        Ok(Self { view, _context: context, failed, loaded, empty_since, unreachable, tokens, locked, new_password, notes, links, answers, answer_fn, calls, ctx: ctx.clone() })
     }
 
     /// Give the page the answers Discord has sent it since the last frame.
@@ -643,6 +657,12 @@ impl LoginView {
     /// account's password changed (told once each time).
     pub fn locked(&self) -> bool {
         self.locked.swap(false, Ordering::Relaxed)
+    }
+
+    /// Whether the login it handed out came with Discord's wish for another
+    /// password.
+    pub fn new_password(&self) -> bool {
+        self.new_password.load(Ordering::Relaxed)
     }
 
     /// Whether the page has gone for good (see `watch_processes`).
@@ -706,7 +726,7 @@ mod tests {
     fn page() -> (Answers, Receiver<Queued>, Receiver<String>) {
         let (send, replies) = sync_channel(MAX_QUEUED);
         let (tokens_in, tokens) = sync_channel(1);
-        let answers = Answers { send, tokens: tokens_in, locked: Default::default(), calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
+        let answers = Answers { send, tokens: tokens_in, locked: Default::default(), new_password: Default::default(), calls: Default::default(), in_flight: Default::default(), ctx: egui::Context::default() };
         answers.calls.lock().unwrap().page_loaded(PAGE);
         (answers, replies, tokens)
     }

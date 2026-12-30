@@ -234,7 +234,9 @@ fn answer(method: &reqwest::Method, path: &str) -> Result<Value, String> {
 fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
     use crate::ram_board::{Ask, Board, List, Person, Told};
     let list = |names: &[(u64, &str, f32)]| {
-        let top: Vec<Person> = names.iter().map(|(id, name, mb)| Person::new(Id(*id), name, *mb)).collect();
+        // (Recorded a while ago each, one after the other.)
+        let now = chrono::Utc::now().timestamp();
+        let top: Vec<Person> = names.iter().zip(1..).map(|((id, name, mb), n)| Person::new(Id(*id), name, *mb, now - 47 * 60 * n)).collect();
         List { people: top.len() as u32, marks: Vec::new(), top }
     };
     match ask {
@@ -243,7 +245,9 @@ fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
             windows.push((11 << 22, "a name that goes on 🎉 and on 🎉🎉", 55.0));
             windows.extend((0..40).map(|n| ((12 + n) << 22, ["nina", "Mika", "tokio", "serde", "rayon"][n as usize % 5], 58.0 + 3.7 * n as f32)));
             let mac = [(CLIPPY, "Clippy", 96.0), (CORRO, "Corro", 121.5), (SUGGESTED, "gopher", 133.0), (BOT, "Crab Bot", 180.0)];
-            Told::Board(Ok(Board { lists: [list(&windows), list(&mac), list(&[(FERRIS, "Ferris 🦀", 61.2)])] }))
+            let low = [(70 << 22, "nap time", 2.4), (71 << 22, "featherweight", 8.9)];
+            let linux = [(FERRIS, "Ferris 🦀", 61.2)];
+            Told::Board(Ok(Board::new([(list(&windows), list(&low)), (list(&mac), List::default()), (list(&linux), List::default())])))
         }
         Ask::Join { me, .. } => Told::Joined(me, Ok(())),
         Ask::Measure { me } => Told::Measured(me, 52.3),
@@ -2035,7 +2039,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 }
                 em.emit(Event::SpotifyPlayer(Ok((Some(player.clone()), Vec::new()))));
             }
-            Command::AddServer { request, .. } => em.emit(Event::AddServer { request, result: Err("Demo mode: nothing is changed on Discord.".into()), captcha: None, code: None }),
+            Command::AddServer(request) => em.emit(Event::AddServer { request, result: Err("Demo mode: nothing is changed on Discord.".into()), code: None }),
             // The #links channel's invites, answered here (after a moment, so
             // the cards' loading state shows).
             Command::LookupInvite { key, .. } => {
@@ -2059,7 +2063,7 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 let em = em.clone();
                 tokio::spawn(async move {
                     sleep(Duration::from_millis(700)).await;
-                    let result = if code == "demoGame" { Err(crate::backend::Refusal { status: Some(400), code: Some(50050), message: "demo".into() }) } else { Ok(()) };
+                    let result = if code == "demoGame" { Err(crate::backend::Refusal { status: Some(400), code: Some(50050), given_up: false }) } else { Ok(()) };
                     em.emit(Event::GiftClaimed { code, result });
                 });
             }
@@ -2397,8 +2401,6 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
             }
             Command::Api { tag, method, path, .. } => em.emit(Event::Api { tag, result: answer(&method, &path) }),
             Command::ApiRaw { tag, .. } | Command::ApiReason { tag, .. } | Command::ApiContext { tag, .. } | Command::ApiUpload { tag, .. } | Command::Schedule { tag, .. } | Command::StoreFiles { tag, .. } | Command::Account { tag, .. } => em.emit(Event::Api { tag, result: Err("Needs a real account (this is the demo).".into()) }),
-            // (Nothing asks for a captcha here.)
-            Command::ApiSolved { request, .. } => em.emit(Event::Api { tag: request.tag, result: Ok(Value::Null) }),
             Command::SpotifyPlaylists => em.emit(Event::Api {
                 tag: "spotify:playlists".into(),
                 result: Ok(json!([
@@ -2463,7 +2465,6 @@ pub async fn run(mut rx: UnboundedReceiver<Command>, em: Emitter) {
                 dispatch(&em, "SESSIONS_REPLACE", json!([{ "session_id": "all", "status": status }]));
                 em.emit(Event::StatusSaved { error: None });
             }
-            Command::AddFriendSolved { .. } => {}
             Command::AcceptStranger { user: who } => {
                 dispatch(&em, "RELATIONSHIP_ADD", json!({ "id": who.to_string(), "type": 1, "user": user(who.0) }));
             }

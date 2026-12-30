@@ -113,8 +113,16 @@ pub struct Nagbar {
 /// none) and a ✕. `colors` are its background and text; `hover` fills the button
 /// under the pointer.
 pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32, Color32), hover: Color32, message: &str, button: Option<&str>) -> Nagbar {
+    let (action, dismiss) = bar(ctx, t, id, colors, hover, message, button.as_slice(), true);
+    Nagbar { action: action.is_some(), dismiss }
+}
+
+/// [`nagbar`] with any number of buttons, and maybe no ✕ (one that stays).
+/// Which button was clicked, and whether the ✕ was.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn bar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32, Color32), hover: Color32, message: &str, buttons: &[&str], closes: bool) -> (Option<usize>, bool) {
     let (bg, fg) = colors;
-    let mut answer = Nagbar::default();
+    let (mut action, mut dismiss) = (None, false);
     TopBottomPanel::top(id).exact_height(HEIGHT).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
         let row = notice_row(ui, t);
         let p = ui.painter();
@@ -122,9 +130,9 @@ pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32
         // Text and button centred together between 4 px of padding on the
         // left and 28 on the right (room for the close button).
         let font = crate::style::medium(14.0);
-        let label = button.map(|b| p.layout_no_wrap(b.to_owned(), font.clone(), fg));
-        let button_w = label.as_ref().map_or(0.0, |l| (l.size().x + 22.0).round());
-        let beside = if label.is_some() { 10.0 + button_w } else { 0.0 };
+        let labels: Vec<_> = buttons.iter().map(|b| p.layout_no_wrap((*b).to_owned(), font.clone(), fg)).collect();
+        let button_w = |label: &egui::Galley| (label.size().x + 22.0).round();
+        let beside: f32 = labels.iter().map(|label| 10.0 + button_w(label)).sum();
         // (In a narrow window a long message ends in "…".)
         let mut job = egui::text::LayoutJob::simple_singleline(message.to_owned(), font, fg);
         job.wrap = egui::text::TextWrapping::truncate_at_width((row.width() - 44.0 - beside).max(0.0));
@@ -132,20 +140,24 @@ pub fn nagbar(ctx: &egui::Context, t: &Theme, id: &'static str, colors: (Color32
         let total = text.size().x + beside;
         let middle = (row.left() + 4.0 + row.right() - 28.0) / 2.0;
         let x = (middle - total / 2.0).max(row.left() + 4.0);
+        let mut left = x + text.size().x;
         p.galley(pos2(x, cy - text.size().y / 2.0), text, fg);
-        if let Some(label) = label {
-            let button = Rect::from_min_size(pos2((x + total - button_w).round(), cy - 12.0), vec2(button_w, 24.0));
-            let b = ui.interact(button, egui::Id::new((id, "action")), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        for (n, label) in labels.into_iter().enumerate() {
+            let button = Rect::from_min_size(pos2((left + 10.0).round(), cy - 12.0), vec2(button_w(&label), 24.0));
+            left += 10.0 + button.width();
+            let b = ui.interact(button, egui::Id::new((id, "action", n)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if b.hovered() {
                 p.rect_filled(button, 3.0, hover);
             }
             p.rect_stroke(button.shrink(0.5), 3.0, Stroke::new(1.0_f32, fg));
             p.galley(pos2(button.center().x - label.size().x / 2.0, cy - label.size().y / 2.0), label, fg);
-            answer.action = b.clicked();
+            if b.clicked() {
+                action = Some(n);
+            }
         }
-        answer.dismiss = notice_dismiss(ui, id, row, fg);
+        dismiss = closes && notice_dismiss(ui, id, row, fg);
     });
-    answer
+    (action, dismiss)
 }
 
 /// Discord's app-frame border along a notice's top and left edges; the rest of it.

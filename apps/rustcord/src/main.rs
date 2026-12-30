@@ -69,6 +69,7 @@ mod overlay;
 mod lottie;
 mod narrator;
 mod palette;
+mod passkey;
 mod paths;
 mod play_time;
 mod picture_text;

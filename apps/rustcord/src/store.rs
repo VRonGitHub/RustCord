@@ -726,6 +726,11 @@ pub struct Store {
     /// Your account's email and phone checks; None until a live READY (the
     /// saved one leaves them out).
     pub account_checks: Option<AccountChecks>,
+    /// Your account's own flags (`flags`: Discord's private ones too), and
+    /// what Discord wants done before the account goes on. Only from a live
+    /// READY: see `ui/account_alerts.rs`.
+    pub own_flags: u64,
+    pub required_action: Option<String>,
     /// What Discord knows of your age, for the sensitive content filters.
     pub age: crate::sensitive::Age,
     /// Your email address (for "We have sent you a new verification
@@ -1130,6 +1135,10 @@ impl Store {
         self.forum_memo.get_mut().1.clear();
         self.me = read(&d["user"]);
         self.account_checks = AccountChecks::from_user(&d["user"]);
+        // (What the saved READY says of these may long be settled.)
+        let live = self.account_checks.is_some();
+        self.own_flags = d["user"]["flags"].as_u64().filter(|_| live).unwrap_or(0);
+        self.required_action = d["required_action"].as_str().filter(|_| live).map(String::from);
         self.age = crate::sensitive::Age::from_ready(d);
         self.account_email = d["user"]["email"].as_str().map(String::from);
         self.account_mfa = d["user"]["mfa_enabled"].as_bool().unwrap_or(false);
@@ -3532,6 +3541,9 @@ impl Store {
             self.account_checks = Some(c);
             self.account_email = v["email"].as_str().map(String::from);
             self.account_mfa = v["mfa_enabled"].as_bool().unwrap_or(false);
+        }
+        if let Some(flags) = v["flags"].as_u64() {
+            self.own_flags = flags;
         }
     }
 

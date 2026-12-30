@@ -573,7 +573,7 @@ pub enum ServerDialog {
     DeleteChannel { channel: Id, category: bool },
 }
 
-/// What "Add a Server" asks Discord for (kept to send again after a captcha).
+/// What "Add a Server" asks Discord for.
 #[derive(Clone, Debug)]
 pub enum AddServerRequest {
     /// `POST /guilds` with this body.
@@ -691,13 +691,7 @@ pub struct AccountEdit {
     pub device_name: String,
     /// Which request the answer in flight belongs to.
     pub step: u8,
-    /// Discord asked to verify it's you: (ticket, the ways it accepts).
-    pub mfa: Option<(String, Vec<String>)>,
-    pub mfa_kind: String,
-    pub mfa_data: String,
     pub error: Option<String>,
-    /// The request to send again once verified.
-    pub pending: Option<(reqwest::Method, String, Option<serde_json::Value>)>,
 }
 
 /// RustCord-only preferences (Discord keeps these per device too).

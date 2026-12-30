@@ -222,23 +222,6 @@ pub(super) fn heading(ui: &mut Ui, t: &Theme, text: &str) {
     ui.add_space(16.0);
 }
 
-/// The answer to a "verify it's you" step as Discord checks it. Authenticator
-/// apps show codes in groups ("123 456") and backup codes are often copied with
-/// a dash, so spaces and dashes are dropped from both; a password is sent as typed.
-pub(crate) fn mfa_answer(kind: &str, typed: &str) -> String {
-    match kind {
-        "totp" | "backup" => typed.chars().filter(|c| !c.is_whitespace() && *c != '-').collect(),
-        _ => typed.to_string(),
-    }
-}
-
-#[test]
-fn mfa_codes_drop_grouping_but_passwords_do_not() {
-    assert_eq!(mfa_answer("totp", " 123 456 "), "123456");
-    assert_eq!(mfa_answer("backup", "abcd-1234"), "abcd1234");
-    assert_eq!(mfa_answer("password", " pass word "), " pass word ");
-}
-
 /// A group label inside a section (Discord: 16 px semibold, e.g. "Default Themes").
 pub(super) fn subheading(ui: &mut Ui, t: &Theme, text: &str) {
     let text = crate::i18n::tr(text);
@@ -1346,20 +1329,26 @@ impl RustCord {
         if self.settings_tab != SettingsTab::Nitro {
             self.let_go_of_nitro_pictures(ctx);
         }
-        if self.asks_log_out {
-            let answer = super::button::Alert::new("log_out", crate::i18n::tr("Log Out"), super::button::Button::critical("Log Out"))
-                .subtitle(crate::i18n::tr("Are you sure you want to logout?"))
-                .order(Order::Tooltip)
-                .show(ctx, &t, |_| {});
-            self.asks_log_out = !(answer.confirm || answer.cancel);
-            if answer.confirm {
-                close = true;
-                self.logout();
-            }
-        }
+        close |= self.log_out_ui(ctx);
         if close {
             self.close_settings(ctx);
         }
+    }
+
+    /// "Are you sure you want to logout?" while it's asked. True: logged out.
+    pub(super) fn log_out_ui(&mut self, ctx: &egui::Context) -> bool {
+        if !self.asks_log_out {
+            return false;
+        }
+        let answer = super::button::Alert::new("log_out", crate::i18n::tr("Log Out"), super::button::Button::critical("Log Out"))
+            .subtitle(crate::i18n::tr("Are you sure you want to logout?"))
+            .order(Order::Tooltip)
+            .show(ctx, &self.theme, |_| {});
+        self.asks_log_out = !(answer.confirm || answer.cancel);
+        if answer.confirm {
+            self.logout();
+        }
+        answer.confirm
     }
 
     pub(crate) fn close_settings(&mut self, ctx: &egui::Context) {
@@ -1724,26 +1713,10 @@ impl RustCord {
         let v = match result {
             Err(e) => {
                 self.account_edit.error = Some(e);
-                // A refused verification needs a fresh one.
-                self.account_edit.mfa_data.clear();
                 return;
             }
             Ok(v) => v,
         };
-        if let Some(mfa) = v.get("__mfa") {
-            // The ways RustCord can answer (a security key or a texted code needs discord.com).
-            let methods: Vec<String> = mfa["methods"].as_array().into_iter().flatten().filter_map(|m| m["type"].as_str()).filter(|k| matches!(*k, "totp" | "password" | "backup")).map(String::from).collect();
-            if methods.is_empty() {
-                self.account_edit.error = Some(crate::i18n::tr("Discord wants a security key or a texted code for this, which RustCord can't do: make this change on discord.com.").into());
-                return;
-            }
-            self.account_edit.mfa_kind = methods[0].clone();
-            self.account_edit.mfa_data.clear();
-            self.account_edit.mfa = Some((mfa["ticket"].as_str().unwrap_or("").to_string(), methods));
-            self.account_edit.error = None;
-            return;
-        }
-        self.account_edit.mfa = None;
         self.account_edit.error = None;
         let keep_me = |app: &mut Self, v: &Value| {
             if let Ok(u) = serde_json::from_value::<discord::model::User>(v.clone()) {
@@ -1798,24 +1771,21 @@ impl RustCord {
         }
     }
 
-    /// Remember and send one step of an account change.
+    /// Send one step of an account change.
     fn account_send(&mut self, step: u8, method: reqwest::Method, path: &str, body: Option<Value>) {
         self.account_edit.step = step;
         self.account_edit.error = None;
-        self.account_edit.mfa = None;
-        self.account_edit.pending = Some((method, path.to_string(), body));
-        self.account_request(None);
+        self.api_form("us:acct", method, path, body);
     }
 
-    /// The card under an Account row while you change it: what to type, the
-    /// "verify it's you" step when Discord asks for one, errors, and Done.
+    /// The card under an Account row while you change it: what to type,
+    /// errors, and Done.
     fn account_editor(&mut self, ui: &mut Ui, t: &Theme, kind: u8) {
         if self.account_edit.kind != kind {
             return;
         }
         let busy = self.api_busy("us:acct");
         let mut send: Option<(u8, reqwest::Method, &str, Option<Value>)> = None;
-        let mut verify = false;
         let mut cancel = false;
         let e = &mut self.account_edit;
         Frame::none().fill(overlay(0.04)).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).inner_margin(Margin::same(16.0)).show(ui, |ui| {
@@ -1828,114 +1798,85 @@ impl RustCord {
                 });
                 ui.add_space(12.0);
             };
-            if let Some((_, methods)) = e.mfa.clone() {
-                // Discord's "verify it's you" before the change goes through.
-                ui.label(RichText::new(crate::i18n::tr("Verify it's you")).font(crate::style::medium(16.0)).color(t.header_primary));
-                ui.add_space(6.0);
-                if methods.len() > 1 {
-                    for m in &methods {
-                        let title = match m.as_str() {
-                            "totp" => "Authenticator app code",
-                            "backup" => "Backup code",
-                            _ => "Password",
-                        };
-                        if radio_row(ui, t, title, "", e.mfa_kind == *m) && e.mfa_kind != *m {
-                            e.mfa_kind = m.clone();
-                            e.mfa_data.clear();
+            match kind {
+                1 => {
+                    field(ui, "NEW USERNAME", &mut e.value, false);
+                    field(ui, "CURRENT PASSWORD", &mut e.password, true);
+                    ui.add_enabled_ui(!busy && !e.value.trim().is_empty() && !e.password.is_empty(), |ui| {
+                        if primary_button(ui, t, "Done").clicked() {
+                            send = Some((1, reqwest::Method::PATCH, "/users/@me", Some(json!({ "username": e.value.trim().to_lowercase(), "password": e.password }))));
                         }
-                    }
-                    ui.add_space(6.0);
+                    });
                 }
-                let (label, secret) = match e.mfa_kind.as_str() {
-                    "totp" => ("6-DIGIT CODE FROM YOUR AUTHENTICATOR APP", false),
-                    "backup" => ("8-DIGIT BACKUP CODE", false),
-                    _ => ("PASSWORD", true),
-                };
-                field(ui, label, &mut e.mfa_data, secret);
-                ui.add_enabled_ui(!busy && !e.mfa_data.trim().is_empty(), |ui| {
-                    verify = primary_button(ui, t, "Confirm").clicked();
-                });
-            } else {
-                match kind {
-                    1 => {
-                        field(ui, "NEW USERNAME", &mut e.value, false);
-                        field(ui, "CURRENT PASSWORD", &mut e.password, true);
-                        ui.add_enabled_ui(!busy && !e.value.trim().is_empty() && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, t, "Done").clicked() {
-                                send = Some((1, reqwest::Method::PATCH, "/users/@me", Some(json!({ "username": e.value.trim().to_lowercase(), "password": e.password }))));
-                            }
-                        });
-                    }
-                    2 if !e.email_sent => {
-                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("To change your email, Discord first sends a verification code to your current address.")).size(14.0).color(t.text_normal)).wrap());
-                        ui.add_space(10.0);
-                        ui.add_enabled_ui(!busy, |ui| {
-                            if primary_button(ui, t, "Send Verification Code").clicked() {
-                                send = Some((10, reqwest::Method::PUT, "/users/@me/email", None));
-                            }
-                        });
-                    }
-                    2 if e.email_token.is_none() => {
-                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Check your current email's inbox and enter the code Discord sent.")).size(14.0).color(t.text_normal)).wrap());
-                        ui.add_space(10.0);
-                        field(ui, "VERIFICATION CODE", &mut e.code, false);
-                        ui.add_enabled_ui(!busy && !e.code.trim().is_empty(), |ui| {
-                            if primary_button(ui, t, "Next").clicked() {
-                                send = Some((11, reqwest::Method::POST, "/users/@me/email/verify-code", Some(json!({ "code": e.code.trim() }))));
-                            }
-                        });
-                    }
-                    2 => {
-                        field(ui, "NEW EMAIL", &mut e.value, false);
-                        field(ui, "CURRENT PASSWORD", &mut e.password, true);
-                        ui.add_enabled_ui(!busy && e.value.contains('@') && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, t, "Done").clicked() {
-                                send = Some((12, reqwest::Method::PATCH, "/users/@me", Some(json!({ "email": e.value.trim(), "email_token": e.email_token, "password": e.password }))));
-                            }
-                        });
-                    }
-                    3 => {
-                        field(ui, "CURRENT PASSWORD", &mut e.password, true);
-                        field(ui, "NEW PASSWORD", &mut e.value, true);
-                        field(ui, "CONFIRM NEW PASSWORD", &mut e.confirm, true);
-                        let matches = e.value == e.confirm;
-                        if !e.confirm.is_empty() && !matches {
-                            ui.label(RichText::new(crate::i18n::tr("The new passwords don't match.")).size(13.0).color(t.danger));
-                            ui.add_space(6.0);
+                2 if !e.email_sent => {
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr("To change your email, Discord first sends a verification code to your current address.")).size(14.0).color(t.text_normal)).wrap());
+                    ui.add_space(10.0);
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if primary_button(ui, t, "Send Verification Code").clicked() {
+                            send = Some((10, reqwest::Method::PUT, "/users/@me/email", None));
                         }
-                        ui.add_enabled_ui(!busy && matches && e.value.len() >= 8 && !e.password.is_empty(), |ui| {
-                            if primary_button(ui, t, "Done").clicked() {
-                                send = Some((3, reqwest::Method::PATCH, "/users/@me", Some(json!({ "password": e.password, "new_password": e.value }))));
+                    });
+                }
+                2 if e.email_token.is_none() => {
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Check your current email's inbox and enter the code Discord sent.")).size(14.0).color(t.text_normal)).wrap());
+                    ui.add_space(10.0);
+                    field(ui, "VERIFICATION CODE", &mut e.code, false);
+                    ui.add_enabled_ui(!busy && !e.code.trim().is_empty(), |ui| {
+                        if primary_button(ui, t, "Next").clicked() {
+                            send = Some((11, reqwest::Method::POST, "/users/@me/email/verify-code", Some(json!({ "code": e.code.trim() }))));
+                        }
+                    });
+                }
+                2 => {
+                    field(ui, "NEW EMAIL", &mut e.value, false);
+                    field(ui, "CURRENT PASSWORD", &mut e.password, true);
+                    ui.add_enabled_ui(!busy && e.value.contains('@') && !e.password.is_empty(), |ui| {
+                        if primary_button(ui, t, "Done").clicked() {
+                            send = Some((12, reqwest::Method::PATCH, "/users/@me", Some(json!({ "email": e.value.trim(), "email_token": e.email_token, "password": e.password }))));
+                        }
+                    });
+                }
+                3 => {
+                    field(ui, "CURRENT PASSWORD", &mut e.password, true);
+                    field(ui, "NEW PASSWORD", &mut e.value, true);
+                    field(ui, "CONFIRM NEW PASSWORD", &mut e.confirm, true);
+                    let matches = e.value == e.confirm;
+                    if !e.confirm.is_empty() && !matches {
+                        ui.label(RichText::new(crate::i18n::tr("The new passwords don't match.")).size(13.0).color(t.danger));
+                        ui.add_space(6.0);
+                    }
+                    ui.add_enabled_ui(!busy && matches && e.value.len() >= 8 && !e.password.is_empty(), |ui| {
+                        if primary_button(ui, t, "Done").clicked() {
+                            send = Some((3, reqwest::Method::PATCH, "/users/@me", Some(json!({ "password": e.password, "new_password": e.value }))));
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(crate::i18n::tr("Changing your password logs your other devices out. RustCord stays signed in.")).size(13.0).color(t.text_muted));
+                }
+                5 => {
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Log out every other device? Discord will ask you to verify it's you.")).size(14.0).color(t.text_normal)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if action_button(ui, t, "Log Out All Known Devices", ButtonKind::Critical).clicked() {
+                                let hashes: Vec<&str> = e.device.split(',').collect();
+                                send = Some((5, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": hashes }))));
                             }
                         });
-                        ui.add_space(6.0);
-                        ui.label(RichText::new(crate::i18n::tr("Changing your password logs your other devices out. RustCord stays signed in.")).size(13.0).color(t.text_muted));
-                    }
-                    5 => {
-                        ui.add(egui::Label::new(RichText::new(crate::i18n::tr("Log out every other device? Discord will ask you to verify it's you.")).size(14.0).color(t.text_normal)).wrap());
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(!busy, |ui| {
-                                if action_button(ui, t, "Log Out All Known Devices", ButtonKind::Critical).clicked() {
-                                    let hashes: Vec<&str> = e.device.split(',').collect();
-                                    send = Some((5, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": hashes }))));
-                                }
-                            });
-                            cancel = secondary_button(ui, t, "Cancel").clicked();
+                        cancel = secondary_button(ui, t, "Cancel").clicked();
+                    });
+                }
+                _ => {
+                    ui.add(egui::Label::new(RichText::new(crate::i18n::trf("Log out {name}? Discord will ask you to verify it's you.", &[("name", &e.device_name)])).size(14.0).color(t.text_normal)).wrap());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!busy, |ui| {
+                            if action_button(ui, t, "Log Out", ButtonKind::Critical).clicked() {
+                                send = Some((4, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": [e.device] }))));
+                            }
                         });
-                    }
-                    _ => {
-                        ui.add(egui::Label::new(RichText::new(crate::i18n::trf("Log out {name}? Discord will ask you to verify it's you.", &[("name", &e.device_name)])).size(14.0).color(t.text_normal)).wrap());
-                        ui.add_space(10.0);
-                        ui.horizontal(|ui| {
-                            ui.add_enabled_ui(!busy, |ui| {
-                                if action_button(ui, t, "Log Out", ButtonKind::Critical).clicked() {
-                                    send = Some((4, reqwest::Method::POST, "/auth/sessions/logout", Some(json!({ "session_id_hashes": [e.device] }))));
-                                }
-                            });
-                            cancel = secondary_button(ui, t, "Cancel").clicked();
-                        });
-                    }
+                        cancel = secondary_button(ui, t, "Cancel").clicked();
+                    });
                 }
             }
             if busy {
@@ -1953,14 +1894,6 @@ impl RustCord {
         }
         if let Some((step, method, path, body)) = send {
             self.account_send(step, method, path, body);
-        }
-        if verify {
-            if let Some((ticket, _)) = self.account_edit.mfa.clone() {
-                let kind = self.account_edit.mfa_kind.clone();
-                let data = mfa_answer(&kind, &self.account_edit.mfa_data);
-                self.account_edit.error = None;
-                self.account_request(Some((ticket, kind, data)));
-            }
         }
     }
 

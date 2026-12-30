@@ -140,7 +140,7 @@ mod windows_crash {
     use windows_sys::Win32::Foundation::HMODULE;
     /// Let Windows carry on with its normal crash handling after RustCord has logged.
     const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
-    use windows_sys::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
+    use windows_sys::Win32::System::Diagnostics::Debug::{RtlCaptureStackBackTrace, SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
     use windows_sys::Win32::System::LibraryLoader::{
         GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
         GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -152,7 +152,8 @@ mod windows_crash {
         }
     }
 
-    /// Best effort: record the exception code and which DLL it happened in.
+    /// Best effort: record the exception code, where it happened, and the calls that led there
+    /// (a graphics driver's own mistakes often end in one of Windows' files).
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         let (code, address) = if info.is_null() || (*info).ExceptionRecord.is_null() {
             (0u32, std::ptr::null_mut())
@@ -160,28 +161,63 @@ mod windows_crash {
             let rec = &*(*info).ExceptionRecord;
             (rec.ExceptionCode as u32, rec.ExceptionAddress)
         };
-        let mut module: HMODULE = std::ptr::null_mut();
-        let mut name = [0u16; 260];
-        let mut module_name = String::from("unknown");
-        if GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            address as *const u16,
-            &mut module,
-        ) != 0
-        {
-            let len = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize;
-            module_name = String::from_utf16_lossy(&name[..len]);
-        }
-        let line = format!(
-            "NATIVE CRASH: exception 0x{code:08X} at {address:?} in {module_name} (module base {module:?})\n"
-        );
+        record(&format!("NATIVE CRASH: exception 0x{code:08X} in {}\n", place(address)));
+        record(&format!("  called from {}\n", calls(address)));
+        EXCEPTION_CONTINUE_SEARCH
+    }
+
+    fn record(line: &str) {
         if let Some(path) = super::log_path() {
             if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(path) {
                 let _ = f.write_all(line.as_bytes());
             }
         }
         let _ = std::io::stderr().write_all(line.as_bytes());
-        EXCEPTION_CONTINUE_SEARCH
+    }
+
+    /// The file an address belongs to, and where in it: "ntdll.dll+0x1a12d".
+    fn place(address: *const std::ffi::c_void) -> String {
+        let mut module: HMODULE = std::ptr::null_mut();
+        let mut path = [0u16; 260];
+        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: with these flags the address is only looked up, not read; the path is written
+        // into the local, of the size given.
+        let length = unsafe {
+            if GetModuleHandleExW(flags, address.cast(), &mut module) == 0 {
+                return format!("unknown {address:?}");
+            }
+            GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) as usize
+        };
+        // (Only the file's name: its folder can have the name of whoever uses the PC in it.)
+        let path = String::from_utf16_lossy(&path[..length]);
+        let name = path.rsplit('\\').next().unwrap_or_default();
+        format!("{name}+0x{:x}", (address as usize).wrapping_sub(module as usize))
+    }
+
+    /// The calls on this thread that led to the crash, the latest first.
+    fn calls(crashed_at: *const std::ffi::c_void) -> String {
+        let mut calls = [std::ptr::null_mut(); 60];
+        // SAFETY: writes at most as many addresses as there is room for.
+        let count = unsafe { RtlCaptureStackBackTrace(0, calls.len() as u32, calls.as_mut_ptr(), std::ptr::null_mut()) };
+        let calls = &calls[..usize::from(count)];
+        // (What comes before is Windows handing the crash over.)
+        let from = calls.iter().position(|call| call.cast_const() == crashed_at).map_or(0, |at| at + 1);
+        calls[from..].iter().take(20).map(|&call| place(call)).collect::<Vec<_>>().join(" < ")
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn calls_are_told_by_file_and_place() {
+            let calls = calls(std::ptr::null());
+            let exe = std::env::current_exe().unwrap();
+            let exe = format!("{}+0x", exe.file_name().unwrap().to_string_lossy());
+            assert!(calls.contains(&exe), "{calls}");
+            assert!(calls.contains("ntdll.dll+0x") && !calls.contains('\\'), "{calls}");
+            assert_eq!(place(std::ptr::null()), "unknown 0x0");
+        }
     }
 }
 

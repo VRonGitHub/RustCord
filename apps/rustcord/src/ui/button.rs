@@ -472,6 +472,8 @@ pub struct Alert<'a> {
     enter: bool,
     /// Only the action, across the card (Discord's alerts with one "Okay").
     alone: bool,
+    /// Where the subtitle's links lead, by their names in the text.
+    links: &'a [(&'a str, &'a str)],
 }
 
 /// The card's width inside its 1 px edge, and its padding.
@@ -482,7 +484,7 @@ impl<'a> Alert<'a> {
     /// `title` (shown as given: translate it first), with Cancel and
     /// `action` (drawn `Md`, as wide as Cancel).
     pub fn new(id: &'a str, title: &'a str, action: Button<'a>) -> Self {
-        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false }
+        Self { id, title, subtitle: None, cancel: "Cancel", action, order: Order::Foreground, enter: false, alone: false, links: &[] }
     }
 
     /// No Cancel: the action alone, across the card.
@@ -494,6 +496,12 @@ impl<'a> Alert<'a> {
     /// Text under the title (shown as given, like the title).
     pub fn subtitle(mut self, text: &'a str) -> Self {
         self.subtitle = Some(text);
+        self
+    }
+
+    /// The subtitle has links in it, as `[text](name)`: where each leads.
+    pub fn links(mut self, links: &'a [(&'a str, &'a str)]) -> Self {
+        self.links = links;
         self
     }
 
@@ -523,7 +531,15 @@ impl<'a> Alert<'a> {
         let mut answer = Answer { cancel: ctx.input(|i| i.key_pressed(Key::Escape)), confirm: self.enter && ctx.memory(|m| m.has_focus(ok_id)) && ctx.input(|i| i.key_pressed(Key::Enter)) };
         let inner = ALERT_W - 2.0 * ALERT_PAD;
         answer.cancel |= super::guild_pages::modal_frame_on(ctx, t, self.id, self.order, ALERT_W, |ui| {
-            answer.cancel |= modal_head(ui, t, self.id, ALERT_W, self.title, self.subtitle);
+            let linked = self.subtitle.filter(|_| !self.links.is_empty());
+            answer.cancel |= modal_head(ui, t, self.id, ALERT_W, self.title, self.subtitle.filter(|_| linked.is_none()));
+            if let Some(text) = linked {
+                ui.add_space(8.0);
+                Frame::none().inner_margin(Margin::symmetric(ALERT_PAD, 0.0)).show(ui, |ui| {
+                    let plain = super::standing::format(FontId::proportional(16.0), t.header_secondary, 20.0);
+                    super::standing::marked_row(ui, "subtitle", text, inner, plain.clone(), plain, t.text_link, self.links);
+                });
+            }
             ui.add_space(24.0);
             let shown = Frame::none().inner_margin(Margin::symmetric(ALERT_PAD, 0.0)).show(ui, |ui| {
                 ui.set_width(inner);
@@ -543,7 +559,8 @@ impl<'a> Alert<'a> {
                 answer.confirm |= self.action.size(Size::Md).show_at(ui, t, no.translate(vec2(bw + 8.0, 0.0)), ok_id).clicked();
             }
         });
-        if self.enter {
+        // (A window of `checks.rs` over it has the keyboard.)
+        if self.enter && !super::checks::in_front(ctx) {
             if answer.confirm || answer.cancel {
                 ctx.memory_mut(|m| m.surrender_focus(ok_id));
             } else {
@@ -580,7 +597,7 @@ pub(super) fn modal_head(ui: &mut Ui, t: &Theme, id: &str, width: f32, title: &s
 }
 
 /// `text` wrapped at `width`, lines `line_h` apart.
-fn wrapped(ui: &Ui, text: &str, font: FontId, line_h: f32, color: Color32, width: f32) -> Arc<Galley> {
+pub(super) fn wrapped(ui: &Ui, text: &str, font: FontId, line_h: f32, color: Color32, width: f32) -> Arc<Galley> {
     let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id: font, color, line_height: Some(line_h), ..Default::default() });
     job.wrap.max_width = width;
     ui.fonts(|f| f.layout_job(job))
