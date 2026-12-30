@@ -204,6 +204,13 @@ pub fn window_pid(_: &str) -> Option<u32> {
     None
 }
 
+/// The path of the first of this user's running programs named one of `names`
+/// (lowercase).
+pub fn running_path(names: &[&str]) -> Option<String> {
+    let found = os::processes().into_iter().find(|p| !p.wine && names.contains(&p.name.as_str()) && os::users(p.pid))?;
+    found.path.or_else(|| os::path(found.pid))
+}
+
 /// One process's program, as game detection names it: its file name (lower
 /// case; for a Windows program Wine runs, that program's) and its path.
 /// For the game overlay, about the app in front.

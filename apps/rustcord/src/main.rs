@@ -28,6 +28,7 @@ mod saved;
 mod screens_on;
 mod sensitive;
 mod social_watch;
+mod spotifast;
 mod tray;
 mod typing_signal;
 mod voice_call;
