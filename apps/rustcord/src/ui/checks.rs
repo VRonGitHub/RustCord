@@ -94,7 +94,9 @@ fn take_keys(ctx: &Context) -> Vec<Event> {
 /// Something in one of these windows has the keyboard.
 pub(super) fn has_keyboard(ctx: &Context) -> bool {
     let focused = ctx.memory(|m| m.focused());
-    let layer = focused.and_then(|id| ctx.read_response(id)).map(|r| r.layer_id);
+    let layer = focused
+        .and_then(|id| ctx.read_response(id))
+        .map(|r| r.layer_id);
     layer.is_some_and(|layer| LAYERS.iter().any(|id| layer == layer_of(id)))
 }
 
@@ -111,7 +113,9 @@ fn tab_into_window(ctx: &Context) {
         let mut widgets = LAYERS
             .iter()
             .flat_map(|id| v.this_pass.widgets.get_layer(layer_of(id)));
-        widgets.find(|w| w.enabled && w.sense.focusable).map(|w| w.id)
+        widgets
+            .find(|w| w.enabled && w.sense.focusable)
+            .map(|w| w.id)
     });
     if let Some(id) = first {
         ctx.memory_mut(|m| m.request_focus(id));
@@ -542,7 +546,10 @@ mod tests {
         app.frame(vec![typed("8"), enter()]);
         app.frame(vec![enter()]);
         assert!(!app.checks.is_up());
-        assert_eq!((app.chat.as_str(), app.sent, app.proved.len()), ("hel", 0, 1));
+        assert_eq!(
+            (app.chat.as_str(), app.sent, app.proved.len()),
+            ("hel", 0, 1)
+        );
         // After a moment the chat has the keyboard again.
         std::thread::sleep(REST + Duration::from_millis(50));
         app.frame(vec![typed("lo")]);

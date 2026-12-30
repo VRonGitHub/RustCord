@@ -128,11 +128,7 @@ impl Check {
 
     /// A check that no request waits for: what the person does comes out of
     /// the receiver.
-    pub fn alone(
-        wanted: Wanted,
-        method: Method,
-        path: &str,
-    ) -> (Self, Proofs) {
+    pub fn alone(wanted: Wanted, method: Method, path: &str) -> (Self, Proofs) {
         let (proof, proofs) = unbounded_channel();
         let request = Request {
             method,
@@ -871,8 +867,7 @@ mod tests {
     async fn closing_it_after_the_code_does_too() {
         let verify =
             json!({ "code": 60003, "mfa": { "ticket": "t", "methods": [{ "type": "totp" }] } });
-        let (http, server) =
-            discord(vec![(401, verify), (200, json!({ "token": "proof" }))]).await;
+        let (http, server) = discord(vec![(401, verify), (200, json!({ "token": "proof" }))]).await;
         http.on_check(|news| {
             if let News::Asked(check) = news {
                 check.prove(Proof::Verify {
