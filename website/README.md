@@ -47,10 +47,11 @@ message. A running RustCord that looks for updates reads it every 5 minutes, so 
 file (those don't count towards the Functions' daily limit), keep its two keys, `stable` and
 `beta`, and keep it under 4 KB, which is all RustCord reads.
 
-A message is written, signed and sent from the maintainer's RustCord, which starts the Website
-workflow with it. The build publishes it only if the signature is right (`lib/team-message.js`;
-`node lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from
-the live site, and drops it once it has ended.
+A message, and the invite its "Join Server" button opens, if it has one, is written, signed and
+sent from the maintainer's RustCord, which starts the Website workflow with it. The build
+publishes it only if the signatures are right (`lib/team-message.js`; `node
+lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from the live
+site, and drops it once it has ended.
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.

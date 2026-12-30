@@ -769,7 +769,7 @@ pub async fn newest_file(client: &reqwest::Client) -> Option<serde_json::Value> 
     let mut body = Vec::new();
     while let Some(part) = answer.chunk().await.ok()? {
         body.extend_from_slice(&part);
-        // (It's some 50 bytes, and at most 1.5 KB with a message.)
+        // (It's some 50 bytes, and at most 2 KB with a message.)
         if body.len() > 4096 {
             return None;
         }

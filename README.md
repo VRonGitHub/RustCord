@@ -925,8 +925,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   your account; Cloudflare, which hosts the site, sees your IP address, as any web host does.
   The file can also hold a short message from the RustCord team, such as news of an outage, shown
   in an orange bar at the top (**Show RustCord team messages** in Settings → About turns that off).
-  It is plain text without links, and RustCord shows it only with the signature of a key that
-  isn't on GitHub or the website ([how that works](apps/rustcord/src/team_message.rs)).
+  It is plain text without links; at most it has a button to a Discord server, which asks before
+  you join. RustCord shows it only with the signature of a key that isn't on GitHub or the website
+  ([how that works](apps/rustcord/src/team_message.rs)).
 - Mozilla's download server (firefox-settings-attachments.cdn.mozilla.net), **only if you turn on**
   the Translate plugin, the first time you translate from or into a language: it downloads that
   language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification

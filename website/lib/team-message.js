@@ -11,23 +11,29 @@ const LONGEST = 7 * 24 * 3600;
 const AHEAD = 24 * 3600;
 
 const signedText = ({ sent, until, text }) => `RustCord team message 1\n${sent}\n${until}\n${text}`;
+// The invite its "Join Server" button opens, together with the message it belongs to.
+const signedInvite = ({ sent, until, text, invite }) => `RustCord team message invite 1\n${sent}\n${until}\n${invite.code}\n${text}`;
 
 function genuine(message, now, key) {
-  const { sent, until, text, signature } = message ?? {};
+  const { sent, until, text, signature, invite } = message ?? {};
   if (!Number.isSafeInteger(sent) || !Number.isSafeInteger(until) || sent < 0) return false;
   if (typeof text !== "string" || [...text].length > MAX_CHARS || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
-  if (typeof signature !== "string" || !/^[0-9a-f]{128}$/.test(signature)) return false;
   if (sent > now + AHEAD || now >= until || until <= sent || until - sent > LONGEST) return false;
   // (An Ed25519 key as Node wants it: a fixed header, then its 32 bytes.)
   const der = Buffer.from(`302a300506032b6570032100${key}`, "hex");
   const publicKey = createPublicKey({ key: der, format: "der", type: "spki" });
-  return verify(null, Buffer.from(signedText(message)), publicKey, Buffer.from(signature, "hex"));
+  const signed = (what, by) => typeof by === "string" && /^[0-9a-f]{128}$/.test(by) && verify(null, Buffer.from(what), publicKey, Buffer.from(by, "hex"));
+  if (!signed(signedText(message), signature)) return false;
+  if (invite === undefined) return true;
+  // (Its code, and the event or the channel the link names.)
+  if (typeof invite?.code !== "string" || invite.code.length > 140 || !/^[a-zA-Z0-9-]+(\?[a-z0-9=&]+)?$/.test(invite.code)) return false;
+  return signed(signedInvite(message), invite.signature);
 }
 
 /** The newest genuine message that hasn't ended, or null. `now` is in seconds. */
 export function newestMessage(candidates, now, key = KEY) {
   const [newest] = candidates.filter((message) => genuine(message, now, key)).sort((a, b) => b.sent - a.sent);
   if (!newest) return null;
-  const { sent, until, text, signature } = newest;
-  return { sent, until, text, signature };
+  const { sent, until, text, signature, invite } = newest;
+  return { sent, until, text, signature, ...(invite && { invite: { code: invite.code, signature: invite.signature } }) };
 }

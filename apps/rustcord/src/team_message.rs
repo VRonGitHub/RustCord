@@ -8,10 +8,13 @@
 //!   of [`KEY`], which is on the maintainer's PC and nowhere else. Taking over the website or
 //!   the GitHub account isn't enough. (Neither is the key alone: putting a message on the
 //!   website takes the GitHub account.)
-//! - **It can only be read.** A message is one short line of letters, digits and ordinary
+//! - **Its text can only be read.** It is one short line of letters, digits and ordinary
 //!   punctuation, checked again here whoever signed it, and drawn as it is. Links and web
-//!   addresses, emoji, invisible characters and line breaks are refused; it has no button, and
-//!   nothing in it is ever opened, looked up or run.
+//!   addresses, emoji, invisible characters and line breaks are refused, and nothing in it is
+//!   ever opened, looked up or run.
+//! - **It can have one button, "Join Server".** That one comes with the code of a Discord
+//!   invite, signed for this very message, and does what a click on the invite in a chat does:
+//!   it goes to the server if you are in it, and asks whether you want to join if you aren't.
 //! - **It ends.** Each one says until when, a week at most, and an older one never replaces a
 //!   newer one. A message without text takes the one before it back.
 
@@ -47,6 +50,8 @@ pub struct TeamMessage {
     pub until: u64,
     /// Empty: the message before it was taken back.
     pub text: String,
+    /// The invite its "Join Server" button opens (a key of `crate::invites`), if it has one.
+    pub invite: Option<String>,
 }
 
 /// Why a text can't be a message.
@@ -96,10 +101,22 @@ fn address(word: &str) -> bool {
     word.contains("://") || c.windows(4).any(|w| w[0].is_alphanumeric() && w[1] == '.' && w[2].is_alphabetic() && w[3].is_alphanumeric())
 }
 
+/// Whether `key` is an invite as RustCord writes one: its code, and the event or the channel it
+/// names.
+fn is_invite(key: &str) -> bool {
+    key.len() <= 140 && crate::invites::invite_of_link(&format!("https://discord.gg/{key}")).as_deref() == Some(key)
+}
+
 /// What the signature covers. The text comes last and can't have a line break, so no two
 /// messages sign as the same text. website/lib/team-message.js builds it too.
 fn signed_text(sent: u64, until: u64, text: &str) -> String {
     format!("RustCord team message 1\n{sent}\n{until}\n{text}")
+}
+
+/// What the button's own signature covers: its invite and the message it belongs to. (Apart from
+/// the text's, for the versions from before the button to go on reading the text.)
+fn signed_invite(sent: u64, until: u64, invite: &str, text: &str) -> String {
+    format!("RustCord team message invite 1\n{sent}\n{until}\n{invite}\n{text}")
 }
 
 /// The message in `entry` (`latest.json`'s "message"), if it's genuine and can be shown at
@@ -107,11 +124,16 @@ fn signed_text(sent: u64, until: u64, text: &str) -> String {
 fn read(entry: &Value, key: &[u8; 32], now: u64) -> Option<TeamMessage> {
     let (sent, until) = (entry["sent"].as_u64()?, entry["until"].as_u64()?);
     let text = entry["text"].as_str().filter(|t| t.len() <= MAX_CHARS * 4)?;
-    if !crate::updater::verify(key, signed_text(sent, until, text).as_bytes(), entry["signature"].as_str()?) {
+    let genuine = |signed: String, signature: &Value| signature.as_str().is_some_and(|s| crate::updater::verify(key, signed.as_bytes(), s));
+    if !genuine(signed_text(sent, until, text), &entry["signature"]) {
         return None;
     }
+    let invite = match &entry["invite"] {
+        Value::Null => None,
+        invite => Some(invite["code"].as_str().filter(|code| is_invite(code) && genuine(signed_invite(sent, until, code, text), &invite["signature"]))?),
+    };
     let in_time = sent <= now.saturating_add(AHEAD) && now < until && sent < until && until - sent <= LONGEST;
-    (in_time && (text.is_empty() || check(text).is_ok())).then(|| TeamMessage { sent, until, text: text.to_string() })
+    (in_time && (text.is_empty() || check(text).is_ok())).then(|| TeamMessage { sent, until, text: text.to_string(), invite: invite.map(str::to_string) })
 }
 
 /// The newest message, between the thread that reads `latest.json` and the window.
@@ -187,6 +209,14 @@ mod tests {
         json!({ "sent": sent, "until": until, "text": text, "signature": signature })
     }
 
+    /// [`signed`] with a button.
+    fn with_button(sent: u64, until: u64, text: &str, invite: &str) -> Value {
+        let mut entry = signed(sent, until, text);
+        let signature = hex(&key().sign(signed_invite(sent, until, invite, text).as_bytes()).to_bytes());
+        entry["invite"] = json!({ "code": invite, "signature": signature });
+        entry
+    }
+
     fn opens(entry: &Value) -> bool {
         read(entry, &public(), NOW).is_some()
     }
@@ -228,6 +258,57 @@ mod tests {
         // Nor does a signature for an update count, whichever key made it.
         let update = hex(&key().sign(b"RustCordSetup 0.4.61 ab01").to_bytes());
         assert!(!opens(&json!({ "sent": NOW - 60, "until": NOW + 3600, "text": "Hello", "signature": update })));
+    }
+
+    #[test]
+    fn a_button_is_signed_for_its_message() {
+        let good = with_button(NOW - 60, NOW + 3600, "Come and say hello!", "rust-lounge");
+        assert_eq!(read(&good, &public(), NOW).unwrap().invite.as_deref(), Some("rust-lounge"));
+        assert_eq!(read(&signed(NOW - 60, NOW + 3600, "Hello"), &public(), NOW).unwrap().invite, None);
+        // (One to an event in its server.)
+        assert!(opens(&with_button(NOW - 60, NOW + 3600, "Tonight at eight", "rust-lounge?event=123456789012345678")));
+        let another = with_button(NOW - 61, NOW + 3600, "Come and say hello!", "rust-lounge");
+        for (field, value) in [
+            ("code", json!("another")),
+            ("code", json!(["rust-lounge"])),
+            ("code", Value::Null),
+            ("signature", another["invite"]["signature"].clone()),
+            ("signature", good["signature"].clone()),
+            ("signature", Value::Null),
+        ] {
+            let mut bad = good.clone();
+            bad["invite"][field] = value.clone();
+            assert!(!opens(&bad), "{field} = {value}");
+        }
+        for nothing in [json!({}), json!("rust-lounge"), json!(true), json!([])] {
+            let mut bad = good.clone();
+            bad["invite"] = nothing.clone();
+            assert!(!opens(&bad), "{nothing}");
+        }
+        // The button's signature is none for a text.
+        let mut bad = good.clone();
+        bad["signature"] = good["invite"]["signature"].clone();
+        assert!(!opens(&bad));
+    }
+
+    #[test]
+    fn even_a_signed_button_only_opens_an_invite() {
+        for code in [
+            "",
+            "two words",
+            "a/b",
+            "../users/@me",
+            "a\nb",
+            "https://discord.gg/rust-lounge",
+            "https://example.com",
+            "rust-lounge?event=1&then=2",
+            "rust-lounge#top",
+            "rust-lounge.",
+            "k\u{e4}fer",
+            &"a".repeat(141),
+        ] {
+            assert!(!opens(&with_button(NOW - 60, NOW + 3600, "Hello", code)), "{code:?}");
+        }
     }
 
     #[test]
@@ -322,10 +403,12 @@ mod tests {
         let site = include_str!("../../../website/lib/team-message.js");
         assert!(site.contains(&format!("\"{}\"", hex(&KEY))), "website/lib/team-message.js has another key");
         assert!(site.contains("`RustCord team message 1\\n${sent}\\n${until}\\n${text}`"));
+        assert!(site.contains("`RustCord team message invite 1\\n${sent}\\n${until}\\n${invite.code}\\n${text}`"));
         // The same example as its test (website/lib/team-message.test.mjs).
-        let example = signed(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!");
+        let example = with_button(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!", "rust-lounge?event=123456789012345678");
         let test = include_str!("../../../website/lib/team-message.test.mjs");
         assert!(test.contains(example["signature"].as_str().unwrap()), "{example}");
+        assert!(test.contains(example["invite"]["signature"].as_str().unwrap()), "{example}");
         assert!(test.contains(&hex(&public())));
     }
 }

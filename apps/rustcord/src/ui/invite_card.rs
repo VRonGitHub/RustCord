@@ -196,7 +196,7 @@ fn counts(ui: &Ui, at: egui::Pos2, online: u64, members: u64, color: Color32, wi
     18.0
 }
 
-fn members_text(n: u64) -> String {
+pub(super) fn members_text(n: u64) -> String {
     crate::i18n::trf("{n} Members", &[("n", &super::popups::group_digits(n))])
 }
 

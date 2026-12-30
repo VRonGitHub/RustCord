@@ -3,33 +3,40 @@
 
 use super::button::{Alert, Button};
 use super::select::{self, Select};
-use super::settings::{heading, note, subheading};
-use super::voice_notice::{notice_dismiss, notice_row, HEIGHT};
+use super::settings::{heading, note, subheading, COMMUNITY_INVITE};
+use super::voice_notice::{button_size, notice_button, notice_dismiss, notice_row, Nagbar, BUTTON_GAP, HEIGHT};
 use crate::app::{RustCord, Screen};
+use crate::backend::Command;
 use crate::i18n::{tr, trf};
-use crate::style::{bold_font, medium, Theme};
-use crate::team_message::send::{stay, Progress, TIMES};
+use crate::invites::{self, State};
+use crate::style::{bold_font, medium, rgba, Theme};
+use crate::team_message::send::{stay, Invite, Progress, TIMES};
 use crate::team_message::{check, now, Refused, MAX_CHARS};
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Frame, Layout, Margin, Order, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Frame, Layout, Margin, Order, Response, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
+use std::time::{Duration, Instant};
 
 /// The orange of RustCord's logo.
 const ORANGE: Color32 = Color32::from_rgb(0xf7, 0x4c, 0x00);
 /// The text's tallest: the longest message in the narrowest window needs fewer.
-const MAX_ROWS: usize = 8;
+const MAX_ROWS: usize = 10;
+/// How long nothing is typed before a link is looked up.
+const TYPING: Duration = Duration::from_secs(1);
 
-/// The bar with `text`, as tall as the text needs. True when its ✕ was clicked.
+/// The bar with `text`, as tall as the text needs, and "Join Server" beside it with `button`.
 ///
 /// RustCord puts "RustCord team message:" in front itself. The text is painted as it is: nothing
 /// looks for links, mentions, markdown or emoji in it, and it can't be clicked.
-fn bar(ctx: &egui::Context, t: &Theme, text: &str) -> bool {
+fn bar(ctx: &egui::Context, t: &Theme, text: &str, button: bool) -> Nagbar {
     let format = |font_id| TextFormat { font_id, color: Color32::WHITE, ..Default::default() };
     let mut job = LayoutJob::default();
     job.append(tr("RustCord team message:"), 0.0, format(bold_font(14.0)));
     job.append(text, 6.0, format(medium(14.0)));
     job.halign = Align::Center;
+    let button = button.then(|| ctx.fonts(|f| f.layout_no_wrap(tr("Join Server").to_owned(), medium(14.0), Color32::WHITE)));
+    let beside = button.as_ref().map_or(0.0, |label| BUTTON_GAP + button_size(label).x);
     // (As far from the left edge as the ✕ keeps it from the right one.)
-    job.wrap = TextWrapping { max_width: (ctx.available_rect().width() - 80.0).max(80.0), max_rows: MAX_ROWS, ..Default::default() };
+    job.wrap = TextWrapping { max_width: (ctx.available_rect().width() - 80.0 - beside).max(80.0), max_rows: MAX_ROWS, ..Default::default() };
     let spoken = job.text.clone();
     let text = ctx.fonts(|f| f.layout_job(job));
     let height = HEIGHT.max(text.size().y + 20.0);
@@ -39,8 +46,32 @@ fn bar(ctx: &egui::Context, t: &Theme, text: &str) -> bool {
             let row = notice_row(ui, t);
             let said = ui.interact(row, egui::Id::new("team_message_text"), egui::Sense::hover());
             super::a11y(&said, egui::WidgetType::Label, &spoken);
-            ui.painter().galley(pos2(row.center().x, row.center().y - text.size().y / 2.0), text, Color32::WHITE);
-            notice_dismiss(ui, "team_message", row, Color32::WHITE)
+            let (middle, width) = (row.center() - vec2(beside / 2.0, 0.0), text.size().x);
+            ui.painter().galley(pos2(middle.x, middle.y - text.size().y / 2.0), text, Color32::WHITE);
+            let at = middle + vec2(width / 2.0 + BUTTON_GAP, 0.0);
+            let action = button.is_some_and(|label| notice_button(ui, egui::Id::new("team_message_join"), at, label, Color32::WHITE, rgba(255, 255, 255, 40)));
+            Nagbar { action, dismiss: notice_dismiss(ui, "team_message", row, Color32::WHITE) }
+        })
+        .inner
+}
+
+/// One of the page's lines: what it's about, then `contents`.
+fn row(ui: &mut Ui, t: &Theme, about: &str, contents: impl FnOnce(&mut Ui)) {
+    // (As high as a dropdown, for the words to be in line with it.)
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.label(RichText::new(tr(about)).size(16.0).color(t.text_normal));
+        contents(ui);
+    });
+}
+
+/// The field beside a dropdown for what isn't in it.
+fn field(ui: &mut Ui, t: &Theme, id: &str, text: &mut String, hint: &str, longest: usize) -> Response {
+    let frame = Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(12.0, 9.0));
+    frame
+        .show(ui, |ui| {
+            let edit = TextEdit::singleline(text).id(egui::Id::new(id)).frame(false).margin(Margin::ZERO).desired_width(ui.available_width().min(210.0)).char_limit(longest);
+            ui.add(edit.hint_text(RichText::new(hint).color(t.text_muted)).font(FontId::proportional(16.0)).text_color(t.text_normal))
         })
         .inner
 }
@@ -64,9 +95,11 @@ impl RustCord {
             return false;
         }
         let t = self.theme.clone();
-        if let Some(text) = &self.team_test {
-            if bar(ctx, &t, text) {
-                self.team_test = None;
+        if let Some((text, invite)) = &self.team_test {
+            let answer = bar(ctx, &t, text, invite.is_some());
+            if answer.action || answer.dismiss {
+                let invite = self.team_test.take().and_then(|(_, invite)| invite);
+                self.team_message_join(invite.filter(|_| answer.action));
             }
             return true;
         }
@@ -74,13 +107,24 @@ impl RustCord {
         if !self.prefs.team_messages || m.text.is_empty() || m.sent <= self.prefs.team_message_closed || now() >= m.until {
             return false;
         }
-        if bar(ctx, &t, &m.text) {
+        let answer = bar(ctx, &t, &m.text, m.invite.is_some());
+        // (Once its button was used, it has done its work.)
+        if answer.action || answer.dismiss {
             self.prefs.team_message_closed = m.sent;
             self.save_prefs();
+            self.team_message_join(m.invite.clone().filter(|_| answer.action));
         }
         // (Gone when its time is up, not with the next thing that moves.)
-        ctx.request_repaint_after(std::time::Duration::from_secs(m.until.saturating_sub(now()) + 1));
+        ctx.request_repaint_after(Duration::from_secs(m.until.saturating_sub(now()) + 1));
         true
+    }
+
+    /// "Join Server" was clicked: to the server, or to the question whether you want to join it.
+    fn team_message_join(&mut self, invite: Option<String>) {
+        if let Some(invite) = invite {
+            log::info!("team message: its button was used");
+            self.follow_invite(invite, None);
+        }
     }
 
     /// "Show it for": a time from the list, or one typed after "Custom". How long that is, in
@@ -90,10 +134,7 @@ impl RustCord {
         let before = chosen.clone();
         // (Remembered: "1 hour" typed on the way to "1 hour 30 minutes" is still typed.)
         let custom = self.team_desk.custom || !TIMES.contains(&chosen.as_str());
-        // (As high as the dropdown, for the words to be in line with it.)
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.label(RichText::new(tr("Show it for")).size(16.0).color(t.text_normal));
+        row(ui, t, "Show it for", |ui| {
             let shown = if custom { tr("Custom") } else { tr(chosen) }.to_string();
             Select::from_id_salt("team_message_for").width(180.0).height(280.0).selected_text(shown).show_ui(ui, |ui| {
                 for time in TIMES {
@@ -109,11 +150,7 @@ impl RustCord {
                 }
             });
             if custom {
-                let field = Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(12.0, 9.0));
-                field.show(ui, |ui| {
-                    let edit = TextEdit::singleline(chosen).id(egui::Id::new("team_message_time")).frame(false).margin(Margin::ZERO).desired_width(170.0).char_limit(40);
-                    ui.add(edit.hint_text(RichText::new(tr("2 hours 30 minutes")).color(t.text_muted)).font(FontId::proportional(16.0)).text_color(t.text_normal));
-                });
+                field(ui, t, "team_message_time", chosen, tr("2 hours 30 minutes"), 40);
             }
         });
         let time = stay(chosen);
@@ -127,6 +164,72 @@ impl RustCord {
             self.save_prefs();
         }
         time
+    }
+
+    /// "Invite link": the server the message's "Join Server" button leads to, RustCord's own or
+    /// that of a link. The invite and its server's name, once Discord has said that it works;
+    /// an error while it can't be sent like this.
+    fn team_message_invite(&mut self, ui: &mut Ui, t: &Theme) -> Result<Option<(String, String)>, ()> {
+        let desk = &mut self.team_desk;
+        let name = |invite: &Invite| match invite {
+            Invite::None => tr("None"),
+            Invite::Community => tr("Join the RustCord community"),
+            Invite::Typed => tr("Custom"),
+        };
+        row(ui, t, "Invite link", |ui| {
+            Select::from_id_salt("team_message_invite").width(280.0).height(200.0).selected_text(name(&desk.invite)).show_ui(ui, |ui| {
+                for invite in [Invite::None, Invite::Community, Invite::Typed] {
+                    if select::option(ui, desk.invite == invite, name(&invite)).clicked() {
+                        if invite == Invite::Typed {
+                            ui.memory_mut(|m| m.request_focus(egui::Id::new("team_message_link")));
+                        }
+                        desk.invite = invite;
+                    }
+                }
+            });
+            if desk.invite == Invite::Typed && field(ui, t, "team_message_link", &mut desk.invite_link, "https://discord.gg/hTKzmak", 200).changed() {
+                desk.typed = Some(Instant::now());
+            }
+        });
+        let invite = match desk.invite {
+            Invite::None => return Ok(None),
+            Invite::Community => Some(COMMUNITY_INVITE.to_string()),
+            Invite::Typed if desk.invite_link.trim().is_empty() => return Err(()),
+            Invite::Typed => invites::invite_of_link(desk.invite_link.trim()).or_else(|| discord::http::invite_code(&desk.invite_link)),
+        };
+        let typing = desk.typed.and_then(|at| TYPING.checked_sub(at.elapsed())).filter(|_| desk.invite == Invite::Typed);
+        // (Every invite in a message is for somebody else to join a server: a group's or a
+        // friend's is none.)
+        let state = invite.as_deref().map(|key| self.invites.resolver.state(key));
+        let server = match state {
+            Some(Some(State::Resolved(i))) => i.guild.as_ref().map(|g| (g.name.clone(), i.members)),
+            _ => None,
+        };
+        let wrong = match state {
+            None => Some("Invalid Invite"),
+            Some(Some(State::Resolved(_))) if server.is_none() => Some("Invalid Invite"),
+            Some(Some(State::Error { transient: true, .. })) => Some("An error occurred, please try again."),
+            Some(Some(State::Expired | State::Banned | State::Error { .. })) => Some("The invite link is invalid or has expired."),
+            _ => None,
+        };
+        match (typing, state, &invite) {
+            (Some(wait), ..) => ui.ctx().request_repaint_after(wait),
+            // As for a clicked link: asked once, and the answer is kept.
+            (None, Some(None), Some(key)) => {
+                if let Some(path) = invites::lookup_path(key).filter(|_| self.invites.resolver.start_direct(key)) {
+                    self.backend.send(Command::LookupInvite { key: key.clone(), path, card: false });
+                }
+            }
+            _ => {}
+        }
+        let (under, color) = match (&server, wrong) {
+            (Some((name, Some(members))), _) => (format!("{}: {name} ({})", tr("Join Server"), super::invite_card::members_text(*members)), t.text_muted),
+            (Some((name, None)), _) => (format!("{}: {name}", tr("Join Server")), t.text_muted),
+            (None, Some(wrong)) if typing.is_none() => (tr(wrong).to_string(), t.danger),
+            _ => ("\u{2026}".into(), t.text_muted),
+        };
+        ui.label(RichText::new(under).size(13.0).color(color));
+        server.zip(invite).map(|((name, _), key)| Some((key, name))).ok_or(())
     }
 
     /// Settings → Team Messages, on the PC that has the key.
@@ -153,12 +256,15 @@ impl RustCord {
         ui.label(RichText::new(under).size(13.0).color(color));
         ui.add_space(12.0);
         let time = self.team_message_time(ui, t);
+        ui.add_space(12.0);
+        let invite = self.team_message_invite(ui, t);
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            self.team_desk.confirm |= Button::primary("Send").enabled(refused.is_none() && time.is_some() && !sending).show(ui, t).clicked();
-            if Button::secondary("Test").enabled(refused.is_none()).show(ui, t).on_hover_text(tr("Shows the bar here, and to nobody else")).clicked() {
-                self.team_test = Some(text.clone());
+            let ready = refused.is_none() && invite.is_ok();
+            self.team_desk.confirm |= Button::primary("Send").enabled(ready && time.is_some() && !sending).show(ui, t).clicked();
+            if Button::secondary("Test").enabled(ready).show(ui, t).on_hover_text(tr("Shows the bar here, and to nobody else")).clicked() {
+                self.team_test = Some((text.clone(), invite.clone().ok().flatten().map(|(key, _)| key)));
                 self.settings_open = false;
             }
         });
@@ -178,20 +284,24 @@ impl RustCord {
             ui.add_space(20.0);
             subheading(ui, t, "Up now");
             ui.add(egui::Label::new(RichText::new(&m.text).size(15.0).color(t.text_normal)).wrap());
+            if let Some(invite) = &m.invite {
+                ui.label(RichText::new(format!("{}: discord.gg/{invite}", tr("Join Server"))).size(13.0).color(t.text_muted));
+            }
             ui.label(RichText::new(trf("Until {time}", &[("time", &when(m.until))])).size(13.0).color(t.text_muted));
             ui.add_space(8.0);
             if Button::secondary("Take Back").enabled(!sending).show(ui, t).clicked() {
-                self.team_desk.send("", 0, &self.team_messages, ui.ctx());
+                self.team_desk.send("", None, 0, &self.team_messages, ui.ctx());
             }
         }
 
         if self.team_desk.confirm {
             let ends = time.map(|s| trf("Until {time}", &[("time", &when(now() + s))])).unwrap_or_default();
-            let whole = format!("{text}\n\n{ends}");
+            let button = invite.iter().flatten().map(|(_, server)| format!("{}: {server}\n", tr("Join Server"))).collect::<String>();
+            let whole = format!("{text}\n\n{button}{ends}");
             let alert = Alert::new("team_message_send", tr("Send this to everyone?"), Button::primary("Send")).order(Order::Tooltip).subtitle(&whole);
             let answer = alert.show(ui.ctx(), t, |_| {});
-            if let Some(time) = time.filter(|_| answer.confirm && refused.is_none()) {
-                self.team_desk.send(&text, time, &self.team_messages, ui.ctx());
+            if let (true, Some(time), None, Ok(invite)) = (answer.confirm, time, &refused, invite) {
+                self.team_desk.send(&text, invite.map(|(key, _)| key), time, &self.team_messages, ui.ctx());
             }
             if answer.confirm || answer.cancel {
                 self.team_desk.confirm = false;
