@@ -464,6 +464,12 @@ pub(crate) struct HardwareConfig {
     /// Pictures between periodic keyframes (GOP length).
     pub keyframe_interval: u32,
 }
+/// One encoded picture exceeded `HardwareConfig::max_bytes`; the encoder itself is fine.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) const OVERSIZED: &str = "Encoded screen frame exceeds the sharing limit";
+/// The graphics card didn't get a picture done in time; it may just be busy with a game.
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+pub(crate) const LATE: &str = "The hardware encoder is busy";
 
 pub(crate) struct EncodedFrame {
     pub data: Vec<u8>,
@@ -1513,6 +1519,8 @@ fn encode_loop(
             keyframe.store(true, Ordering::Release);
         }
         if data.is_empty() {
+            // (Viewers still have to see what is new about it.)
+            unsent |= new;
             preview.stats.dropped(1);
             continue;
         }
@@ -1590,8 +1598,8 @@ impl ScreenEncoder {
             keyframe_interval: settings.fps * KEYFRAME_SECONDS,
         };
         let hardware = crate::settings::video_hardware_acceleration()
-            .then(|| hardware::Encoder::new(config).ok())
-            .flatten();
+            .then(|| hardware::Encoder::new(config))
+            .and_then(|opened| opened.map_err(|reason| log::info!("video: {reason}")).ok());
         let software = if hardware.is_none() {
             Some(encoder(settings, bitrate)?)
         } else {
@@ -1656,13 +1664,16 @@ impl ScreenEncoder {
                     self.restart = false;
                     return Ok(encoded);
                 }
-                // One picture over the transport limit is dropped, not a broken encoder.
-                // Later pictures would reference it, so the next one is a keyframe.
-                Err(hardware::OVERSIZED) => {
-                    self.restart = true;
+                // One picture over the transport limit, or one a busy graphics card doesn't
+                // get done in time, is dropped: that is no broken encoder. Later pictures
+                // would reference it, so the next one is a keyframe.
+                Err(reason @ (OVERSIZED | LATE)) => {
+                    if !std::mem::replace(&mut self.restart, true) {
+                        log::info!("video: a picture is left out ({reason})");
+                    }
                     return Ok((Vec::new(), false));
                 }
-                Err(_) => {}
+                Err(reason) => log::warn!("video: {reason}; encoding in software from here on"),
             }
             // The viewer must restart from a keyframe once the software encoder takes over.
             self.hardware = None;

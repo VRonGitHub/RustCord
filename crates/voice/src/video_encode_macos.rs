@@ -16,7 +16,7 @@
 // relies on.
 #![allow(unsafe_code)]
 
-use super::HardwareConfig as Config;
+use super::{HardwareConfig as Config, OVERSIZED};
 use crate::stats::Engine;
 use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{
@@ -56,8 +56,6 @@ pub(crate) const ENGINE: Engine = Engine::VideoToolbox;
 
 const UNAVAILABLE: &str = "macOS hardware video encoding is unavailable";
 const FAILED: &str = "macOS hardware video encoding failed";
-/// One encoded picture exceeded `Config::max_bytes`; the encoder itself is fine.
-pub(crate) const OVERSIZED: &str = "Encoded screen frame exceeds the sharing limit";
 const TIMESCALE: i32 = 90_000;
 /// An H.264 stream has one of each; more than a few would be a broken one.
 const MAX_PARAMETER_SETS: usize = 8;
