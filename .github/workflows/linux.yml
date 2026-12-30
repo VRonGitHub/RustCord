@@ -81,7 +81,15 @@ jobs:
         name: Install the system libraries
         # libunwind-dev is asked for by name: GStreamer's headers need it, and apt replaces
         # the runner's preinstalled libunwind-14-dev only when it is requested directly.
+        #
+        # GitHub's own copy of Ubuntu's packages was once down to 100 kB a second, and this took
+        # 12 minutes instead of half a minute: below 1 MB a second, Ubuntu's own server is used.
         run: |
+          if [ "$(uname -m)" = x86_64 ]; then
+            list=http://azure.archive.ubuntu.com/ubuntu/dists/jammy/main/binary-amd64/Packages.gz
+            speed=$(curl -s -o /dev/null -m 10 -w '%{speed_download}' "$list" || true)
+            if [ "${speed%.*}" -lt 1000000 ]; then sudo sed -i /azure/d /etc/apt/apt-mirrors.txt; fi
+          fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config cmake nasm clang libclang-dev \
