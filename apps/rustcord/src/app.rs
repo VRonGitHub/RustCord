@@ -5868,7 +5868,7 @@ impl RustCord {
             }
         } else {
             let report = rencord::theme::translate_for(&css, &base);
-            self.theme = Theme::from_palette(&base, &report.palette);
+            self.theme = Theme::from_palette(&base, &report.palette).with_fades(&base, &report.gradients);
             // (A theme whose panels let its wallpaper through, once the
             // picture is here.)
             if let Some(under) = self.theme_extra.wallpaper_average.filter(|_| report.see_through) {
@@ -7143,6 +7143,11 @@ impl eframe::App for RustCord {
             if self.theme.gradient.is_some() && !self.theme.glass {
                 let t = self.theme.clone();
                 crate::ui::paint_theme_surface(ctx, &ctx.layer_painter(egui::LayerId::background()), ctx.screen_rect(), 0.0, crate::ui::surface::FRAME, &t);
+            }
+            // (Under a CSS theme's gradients, which each panel has its own of:
+            // the gaps are the frame's plain colour.)
+            if self.theme.fades.is_some() && !self.theme.glass {
+                ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.screen_rect(), 0.0, self.theme.bg_tertiary);
             }
             if self.theme.glass {
                 match &self.theme_extra.wallpaper_texture {

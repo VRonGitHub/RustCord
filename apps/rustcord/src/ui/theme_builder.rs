@@ -83,6 +83,17 @@ pub fn paint_over(theme: &mut Theme, own: &Palette) {
         if SURFACES.contains(&name.as_str()) {
             theme.gradient = None;
         }
+        // (Nor would a CSS theme's gradient for that panel leave any of it.)
+        if let Some(fades) = &mut theme.fades {
+            let fades = std::sync::Arc::make_mut(fades);
+            match name.as_str() {
+                "chat" => fades.chat = None,
+                "channel-list" => (fades.sidebar, fades.panel) = (None, None),
+                "server-list" => fades.frame = None,
+                "message-box" => fades.input = None,
+                _ => {}
+            }
+        }
     }
 }
 

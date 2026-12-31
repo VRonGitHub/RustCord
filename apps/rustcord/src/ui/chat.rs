@@ -7685,7 +7685,7 @@ impl RustCord {
         let themed = t.layered();
         let bg_slot = ui.painter().add(egui::Shape::Noop);
         let resp = Frame::none()
-            .fill(if themed { Color32::TRANSPARENT } else { t.input_bg })
+            .fill(if themed || t.fades.is_some() { Color32::TRANSPARENT } else { t.input_bg })
             .stroke(Stroke::new(1.0_f32, t.border_subtle))
             .rounding(if replying || commanding { Rounding { nw: 0.0, ne: 0.0, sw: 8.0, se: 8.0 } } else { Rounding::same(8.0) })
             .inner_margin(Margin { left: 1.0, right: 1.0, top: 1.0, bottom: 1.0 })

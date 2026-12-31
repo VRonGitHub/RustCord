@@ -40,6 +40,8 @@ pub struct Theme {
     pub call_bg: Color32,
     /// Nitro client theme gradient (None: plain theme).
     pub gradient: Option<Gradient>,
+    /// The panels a CSS theme paints with a gradient (None: all plain).
+    pub fades: Option<std::sync::Arc<Fades>>,
     /// A client theme's text tint: the colour and how far text is mixed
     /// toward it (None: plain theme).
     pub text_mix: Option<(Color32, f32)>,
@@ -242,6 +244,21 @@ impl Gradient {
         }
         self.stops.last().map_or(first.0, |s| s.0)
     }
+}
+
+/// A CSS theme's own gradient for each panel, solid (see
+/// [`Theme::with_fades`]), laid over the panel as CSS lays a background over
+/// its element. The panel's plain colour is the gradient's average.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fades {
+    /// The server list and the title bar.
+    pub frame: Option<Gradient>,
+    pub sidebar: Option<Gradient>,
+    pub chat: Option<Gradient>,
+    /// The floating user panel.
+    pub panel: Option<Gradient>,
+    /// The message box.
+    pub input: Option<Gradient>,
 }
 
 /// Discord's overlays on a gradient theme: a colour (black in dark themes,
@@ -557,6 +574,7 @@ impl Theme {
             notice_positive: (rgb(k.notice_bg), rgb(k.notice_text)),
             call_bg: Color32::BLACK,
             gradient: None,
+            fades: None,
             text_mix: None,
             overlays: Overlays::default(),
             light: name == "light",
@@ -647,10 +665,10 @@ impl Theme {
     }
 
     /// A whole page's / panel's background: the colour, or nothing under a
-    /// client theme (the gradient behind shows through, as in Discord) or
-    /// the see-through window.
+    /// client theme (the gradient behind shows through, as in Discord), a
+    /// CSS theme with gradients or the see-through window.
     pub fn page(&self, c: Color32) -> Color32 {
-        if self.layered() {
+        if self.layered() || self.fades.is_some() {
             Color32::TRANSPARENT
         } else {
             c
@@ -740,6 +758,12 @@ impl Theme {
             for c in [&mut g.frame, &mut g.sidebar, &mut g.chat, &mut g.panel, &mut g.input] {
                 let [r, gr, b, a] = *c;
                 *c = desaturate(Color32::from_rgba_unmultiplied(r, gr, b, a), amount).to_srgba_unmultiplied();
+            }
+        }
+        if let Some(fades) = &mut self.fades {
+            let fades = std::sync::Arc::make_mut(fades);
+            for g in [&mut fades.frame, &mut fades.sidebar, &mut fades.chat, &mut fades.panel, &mut fades.input].into_iter().flatten() {
+                g.stops.iter_mut().for_each(|(c, _)| f(c));
             }
         }
         self
@@ -864,6 +888,24 @@ impl Theme {
         }
         t.card = get("bg_card");
         t
+    }
+
+    /// A CSS theme's gradients ([`rencord::theme::Translation::gradients`]),
+    /// over the colours `base` has for those panels (see [`Self::from_palette`]).
+    pub fn with_fades(mut self, base: &str, gradients: &std::collections::BTreeMap<&'static str, rencord::theme::Gradient>) -> Self {
+        if gradients.is_empty() {
+            return self;
+        }
+        let own = Self::preset(base);
+        let fade = |slot: &str, under: Color32| gradients.get(slot).map(|g| Gradient { angle: g.angle, stops: g.stops.iter().map(|(c, at)| (laid_over(under, *c), *at)).collect() });
+        self.fades = Some(std::sync::Arc::new(Fades {
+            frame: fade("bg_tertiary", own.bg_tertiary),
+            sidebar: fade("bg_secondary", own.bg_secondary),
+            chat: fade("bg_primary", own.bg_primary),
+            panel: fade("bg_secondary_alt", own.bg_secondary_alt),
+            input: fade("input_bg", own.input_bg),
+        }));
+        self
     }
 
     /// A see-through CSS theme over its wallpaper, whose average colour is
