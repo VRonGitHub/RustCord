@@ -1752,10 +1752,11 @@ fn paint_emoji_line(ui: &Ui, painter: &egui::Painter, pos: egui::Pos2, text: &st
 
 /// Each character's bidi level in a line [`paint_emoji_line`] draws, `None`
 /// when nothing in it runs right to left (see
-/// [`egui::epaint::text::bidi_levels`]). Each emoji counts as one neutral
-/// object (U+FFFC), as a browser counts a picture: the name and ID in a
-/// custom emoji's `<:name:id>`, or a flag's letters, would run left to right
-/// and split the right-to-left text around it.
+/// [`egui::epaint::text::bidi_levels_auto`]), with the base direction HTML's
+/// `dir="auto"` picks for the line. Each emoji counts as one neutral object
+/// (U+FFFC), as a browser counts a picture: the name and ID in a custom
+/// emoji's `<:name:id>`, or a flag's letters, would run left to right and
+/// split the right-to-left text around it.
 fn emoji_line_levels(text: &str, chars: &[char], custom: bool) -> Option<Vec<u8>> {
     if !egui::epaint::text::has_right_to_left(text) {
         return None;
@@ -1778,7 +1779,7 @@ fn emoji_line_levels(text: &str, chars: &[char], custom: bool) -> Option<Vec<u8>
         }
         n += 1;
     }
-    let levels = egui::epaint::text::bidi_levels(&line)?;
+    let levels = egui::epaint::text::bidi_levels_auto(&line)?;
     Some(at.into_iter().map(|k| levels[k]).collect())
 }
 
@@ -3503,6 +3504,171 @@ mod long_word_tests {
                 assert!(row.rect.left() >= 0.0 && row.rect.right() <= 300.5, "{before}: {:?} at {:?}", row.text(), row.rect);
             }
             assert_eq!(galley.rows.iter().map(|r| r.text()).collect::<String>(), text);
+        }
+    }
+}
+
+#[cfg(test)]
+mod bidi_direction_tests {
+    use eframe::egui::{
+        self,
+        text::{LayoutJob, PictureBidi, TextDirection, TextFormat},
+        Color32, FontId,
+    };
+
+    fn glyphs(text: &str, direction: TextDirection) -> Vec<egui::epaint::text::Glyph> {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let mut job = LayoutJob { direction, ..Default::default() };
+        job.append(text, 0.0, TextFormat::simple(FontId::proportional(16.0), Color32::WHITE));
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        galley.rows[0].glyphs.clone()
+    }
+
+    /// A job with `direction = Auto` takes the base direction of its first
+    /// strong character (HTML's `dir="auto"`), so trailing punctuation in an
+    /// Arabic-first line sits at the left, as Discord shows it.
+    #[test]
+    fn auto_direction_follows_the_first_strong_character() {
+        // "مرحبا world!": five Arabic letters, a space, "world" and "!".
+        let auto = glyphs("مرحبا world!", TextDirection::Auto);
+        let ltr = glyphs("مرحبا world!", TextDirection::Ltr);
+        assert_eq!(auto.len(), 12);
+        assert!(auto[..6].iter().all(|g| g.bidi_level % 2 == 1), "{:?}", auto.iter().map(|g| g.bidi_level).collect::<Vec<_>>());
+        assert_eq!(auto[11].bidi_level, 1, "trailing ! takes the RTL paragraph level");
+        assert_eq!(ltr[11].bidi_level, 0, "trailing ! stays LTR in an LTR paragraph");
+
+        // Latin first: Auto is LTR, like the default.
+        let latin = |dir| glyphs("hello مرحبا!", dir).iter().map(|g| g.bidi_level).collect::<Vec<_>>();
+        assert_eq!(latin(TextDirection::Auto), latin(TextDirection::Ltr));
+
+        // An explicit direction overrides the text.
+        let rtl = glyphs("hello!", TextDirection::Rtl);
+        assert_eq!(rtl[5].bidi_level, 1);
+        assert!(rtl[..5].iter().all(|g| g.bidi_level == 2));
+    }
+
+    /// HTML's `dir="auto"` skips text inside isolate controls (Unicode P2):
+    /// a right-to-left isolate first doesn't make an LTR message RTL.
+    #[test]
+    fn isolates_are_skipped_by_auto_direction() {
+        use egui::epaint::text::{auto_direction, first_strong_direction};
+        assert_eq!(first_strong_direction("\u{2068}مرحبا\u{2069}"), None);
+        assert_eq!(auto_direction("\u{2068}مرحبا\u{2069}"), TextDirection::Ltr);
+        assert_eq!(first_strong_direction("\u{2068}مرحبا\u{2069} hello"), Some(TextDirection::Ltr));
+        assert_eq!(first_strong_direction("hello \u{2067}مرحبا\u{2069}"), Some(TextDirection::Ltr));
+        assert_eq!(first_strong_direction("مرحبا \u{2066}hello\u{2069}"), Some(TextDirection::Rtl));
+    }
+
+    /// A message line of Arabic, Latin, an emoji picture and trailing
+    /// punctuation, laid out as `flow_row` lays it out (one job, base
+    /// direction from the message): the visual order is Discord's RTL one.
+    #[test]
+    fn a_mixed_message_line_orders_rtl_ltr_emoji_and_punctuation() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let normal = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let picture = TextFormat { picture: 22.0, ..normal.clone() };
+        let mut job = LayoutJob { direction: TextDirection::Rtl, ..Default::default() };
+        job.append("مرحبا hello ", 0.0, normal.clone());
+        job.append("🌻", 0.0, picture);
+        job.append("!", 0.0, normal);
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let glyphs = &galley.rows[0].glyphs;
+        let levels: Vec<u8> = glyphs.iter().map(|g| g.bidi_level).collect();
+        let visual: String = egui::epaint::text::visual_order(&levels).into_iter().map(|i| glyphs[i].chr).collect();
+        let at = |c: char| visual.find(c).unwrap_or_else(|| panic!("{c:?} missing in {visual:?}"));
+        assert!(visual.starts_with('!'), "{visual:?}");
+        assert!(at('!') < at('🌻'), "{visual:?}");
+        assert!(at('🌻') < at('h'), "{visual:?}");
+        assert!(at('h') < at('م'), "{visual:?}");
+    }
+
+    /// A chip picture (a mention) whose text starts left to right joins the
+    /// line's left-to-right run, so it stays before the Latin words beside
+    /// it in a right-to-left message.
+    #[test]
+    fn a_chip_picture_takes_its_texts_direction() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let normal = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let chip = TextFormat { picture: 60.0, picture_bidi: PictureBidi::Ltr, ..normal.clone() };
+        let mut job = LayoutJob { direction: TextDirection::Rtl, ..Default::default() };
+        job.append("مرحبا ", 0.0, normal.clone());
+        job.append("@Ferris", 0.0, chip);
+        job.append(" hello!", 0.0, normal);
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let glyphs = &galley.rows[0].glyphs;
+        let levels: Vec<u8> = glyphs.iter().map(|g| g.bidi_level).collect();
+        let visual: String = egui::epaint::text::visual_order(&levels).into_iter().map(|i| glyphs[i].chr).collect();
+        let at = |c: char| visual.find(c).unwrap_or_else(|| panic!("{c:?} missing in {visual:?}"));
+        assert!(visual.starts_with('!'), "{visual:?}");
+        assert!(at('@') < at('h'), "{visual:?}");
+        assert!(at('h') < at('م'), "{visual:?}");
+    }
+
+    /// `Auto` picks its base direction with pictures counted by their own
+    /// bidi class: a custom emoji's `<:name:id>` letters don't make an
+    /// Arabic message left to right.
+    #[test]
+    fn auto_direction_counts_pictures_by_their_bidi_class() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let normal = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let neutral = TextFormat { picture: 22.0, ..normal.clone() };
+        let ltr = TextFormat { picture: 22.0, picture_bidi: PictureBidi::Ltr, ..normal.clone() };
+        let rtl = TextFormat { picture: 22.0, picture_bidi: PictureBidi::Rtl, ..normal.clone() };
+        let trailing = |picture: &TextFormat| {
+            let mut job = LayoutJob { direction: TextDirection::Auto, ..Default::default() };
+            job.append("<:wave:123>", 0.0, picture.clone());
+            job.append(" مرحبا!", 0.0, normal.clone());
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let glyphs = &galley.rows[0].glyphs;
+            glyphs.last().expect("! glyph").bidi_level
+        };
+        assert_eq!(trailing(&neutral), 1, "neutral custom emoji: Arabic text picks RTL");
+        assert_eq!(trailing(&rtl), 1);
+        assert_eq!(trailing(&ltr), 0, "a left-to-right picture first picks LTR");
+    }
+
+    /// A shaped run stops at a picture section: the picture's room is its own
+    /// width, not letters the run shaped into it.
+    #[test]
+    fn a_shaped_run_stops_at_a_picture() {
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let normal = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let picture = TextFormat { picture: 60.0, ..normal.clone() };
+        let mut job = LayoutJob { direction: TextDirection::Rtl, ..Default::default() };
+        job.append("مرحبا", 0.0, normal);
+        job.append("#قناة", 0.0, picture);
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let glyphs = &galley.rows[0].glyphs;
+        let start = "مرحبا".chars().count();
+        assert!(glyphs[0].advance_width > 0.0, "Arabic font missing in this environment");
+        assert_eq!(glyphs[start].advance_width, 60.0, "the picture keeps its width");
+        assert_eq!(glyphs[start + 1].advance_width, 0.0);
+    }
+
+    /// A picture's characters count as neutral objects (U+FFFC), so a custom
+    /// emoji's `<:name:id>` doesn't split the right-to-left text around it.
+    #[test]
+    fn picture_sections_are_neutral_to_bidi() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let normal = TextFormat::simple(FontId::proportional(16.0), Color32::WHITE);
+        let picture = TextFormat { picture: 22.0, ..normal.clone() };
+        for (direction, expected) in [(TextDirection::Auto, 1), (TextDirection::Rtl, 1)] {
+            let mut job = LayoutJob { direction, ..Default::default() };
+            job.append("مرحبا ", 0.0, normal.clone());
+            job.append("<:wave:123456789>", 0.0, picture.clone());
+            job.append(" عالم", 0.0, normal.clone());
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let glyphs = &galley.rows[0].glyphs;
+            let start = "مرحبا ".chars().count();
+            let end = start + "<:wave:123456789>".chars().count();
+            assert!(glyphs[start..end].iter().all(|g| g.bidi_level == expected), "{direction:?}: {:?}", glyphs[start..end].iter().map(|g| g.bidi_level).collect::<Vec<_>>());
         }
     }
 }

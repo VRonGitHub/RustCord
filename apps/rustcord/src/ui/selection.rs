@@ -50,6 +50,9 @@ enum What {
         /// It goes on after a space on the next row (left out where a row of code ends).
         space: bool,
         link: bool,
+        /// Character ranges that stay out of copied text (hidden spoilers,
+        /// `(edited)`): they keep their room and cursor positions.
+        hidden: Vec<Range<usize>>,
     },
     /// Selected whole: an emoji or a mention, copied as this text.
     Whole(Rect, String),
@@ -87,9 +90,25 @@ impl TextBlock {
 
     fn piece(&self, range: Range<usize>) -> String {
         match &self.what {
-            What::Text { galley, .. } => slice_chars(galley.text(), range),
+            What::Text { galley, hidden, .. } => {
+                if hidden.is_empty() {
+                    return slice_chars(galley.text(), range);
+                }
+                galley
+                    .text()
+                    .chars()
+                    .enumerate()
+                    .filter(|(i, _)| range.contains(i) && !hidden.iter().any(|h| h.contains(i)))
+                    .map(|(_, c)| c)
+                    .collect()
+            }
             What::Whole(_, text) => text.clone(),
         }
+    }
+
+    /// Whether this character is inside a hidden range that is not copied.
+    fn hidden(&self, index: usize) -> bool {
+        matches!(&self.what, What::Text { hidden, .. } if hidden.iter().any(|h| h.contains(&index)))
     }
 }
 
@@ -169,6 +188,7 @@ pub(super) fn text_label(
     group: u64,
     line: Option<u64>,
     wrap: bool,
+    direction: Option<egui::text::TextDirection>,
 ) -> egui::Response {
     let collecting = ui
         .ctx()
@@ -176,28 +196,47 @@ pub(super) fn text_label(
     if !collecting {
         let label = Label::new(text);
         let label = if wrap { label.wrap() } else { label };
+        let label = match direction {
+            Some(direction) => label.direction(direction),
+            None => label,
+        };
         return ui.add(label);
     }
     let mut label = Label::new(text).selectable(false);
     if wrap {
         label = label.wrap();
     }
+    if let Some(direction) = direction {
+        label = label.direction(direction);
+    }
     let (pos, galley, response) = label.layout_in_ui(ui);
-    take(ui, id, group, line, What::Text { pos, galley: galley.clone(), space: false, link: false });
+    take(ui, id, group, line, What::Text { pos, galley: galley.clone(), space: false, link: false, hidden: Vec::new() });
     ui.painter()
         .galley(pos, galley, ui.visuals().text_color());
     response
 }
 
 /// A link in a message, its text selectable like the text around it.
-pub(super) fn link(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64) -> egui::Response {
-    link_drawn(ui, text, id, group, line).2
+pub(super) fn link(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64, direction: Option<egui::text::TextDirection>) -> egui::Response {
+    link_drawn(ui, text, id, group, line, direction).2
 }
 
 /// [`link`], with where its text was drawn.
-pub(super) fn link_drawn(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group: u64, line: u64) -> (Pos2, Arc<Galley>, egui::Response) {
-    let (pos, galley, response) = Label::new(text).selectable(false).sense(egui::Sense::click()).layout_in_ui(ui);
-    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space: false, link: true });
+pub(super) fn link_drawn(
+    ui: &mut Ui,
+    text: impl Into<WidgetText>,
+    id: Id,
+    group: u64,
+    line: u64,
+    direction: Option<egui::text::TextDirection>,
+) -> (Pos2, Arc<Galley>, egui::Response) {
+    let label = Label::new(text).selectable(false).sense(egui::Sense::click());
+    let label = match direction {
+        Some(direction) => label.direction(direction),
+        None => label,
+    };
+    let (pos, galley, response) = label.layout_in_ui(ui);
+    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space: false, link: true, hidden: Vec::new() });
     super::a11y(&response, egui::WidgetType::Link, galley.text());
     let color = ui.visuals().hyperlink_color;
     let stroke = if response.hovered() || response.has_focus() { egui::Stroke::new(1.0_f32, color) } else { egui::Stroke::NONE };
@@ -207,7 +246,14 @@ pub(super) fn link_drawn(ui: &mut Ui, text: impl Into<WidgetText>, id: Id, group
 
 /// Text about to be drawn at `pos` by the caller. `space`: see [`What::Text`].
 pub(super) fn drawn_text(ui: &Ui, pos: Pos2, galley: &Arc<Galley>, space: bool, id: Id, group: u64, line: u64) {
-    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space, link: false });
+    drawn_text_hidden(ui, pos, galley, space, id, group, line, Vec::new());
+}
+
+/// [`drawn_text`] whose characters in `hidden` ranges (char indices) stay out
+/// of copied text.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn drawn_text_hidden(ui: &Ui, pos: Pos2, galley: &Arc<Galley>, space: bool, id: Id, group: u64, line: u64, hidden: Vec<Range<usize>>) {
+    take(ui, id, group, Some(line), What::Text { pos, galley: galley.clone(), space, link: false, hidden });
 }
 
 /// An emoji or a mention, drawn at `rect`: selected whole, copied as `text`.
@@ -289,15 +335,17 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
                         3 => Granularity::Line,
                         _ => Granularity::Char,
                     };
-                    state.selection = nearest_point(&blocks, pos).map(|(block, index)| {
-                        let point = Endpoint::at(&blocks[block], index);
-                        Selection {
-                            origin: point,
-                            focus: point,
-                            mode,
-                            dragging: true,
-                        }
-                    });
+                    state.selection = nearest_point(&blocks, pos)
+                        .filter(|(block, index)| !blocks[*block].hidden(*index))
+                        .map(|(block, index)| {
+                            let point = Endpoint::at(&blocks[block], index);
+                            Selection {
+                                origin: point,
+                                focus: point,
+                                mode,
+                                dragging: true,
+                            }
+                        });
                 }
             }
         }
@@ -375,7 +423,11 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
     let over_text = ui.rect_contains_pointer(list_rect)
         && pointer.is_some_and(|pos| blocks.iter().any(|b| matches!(b.what, What::Text { link: false, .. }) && b.rect().contains(pos)));
     if dragging || over_text {
-        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        // Links and chips set a hand cursor over themselves; keep it.
+        let pointing = ui.ctx().output(|o| o.cursor_icon == CursorIcon::PointingHand);
+        if dragging || !pointing {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
     }
     match &state.selection {
         Some(Selection { origin, focus, .. }) => {
@@ -754,7 +806,7 @@ mod tests {
                     for n in shown {
                         let edition = self.listed.iter().find(|(id, _)| id == n).map_or(0, |(_, edition)| *edition);
                         let text = if edition == 0 { format!("message {n}") } else { format!("message {n}, edited") };
-                        rects.push(text_label(ui, text, Id::new(n), *n, None, true).rect);
+                        rects.push(text_label(ui, text, Id::new(n), *n, None, true, None).rect);
                     }
                     finish(ui, 1, list, None, &self.listed);
                 });
@@ -870,5 +922,40 @@ mod tests {
         }
         assert_eq!(kept(&window), 0);
         assert_eq!(window.copied(&[1, 2]), "");
+    }
+
+    /// A hidden spoiler in a right-to-left line keeps its room for the
+    /// layout and selection, but its characters never enter copied text.
+    #[test]
+    fn a_hidden_spoiler_is_not_copied() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run(Default::default(), |_| {});
+        let text = "مرحبا secret العالم";
+        let hidden_start = "مرحبا ".chars().count();
+        let hidden_end = hidden_start + "secret".chars().count();
+        let galley = ctx.fonts(|f| f.layout_no_wrap(text.to_string(), eframe::egui::FontId::proportional(16.0), Color32::WHITE));
+        let hidden: Vec<Range<usize>> = std::iter::once(hidden_start..hidden_end).collect();
+        let block = TextBlock {
+            id: Id::new("hidden_spoiler_test"),
+            group: 1,
+            line: Some(1),
+            what: What::Text {
+                pos: Pos2::ZERO,
+                galley,
+                space: false,
+                link: false,
+                hidden,
+            },
+            slot: egui::layers::ShapeIdx(0),
+            clip: Rect::NOTHING,
+        };
+        let all = 0..text.chars().count();
+        assert_eq!(block.piece(all.clone()), "مرحبا  العالم");
+        assert!(block.hidden(hidden_start));
+        assert!(!block.hidden(0));
+        let blocks = [&block];
+        let copied = selected_text(&blocks, 0, 0, 0, text.chars().count());
+        assert_eq!(copied, "مرحبا  العالم");
+        assert!(!copied.contains("secret"));
     }
 }
