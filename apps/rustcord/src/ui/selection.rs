@@ -398,6 +398,18 @@ pub(super) fn finish(ui: &Ui, view: u64, list_rect: Rect, edit_box: Option<Rect>
     ui.ctx().data_mut(|d| d.insert_temp(states_id(), states));
 }
 
+/// The text selected in this window, if message `group` is part of it.
+pub(super) fn selected_in(ctx: &egui::Context, group: u64) -> Option<String> {
+    let window = ctx.viewport_id();
+    let states: States = ctx.data(|d| d.get_temp(states_id()))?;
+    states.iter().filter(|((w, _), state)| *w == window && state.kept.contains_key(&group)).find_map(|(_, state)| {
+        let blocks: Vec<&TextBlock> = state.kept.values().flat_map(|kept| &kept.blocks).collect();
+        let (start_block, start_index, end_block, end_index) = resolve(state.selection.as_ref()?, &blocks)?;
+        let text = selected_text(&blocks, start_block, start_index, end_block, end_index);
+        (!text.trim().is_empty()).then_some(text)
+    })
+}
+
 /// Whether a text box has the keyboard and is being used. As in a browser,
 /// which has one selection, what was selected in the chat is let go of then
 /// (Ctrl+A, Ctrl+C in the message box copy what you wrote).
@@ -741,6 +753,35 @@ mod tests {
         assert_eq!(line_bounds(text, 8), 8..13);
         assert_eq!(line_bounds(text, 13), 8..13);
         assert_eq!(line_bounds("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_message_knows_the_selection_it_is_part_of() {
+        let ctx = egui::Context::default();
+        let block = |group: u64, text: &str| TextBlock {
+            id: Id::new(group),
+            group,
+            line: Some(group),
+            what: What::Whole(Rect::from_min_size(egui::pos2(0.0, group as f32 * 20.0), egui::vec2(50.0, 16.0)), text.into()),
+            slot: egui::layers::ShapeIdx(0),
+            clip: Rect::EVERYTHING,
+        };
+        let select = |from: (u64, usize), to: (u64, usize)| {
+            let point = |(group, index)| Endpoint { group, block: Id::new(group), index };
+            let selection = Selection { origin: point(from), focus: point(to), mode: Granularity::Char, dragging: false };
+            let kept = [(1, "one"), (2, "two")].map(|(group, text)| (group, Kept { edition: 0, blocks: vec![block(group, text)] }));
+            let state = State { selection: Some(selection), kept: kept.into(), ..Default::default() };
+            let list = (ctx.viewport_id(), 7);
+            ctx.data_mut(|d| d.insert_temp(states_id(), States::from([(list, state)])));
+        };
+        assert_eq!(selected_in(&ctx, 1), None);
+        select((1, 0), (2, 1));
+        assert_eq!(selected_in(&ctx, 1).as_deref(), Some("one\ntwo"));
+        assert_eq!(selected_in(&ctx, 2).as_deref(), Some("one\ntwo"));
+        assert_eq!(selected_in(&ctx, 3), None);
+        // A click selects nothing.
+        select((1, 0), (1, 0));
+        assert_eq!(selected_in(&ctx, 1), None);
     }
 
     #[test]
