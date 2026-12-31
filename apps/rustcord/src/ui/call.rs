@@ -445,8 +445,10 @@ impl RustCord {
         }
         let rest = now - last.unwrap_or(now);
         let volume_id = egui::Id::new(("call_stream_volume_open", ui.ctx().viewport_id()));
+        let react_id = egui::Id::new(("call_react", ui.ctx().viewport_id()));
         let held = self.voice_ui.menu.is_some()
             || self.soundboard_open()
+            || ui.memory(|m| m.is_popup_open(react_id))
             || ui.data(|d| d.get_temp::<bool>(volume_id)).unwrap_or(false)
             || pos.is_some_and(|p| header.contains(p) || bar.contains(p));
         let on = held || rest < CONTROLS_IDLE_SECS;
@@ -581,6 +583,7 @@ impl RustCord {
         let Some(tile) = self.call_tile_data(channel, gid).into_iter().find(|t| t.id == user && !t.screen && !t.ringing) else { return false };
         let t = self.theme.clone();
         let resp = paint_tile(ui, &t, stage, &tile, false, true, true);
+        self.call_effects(ui, channel, user, stage, false, false);
         if resp.clicked() {
             self.camera.focused = None;
         }
@@ -671,9 +674,14 @@ impl RustCord {
         let mut tile_act: Option<(Id, TileAct)> = None;
         let mut streams: Vec<(Id, egui::Vec2)> = Vec::new();
         let mut grid_bottom = area.bottom() - below;
+        // The second click of a double-click on the stage is none on the tile that took its place.
+        let click_for_grid = self.voice_ui.prefs.click_for_grid;
         let mut place = |ui: &mut Ui, i: usize, rect: Rect| {
             let tile = &tiles[i];
             let resp = paint_tile(ui, t, rect, tile, tile.screen && watched.iter().any(|(s, _)| *s == tile.id), false, names);
+            if !tile.screen {
+                self.call_effects(ui, channel, tile.id, rect, false, false);
+            }
             if tile.screen {
                 self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
                 streams.push((tile.id, rect.size()));
@@ -682,11 +690,16 @@ impl RustCord {
                 tile_act = Some((tile.id, act));
             }
             let at = resp.interact_pointer_pos().unwrap_or(rect.min);
-            if resp.clicked() {
+            if resp.clicked() && !(click_for_grid && (resp.double_clicked() || resp.triple_clicked())) {
                 clicked = Some((i, at));
             }
             if resp.secondary_clicked() {
-                menu = Some((tile_menu(tile.screen && tile.me, tile.id, channel), at));
+                let kind = if tile.screen && watched.iter().any(|(id, _)| *id == tile.id) {
+                    super::voice_menu::VoiceMenuKind::Stream(tile.id)
+                } else {
+                    tile_menu(tile.screen && tile.me, tile.id, channel)
+                };
+                menu = Some((kind, at));
             }
         };
         let small = vec2(MIN_TILE_W, MIN_TILE_W * 9.0 / 16.0);
@@ -936,7 +949,7 @@ impl RustCord {
     }
 
     /// Discord's control bar: [mic | chevron, camera] · [share screen,
-    /// soundboard, more] · hang up, centred; Invite on the left; stream volume
+    /// soundboard, reactions, more] · hang up, centred; Invite on the left; stream volume
     /// and full screen on the right while you watch a stream.
     fn call_controls(&mut self, ui: &mut Ui, t: &Theme, bar: Rect, can_invite: bool) {
         use super::voice_menu::{chevron, left_half, right_half, VoiceMenuKind, MUTED_RED};
@@ -944,9 +957,10 @@ impl RustCord {
         let server_mute = self.server_muted_me().0;
         let muted = self.mic_off() || server_mute;
         let cy = bar.center().y;
-        let (btn, gap, pad) = (40.0, 8.0, 4.0);
+        let compact = bar.width() < if self.focused_watch().is_some() || self.camera.focused.is_some() || self.golive_ui.own_stage { 610.0 } else { 460.0 };
+        let (btn, gap, pad) = if compact { (32.0, 4.0, 2.0) } else { (40.0, 8.0, 4.0) };
         let group1_w = btn + 20.0 + gap + btn + pad * 2.0;
-        let group2_w = btn * 3.0 + gap * 2.0 + pad * 2.0;
+        let group2_w = btn * 4.0 + gap * 3.0 + pad * 2.0;
         let hang_w = 66.0;
         let total = group1_w + 12.0 + group2_w + 12.0 + hang_w;
         // Centred, but clear of what stands at the ends (in a narrow window the
@@ -964,8 +978,8 @@ impl RustCord {
         // Mic and its options chevron.
         let g1 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group1_w, 50.0));
         group(ui, g1);
-        let mic = Rect::from_min_size(pos2(g1.left() + pad, cy - 20.0), vec2(btn, btn));
-        let nub = Rect::from_min_size(pos2(mic.right(), cy - 20.0), vec2(20.0, btn));
+        let mic = Rect::from_min_size(pos2(g1.left() + pad, cy - btn / 2.0), vec2(btn, btn));
+        let nub = Rect::from_min_size(pos2(mic.right(), cy - btn / 2.0), vec2(20.0, btn));
         let mr = ui.interact(mic, egui::Id::new("call_mic"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let nr = ui.interact(nub, egui::Id::new("call_mic_more"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let open = self.voice_menu_open(VoiceMenuKind::CallMic);
@@ -990,7 +1004,7 @@ impl RustCord {
             self.toggle_voice_menu(VoiceMenuKind::CallMic, group_rect);
         }
         // Camera, beside the mic.
-        let camera = Rect::from_min_size(pos2(nub.right() + gap, cy - 20.0), vec2(btn, btn));
+        let camera = Rect::from_min_size(pos2(nub.right() + gap, cy - btn / 2.0), vec2(btn, btn));
         let cam_on = self.camera.on.is_some();
         let connected = self.voice.as_ref().is_some_and(|v| v.connected);
         let (fill, hover, tip) = if cam_on {
@@ -1006,10 +1020,10 @@ impl RustCord {
         }
         x = g1.right() + 12.0;
 
-        // Share screen, soundboard, more.
+        // Share screen, soundboard, reactions, more.
         let g2 = Rect::from_min_size(pos2(x, cy - 25.0), vec2(group2_w, 50.0));
         group(ui, g2);
-        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - 20.0), vec2(btn, btn));
+        let slot = |i: usize| Rect::from_min_size(pos2(g2.left() + pad + i as f32 * (btn + gap), cy - btn / 2.0), vec2(btn, btn));
         let live = self.go_live.is_some();
         // A stream you watch on the stage: Discord's button is "Stop Watching" then.
         let staged = (!self.golive_ui.stream_grid).then(|| self.focused_watch().map(|w| w.streamer)).flatten();
@@ -1046,7 +1060,9 @@ impl RustCord {
         if br.clicked() {
             self.toggle_soundboard(sb);
         }
-        let more = slot(2);
+        let react = square_button(ui, slot(2), egui::Id::new("call_reactions"), Color32::TRANSPARENT, overlay(0.16), icon::EMOJI, Color32::WHITE, "Send Reaction");
+        self.reaction_bar(ui, &react);
+        let more = slot(3);
         let more_open = self.voice_menu_open(VoiceMenuKind::CallMore);
         let mo = square_button(ui, more, egui::Id::new("call_more"), if more_open { overlay(0.2) } else { Color32::TRANSPARENT }, overlay(0.16), icon::MORE, Color32::WHITE, "More Options");
         self.voice_menu_anchor(VoiceMenuKind::CallMore, more);
@@ -1636,7 +1652,7 @@ impl RustCord {
     }
 
     /// Discord's call area above a DM's messages: those in the call and those being
-    /// rung, switching to video tiles / stage when someone streams or uses
+    /// rung, with absent recipients below. Video tiles show when someone streams or uses
     /// camera, then the call controls, or "Join Call" while you're not in it.
     pub fn dm_call_panel(&mut self, ui: &mut Ui, channel: Id) {
         let t = self.theme.clone();
@@ -1646,7 +1662,32 @@ impl RustCord {
         let connected = self.voice.as_ref().is_some_and(|v| v.channel == channel && v.connected);
         let there = self.store.voice.get(&channel).cloned().unwrap_or_default();
         let ringing = self.calls.get(&channel).map(|c| c.ringing.clone()).unwrap_or_default();
-        let bar_h = 76.0;
+        // Keep absent members out of the participant grid (#382), but leave
+        // their avatars within reach after ringing stops.
+        let mut bar_h = 76.0;
+        if in_call {
+            let mut menu = None;
+            let mut x = area.left() + 8.0;
+            if let Some(ch) = self.store.channels.get(&channel) {
+                for user in &ch.recipients {
+                    if Some(user.id) == me || there.contains(&user.id) || ringing.contains(&user.id) {
+                        continue;
+                    }
+                    bar_h = 108.0;
+                    let av = Rect::from_min_size(pos2(x, area.bottom() - 104.0), vec2(24.0, 24.0));
+                    paint_avatar(ui, av, Some(user.avatar_or_default(48)), user.display_name());
+                    let resp = ui.interact(av, egui::Id::new(("dm_ring", channel, user.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.secondary_clicked() || resp.clicked() {
+                        menu = Some((user.id, av));
+                    }
+                    resp.on_hover_text(crate::streamer::name(user).into_owned());
+                    x += 28.0;
+                }
+            }
+            if let Some((user, av)) = menu {
+                self.toggle_voice_menu(super::voice_menu::VoiceMenuKind::User(user, channel), av);
+            }
+        }
         let stage = Rect::from_min_max(area.min, pos2(area.right(), area.bottom() - bar_h));
         let watched = in_call.then(|| self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()))).flatten();
         if self.dm_call_has_video(channel) {
@@ -1707,6 +1748,7 @@ impl RustCord {
                     speaking_ring::circle(&p, av.center(), size / 2.0 + 2.0, 2.0, s);
                 }
                 if presence == Presence::InCall {
+                    self.call_effects(ui, channel, *id, av, true, false);
                     let flags = self.store.voice_flags_in(channel, *id);
                     let (muted, deafened) = if is_me { (self.mic_off(), self.self_deaf) } else { (flags.muted, flags.deafened) };
                     if muted || deafened {
@@ -1720,7 +1762,7 @@ impl RustCord {
                 if let (true, Some(user)) = (resp.clicked(), user) {
                     open = Some((user.clone(), av.right_top()));
                 }
-                if resp.secondary_clicked() && presence == Presence::InCall {
+                if resp.secondary_clicked() && (in_call || presence == Presence::InCall) {
                     menu = Some((*id, resp.interact_pointer_pos().unwrap_or(av.center())));
                 }
                 resp.on_hover_text(match presence {
@@ -1749,7 +1791,7 @@ impl RustCord {
                 self.open_profile(user, None, at + vec2(12.0, 0.0));
             }
         }
-        let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - bar_h), area.max);
+        let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 76.0), area.max);
         if in_call {
             self.call_controls(ui, &t, bar, false);
         } else {

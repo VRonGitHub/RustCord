@@ -108,6 +108,7 @@ pub const TAB_ACTIVITY: u8 = 0;
 pub const TAB_FRIENDS: u8 = 1;
 pub const TAB_SERVERS: u8 = 2;
 pub const TAB_BOARD: u8 = 3;
+const TAB_WISHLIST: u8 = 5;
 /// A bot's profile: its bio, roles and dates.
 pub const TAB_BIO: u8 = 4;
 /// Not chosen yet: the profile's first tab, as Discord opens it (the Board
@@ -319,13 +320,14 @@ fn nth_line_end<'a>(shapes: impl Iterator<Item = &'a egui::Shape>, n: usize) -> 
 /// Pointed at, it lists the badges it stands for. Clicked, the list stays,
 /// each badge with what it says; on your own profile the click is for the
 /// "Your badges" window instead, and the answer is true.
-fn more_badges(ui: &mut Ui, t: &crate::style::Theme, app: &crate::style::Theme, user: Id, is_me: bool, hidden: &[MoreBadge]) -> bool {
+fn more_badges(ui: &mut Ui, t: &crate::style::Theme, app: &crate::style::Theme, (user, kind): (Id, CardKind), is_me: bool, hidden: &[MoreBadge]) -> bool {
     let galley = ui.painter().layout_no_wrap(format!("+{}", hidden.len()), FontId::proportional(14.0), t.header_primary);
     let (r, resp) = ui.allocate_exact_size(vec2((galley.size().x + 4.0).max(20.0), 20.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     super::a11y(&resp, egui::WidgetType::Button, crate::i18n::tr("Badges"));
     ui.painter().galley(r.center() - galley.size() / 2.0, galley, t.header_primary);
-    let popup = egui::Id::new(("more_badges", user.0));
+    // (Per card: the full profile and the DM panel can show the same person at once.)
+    let popup = egui::Id::new(("more_badges", user.0, kind as u8));
     let clicked = resp.clicked();
     if clicked && !is_me {
         ui.memory_mut(|m| m.toggle_popup(popup));
@@ -1626,7 +1628,11 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Everything between the header and the message box.
             let mut sections = |ui: &mut Ui| {
-            let own = discord::looks::name(user.id).map(String::from);
+            let own = match kind {
+                // (Your nickname for a friend, as the DM list shows it.)
+                CardKind::Panel => self.store.nick_in(None, self.current_channel, user.id),
+                _ => discord::looks::name(user.id).map(String::from),
+            };
             let display = own.or_else(|| member.as_ref().and_then(|m| m.nick.clone())).unwrap_or_else(|| crate::streamer::name(&user).into_owned());
             let name_h = match kind {
                 CardKind::Full => 32.0,
@@ -1642,18 +1648,28 @@ impl RustCord {
             let name_id = egui::Id::new("profile_editor_name");
             let can_name = edit.as_ref().is_some_and(|e| e.can_name);
             let typing = can_name && ui.memory(|m| m.has_focus(name_id));
-            // A long name ends with "…", with room for what sits beside it.
+            // A long name ends with "…", with room for what sits beside it. (The
+            // DM panel has the height for all of it, on more lines, which leave
+            // room for the note button as Discord's do.)
             let staff = self.staff_tag(guild, self.current_channel, user.id, member.as_ref().map(|m| m.roles.as_slice()).unwrap_or_default());
             let badge_w = if kind == CardKind::Account { None } else { super::bot_badge_width(ui.painter(), &user) };
             let room = name_rect.width() - badge_w.map_or(0.0, |w| w + 4.0) - if staff.is_some() { 20.0 } else { 0.0 };
+            let can_note = expandable && kind != CardKind::Account && !is_me && !user.bot && !self.prefs.streaming_hides(|p| p.streamer_hide_personal);
+            let room = if kind == CardKind::Panel && can_note { room - 28.0 } else { room };
             let shown = super::elide_name(ui, &display, &name_font, Some(&user), room);
-            let cut = *shown != *display;
+            let wraps = kind == CardKind::Panel && *shown != *display;
+            let cut = !wraps && *shown != *display;
             let drawn = match edit.as_deref_mut() {
                 Some(e) if typing => {
                     let hint = if guild.is_some() { user.display_name() } else { &user.username };
-                    ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
+                    ui.put(name_rect, TextEdit::singleline(&mut e.draft.name).id(name_id).font(name_font.clone()).hint_text(hint).char_limit(32).margin(Margin::ZERO)).rect
                 }
-                _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &shown, name_font, &user, t.header_primary),
+                _ if wraps => {
+                    let drawn = super::paint_styled_name_in(ui.painter(), (name_rect.min, Align2::LEFT_TOP), &display, name_font.clone(), &user, t.header_primary, room);
+                    ui.add_space((drawn.height() - name_h).max(0.0));
+                    drawn
+                }
+                _ => super::paint_styled_name(&ui.painter_at(name_rect), name_rect.left_center() - vec2(0.0, lift), Align2::LEFT_CENTER, &shown, name_font.clone(), &user, t.header_primary),
             };
             if edit.is_some() && !can_name {
                 ui.interact(drawn, name_id, Sense::hover()).on_hover_text(crate::i18n::tr("You don't have permission to change your nickname in this server."));
@@ -1673,7 +1689,10 @@ impl RustCord {
             if small {
                 let resp = ui.interact(drawn, egui::Id::new(("profile_name", user.id.0, kind as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
-                    ui.painter().hline(drawn.x_range(), drawn.bottom() - 2.0, Stroke::new(1.5_f32, t.header_primary));
+                    let lines = if wraps { super::name_lines(drawn.min, &super::name_galley(ui, &display, &name_font, &user, room)) } else { vec![drawn] };
+                    for line in lines {
+                        ui.painter().hline(line.x_range(), line.bottom() - 2.0, Stroke::new(1.5_f32, t.header_primary));
+                    }
                 }
                 out.expand |= resp.clicked();
                 if cut {
@@ -1702,7 +1721,7 @@ impl RustCord {
             // shows); it opens the full profile at the note.
             let note = Rect::from_min_size(pos2(beside, name_rect.center().y - 12.0), vec2(24.0, 24.0));
             let on_card = ui.ctx().pointer_hover_pos().is_some_and(|p| ui.clip_rect().contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id()));
-            if small && !is_me && !user.bot && note.right() <= name_rect.right() && on_card && !self.prefs.streaming_hides(|p| p.streamer_hide_personal) {
+            if can_note && note.right() <= name_rect.right() && on_card {
                 let written = match self.api_results.get(&format!("note:{}", user.id)) {
                     Some(Ok(v)) => v["note"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
                     _ => None,
@@ -1909,7 +1928,7 @@ impl RustCord {
                                             .iter()
                                             .map(|b| MoreBadge { icon: b.small_icon(), name: b.title(), about: if b.info_label.is_empty() { b.description.clone() } else { b.info_label.clone() } })
                                             .collect();
-                                        if more_badges(ui, t, app, user.id, is_me, &hidden) {
+                                        if more_badges(ui, t, app, (user.id, kind), is_me, &hidden) {
                                             out.badges = Some((badges.clone(), 0));
                                         }
                                     }
@@ -1931,7 +1950,7 @@ impl RustCord {
                                 if badges.len() > SHOWN {
                                     // Discord: "+N" lists the rest, each with its icon; yours opens the badge window.
                                     let hidden: Vec<MoreBadge> = badges[SHOWN..].iter().map(|b| MoreBadge { icon: Some(b.icon_url()), name: badge_text(b).to_owned(), about: String::new() }).collect();
-                                    if more_badges(ui, t, app, user.id, is_me, &hidden) {
+                                    if more_badges(ui, t, app, (user.id, kind), is_me, &hidden) {
                                         out.badges = Some((badges.clone(), SHOWN));
                                     }
                                 }
@@ -2422,7 +2441,10 @@ impl RustCord {
         // (A frame pokes out over the panel's edges.)
         let around = ui.painter().with_clip_rect(ui.ctx().screen_rect());
         around.extend(frame.back);
-        ui.painter().add(self.popout_shapes(card, user.id, None));
+        // (Over a see-through window it is one more panel, unless the profile
+        // has colours of its own.)
+        let clear = self.theme.gradient.is_none() && self.theme.glass && self.card_theme(user.id, None).is_none();
+        ui.painter().add(if clear { egui::Shape::rect_filled(card, 8.0, super::glass_color(&self.theme, super::Surface::Panel)) } else { self.popout_shapes(card, user.id, None) });
         let mut actions = Vec::new();
         let mut full_profile = false;
         let mut view = None;
@@ -2876,6 +2898,7 @@ impl RustCord {
             Invite(Id),
             Ignore(bool),
             Block(bool),
+            Report,
             Copy(String),
             FakeMessage,
         }
@@ -2924,6 +2947,9 @@ impl RustCord {
                     }
                     if row(ui, if blocked { "Unblock" } else { "Block" }, true, None) {
                         pick = Some(Pick::Block(!blocked));
+                    }
+                    if !user.system && row(ui, "Report User Profile", true, None) {
+                        pick = Some(Pick::Report);
                     }
                 }
                 super::ctx_separator(ui, &t);
@@ -3000,6 +3026,10 @@ impl RustCord {
             Some(Pick::Ignore(on)) => self.backend.send(crate::backend::Command::Ignore { user: user.id, on, location: PROFILE_MENU }),
             Some(Pick::Invite(server)) => self.invite_from_profile(user.id, server),
             Some(Pick::Block(on)) => self.set_blocked(user.id, on, PROFILE_MENU),
+            Some(Pick::Report) => {
+                self.profile = None;
+                self.open_report(super::report::About::User(Box::new(user), guild));
+            }
             // (Copied without a toast, as on Discord.)
             Some(Pick::Copy(text)) => ctx.copy_text(text),
             Some(Pick::FakeMessage) => match self.viewport_channel().or(self.current_channel) {
@@ -3583,6 +3613,7 @@ impl RustCord {
             self.outbox_asked = Some((user.id, std::time::Instant::now()));
             self.api_refresh(&format!("outbox:{}", user.id), format!("/content-inventory/users/{}/outbox", user.id));
         }
+        self.forget_failed_wishlists();
         self.full_profile = Some(crate::features::FullProfile { user, guild, tab, opened_frame: self.ctx.cumulative_pass_nr() });
     }
 
@@ -3779,13 +3810,19 @@ impl RustCord {
                 _ => crate::i18n::trf(many, &[("n", &n)]),
             };
             // Discord's tabs: Board (their game widgets) when they have any,
-            // Activity, then the mutuals for other people.
+            // Activity, their Wishlist if there's something on it, then the
+            // mutuals for other people.
+            let wishlist = profile.as_ref().and_then(|p| super::wishlist::available(p, is_me));
+            let wishes = wishlist.and_then(|w| self.wishlist(w, user.id));
             let has_board = profile.as_ref().is_some_and(|p| p.widgets.iter().any(|w| !w.data.games.is_empty()));
             let mut labels: Vec<(u8, String)> = Vec::new();
             if has_board {
                 labels.push((TAB_BOARD, crate::i18n::tr("Board").to_string()));
             }
             labels.push((TAB_ACTIVITY, crate::i18n::tr("Activity").to_string()));
+            if wishes.is_some() {
+                labels.push((TAB_WISHLIST, crate::i18n::tr("Wishlist").to_string()));
+            }
             if !is_me {
                 labels.push((TAB_FRIENDS, plural(friends_n as usize, "No Mutual Friends", "1 Mutual Friend", "{n} Mutual Friends")));
                 labels.push((TAB_SERVERS, plural(servers_n, "No Mutual Servers", "1 Mutual Server", "{n} Mutual Servers")));
@@ -3836,6 +3873,11 @@ impl RustCord {
                         } else {
                             // Stand-in cards until the profile arrives.
                             super::chat_placeholder::tiles(ui, ct.text_normal, vec2(ui.available_width(), 72.0), 12.0, 3, 8.0);
+                        }
+                    }
+                    TAB_WISHLIST => {
+                        if let (Some(of), Some(list)) = (wishlist, &wishes) {
+                            super::wishlist::tab(ui, &ct, of, list, &user);
                         }
                     }
                     TAB_FRIENDS => {
@@ -4834,6 +4876,42 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_badge_list_opens_on_the_card_it_was_clicked_on() {
+        let ctx = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        let plain = fonts.families[&egui::FontFamily::Proportional].clone();
+        fonts.families.insert(crate::style::medium(14.0).family, plain);
+        ctx.set_fonts(fonts);
+        let hidden = [MoreBadge { icon: None, name: "Quest".into(), about: "Completed a Quest".into() }];
+        // The same person on the full profile and, below it, in the DM panel.
+        let frame = |pressed: Option<bool>| {
+            let mut full = Rect::NOTHING;
+            let pos = pos2(16.0, 16.0);
+            let mut events = vec![egui::Event::PointerMoved(pos)];
+            events.extend(pressed.map(|pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }));
+            let output = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    for kind in [CardKind::Full, CardKind::Panel] {
+                        let shown = ui.scope(|ui| more_badges(ui, plain_theme(true), plain_theme(true), (Id(42), kind), false, &hidden));
+                        if kind == CardKind::Full {
+                            full = shown.response.rect;
+                        }
+                        ui.add_space(200.0);
+                    }
+                });
+            });
+            assert!(full.contains(pos));
+            output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(text) if text.galley.text() == "Completed a Quest")).count()
+        };
+        frame(None);
+        frame(Some(true));
+        frame(Some(false));
+        // (A popup's first frame only measures it.)
+        frame(None);
+        assert_eq!(frame(None), 1);
+    }
 
     #[test]
     fn custom_status_clear_after_like_discord() {

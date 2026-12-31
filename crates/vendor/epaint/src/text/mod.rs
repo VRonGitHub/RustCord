@@ -13,7 +13,8 @@ pub const TAB_SIZE: usize = 4;
 pub use {
     fonts::{FontData, FontDefinitions, FontFamily, FontId, FontTweak, Fonts, FontsImpl},
     text_layout::{
-        auto_direction, bidi_levels, bidi_levels_auto, continues_shaped_run, first_strong_direction, has_right_to_left, layout, picture_bidi, starts_shaped_run, visual_order,
+        auto_direction, bidi_levels, bidi_levels_auto, continues_shaped_run, first_strong_direction, has_right_to_left, layout, picture_bidi, plaintext_levels,
+        starts_shaped_run, visual_order,
     },
     text_layout_types::*,
 };

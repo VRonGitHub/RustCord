@@ -126,7 +126,7 @@ fn deliver(sent: u64, until: u64, text: &str, invite: Option<&str>, mailbox: &Ma
     publish(&serde_json::json!({ "message": message.to_string() }).to_string())?;
     log::info!("team message: handed to GitHub");
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let client = reqwest::Client::builder().user_agent("RustCord").build().map_err(|e| e.to_string())?;
+    let client = discord::trust::client().user_agent("RustCord").build().map_err(|e| e.to_string())?;
     let start = Instant::now();
     while start.elapsed() < SITE {
         if let Some(file) = runtime.block_on(crate::updater::newest_file(&client)) {

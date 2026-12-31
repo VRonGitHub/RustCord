@@ -8,13 +8,16 @@
 //! a browser can't see programs): `detectables/games-v1.json` from Discord's
 //! CDN, asked for again at most once a day, with its ETag. Discord web never
 //! asks the API for `/applications/detectable`, and neither does RustCord.
-//! RustCord keeps only this system's executables from the list, in a small
+//! RustCord keeps Steam app numbers and this system's executables in a small
 //! file in the cache folder, and looks at the running programs every
 //! [`SCAN_EVERY`] on a thread of its own. The same look tells Streamer Mode
 //! when OBS or another streaming program runs (Discord's "Automatically
 //! enable Streamer Mode"). While detection is off there is no thread,
 //! no download and no file written.
 //! Linux also keeps Windows executables for games running under Wine or Proton.
+
+#[path = "steam_games.rs"]
+mod steam_games;
 
 use crate::play_time::{PlayTime, Reports};
 use serde::{Deserialize, Serialize};
@@ -35,12 +38,12 @@ const LIST_RETRY: Duration = Duration::from_secs(60 * 60);
 const SCAN_EVERY: Duration = Duration::from_secs(15);
 /// How often a running game's play time is written down.
 const SAVE_EVERY: Duration = Duration::from_secs(2 * 60);
-/// The cache folder's copy of the list ([`SYSTEMS`]' executables only).
+/// The cache folder's copy of the list (including Steam app numbers).
 const LIST_FILE: &str = "detectable-games.tsv";
 /// The config folder's Registered Games.
 const GAMES_FILE: &str = "games.json";
 /// The list file's first line starts with this.
-const LIST_HEADER: &str = "RustCord detectable games";
+const LIST_HEADER: &str = "RustCord detectable games v2";
 
 /// Discord's names for the systems whose executables are kept from the
 /// list, this system's own first. On Linux the Windows ones too, for the
@@ -64,7 +67,8 @@ pub struct Playing {
     /// Its folder's name and the file name ("win64/game.exe", lowercase): all
     /// of its path Discord is ever told (see `crate::play_time`).
     pub exe_path: String,
-    /// Its process (Toggle Screen Share streams this process's window).
+    /// Its process for Toggle Screen Share, or u32::MAX when only
+    /// Steam's app number is known and no window can be identified.
     pub pid: u32,
     /// When RustCord first saw it running (Unix milliseconds).
     pub since_ms: u64,
@@ -129,13 +133,15 @@ fn unix_now() -> Duration {
 
 // ---- Discord's list ---------------------------------------------------------
 
-/// Discord's list, as RustCord keeps it: [`SYSTEMS`]' games in one text, a
-/// line each ("id\tname\texecutable\t…", the executables lowercase with `/`
+/// Discord's list, as RustCord keeps it: the games in one text, a
+/// line each ("id\tname\tsteam ids\texecutable\t…", the executables lowercase with `/`
 /// between folders), and the executables sorted by file name.
 #[derive(Debug, Default)]
 struct Catalog {
     text: String,
     exes: Vec<Exe>,
+    /// Steam app numbers and the starts of their lines, sorted by number.
+    steam: Vec<(u32, u32)>,
     games: usize,
 }
 
@@ -155,6 +161,15 @@ struct Detectable {
     name: String,
     #[serde(default)]
     executables: Vec<Executable>,
+    #[serde(default)]
+    third_party_skus: Vec<StoreApp>,
+}
+
+#[derive(Deserialize)]
+struct StoreApp {
+    distributor: String,
+    id: Option<String>,
+    sku: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -224,7 +239,7 @@ fn tsv_field(s: &str) -> String {
 }
 
 impl Catalog {
-    /// Discord's list (its JSON), keeping [`SYSTEMS`]' games: entries are
+    /// Discord's list (its JSON), keeping this system's games and Steam's: entries are
     /// read one at a time, so the whole list is never held parsed.
     fn from_discord(json: &[u8]) -> serde_json::Result<Self> {
         struct Entries<'a>(&'a mut Catalog);
@@ -251,14 +266,22 @@ impl Catalog {
 
     fn add(&mut self, game: Detectable) {
         let line = self.text.len() as u32;
-        let mut kept = false;
-        for e in game.executables.iter().filter(|e| SYSTEMS.contains(&e.os.as_str()) && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()) {
-            if !kept {
-                self.text.push_str(&tsv_field(&game.id));
-                self.text.push('\t');
-                self.text.push_str(&tsv_field(&game.name));
-                kept = true;
-            }
+        let mut exes = game.executables.iter().filter(|e| SYSTEMS.contains(&e.os.as_str()) && !e.is_launcher && e.arguments.is_none() && !e.name.is_empty()).peekable();
+        let mut steam = game.third_party_skus.iter().filter(|s| s.distributor == "steam").filter_map(|s| {
+            let id = s.id.as_deref().and_then(|v| v.parse().ok()).or_else(|| s.sku.as_deref()?.parse().ok())?;
+            steam_games::game(id, &game.name).then_some(id)
+        }).peekable();
+        if exes.peek().is_none() && steam.peek().is_none() { return; }
+        self.text.push_str(&tsv_field(&game.id));
+        self.text.push('\t');
+        self.text.push_str(&tsv_field(&game.name));
+        self.text.push('\t');
+        for (i, id) in steam.enumerate() {
+            if i != 0 { self.text.push(','); }
+            self.text.push_str(&id.to_string());
+            self.steam.push((id, line));
+        }
+        for e in exes {
             self.text.push('\t');
             // Linux stores both platforms. Keep their provenance on disk too.
             let wine = cfg!(target_os = "linux") && e.os == "win32";
@@ -269,10 +292,19 @@ impl Catalog {
             self.text.push_str(&tsv_field(&list_form(&e.name)));
             self.exes.push(Exe { at: at as u32, len: (self.text.len() - at) as u32, line, wine });
         }
-        if kept {
-            self.text.push('\n');
-            self.games += 1;
-        }
+        self.text.push('\n');
+        self.games += 1;
+    }
+
+    fn by_steam(&self, id: u32) -> Option<(&str, &str)> {
+        let at = self.steam.partition_point(|&(app, _)| app < id);
+        let &(_, line) = self.steam.get(at).filter(|&&(app, _)| app == id)?;
+        self.identity(line)
+    }
+
+    fn identity(&self, line: u32) -> Option<(&str, &str)> {
+        let mut fields = self.text.get(line as usize..)?.splitn(3, '\t');
+        Some((fields.next()?, fields.next()?))
     }
 
     fn exe(&self, e: &Exe) -> &str {
@@ -284,6 +316,9 @@ impl Catalog {
         exes.sort_by(|a, b| file_name(self.exe(a)).cmp(file_name(self.exe(b))));
         exes.shrink_to_fit();
         self.exes = exes;
+        self.steam.sort_unstable();
+        self.steam.dedup();
+        self.steam.shrink_to_fit();
     }
 
     /// The list file: a first line (header, ETag, when it was downloaded,
@@ -304,19 +339,20 @@ impl Catalog {
         }
         let etag = head.next().filter(|e| !e.is_empty()).map(String::from);
         let fetched = head.next()?.parse().ok()?;
-        // (A file written before the systems were named holds this system's
-        // own only: still right on Windows and macOS, short of the Windows
-        // games on Linux.)
-        if !head.next().unwrap_or(SYSTEMS[0]).split(',').eq(SYSTEMS.iter().copied()) {
+        if !head.next()?.split(',').eq(SYSTEMS.iter().copied()) {
             return None;
         }
         let mut catalog = Catalog { text: file, ..Default::default() };
         let mut line = 0;
         for l in catalog.text.split_inclusive('\n') {
             let mut at = line;
-            let before = catalog.exes.len();
+            let before = catalog.exes.len() + catalog.steam.len();
             for (i, field) in l.trim_end_matches('\n').split('\t').enumerate() {
-                if i >= 2 && !field.is_empty() {
+                if i == 2 && !field.is_empty() {
+                    for id in field.split(',') {
+                        catalog.steam.push((id.parse().ok()?, line as u32));
+                    }
+                } else if i >= 3 && !field.is_empty() {
                     let (wine, exe) = if cfg!(target_os = "linux") {
                         match field.as_bytes().first()? {
                             b'w' => (true, field.get(1..)?),
@@ -331,7 +367,7 @@ impl Catalog {
                 }
                 at += field.len() + 1;
             }
-            catalog.games += usize::from(catalog.exes.len() > before);
+            catalog.games += usize::from(catalog.exes.len() + catalog.steam.len() > before);
             line += l.len();
         }
         catalog.sort();
@@ -352,8 +388,7 @@ impl Catalog {
             if e.wine != wine { continue; }
             let exe = self.exe(e);
             if exe.len() == name.len() || full.get_or_insert_with(&mut *path).as_deref().is_some_and(|p| path_is(p, exe)) {
-                let mut fields = self.text[e.line as usize..].splitn(3, '\t');
-                return Some((fields.next()?, fields.next()?));
+                return self.identity(e.line);
             }
         }
         None
@@ -428,13 +463,23 @@ struct Process {
 impl Process {
     fn listed<'a>(&self, catalog: &'a Catalog) -> Option<(&'a str, &'a str)> {
         catalog.find(self.wine, &self.name, &mut || {
-            self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s)))
+            self.full_path()
         })
+    }
+
+    /// Its path in the list's form, where it can be told.
+    fn full_path(&self) -> Option<String> {
+        self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s)))
+    }
+
+    /// Whether it is a program of the Steam game with this number.
+    fn of_steam_app(&self, app: u32) -> bool {
+        self.path.clone().or_else(|| os::path(self.pid)).is_some_and(|path| steam_games::installed_in(&path, app))
     }
 
     /// The last folder of its path, and its name (see [`Playing::exe_path`]).
     fn short_path(&self) -> String {
-        let path = self.path.as_deref().map(list_form).or_else(|| os::path(self.pid).map(|s| list_form(&s))).unwrap_or_else(|| self.name.clone());
+        let path = self.full_path().unwrap_or_else(|| self.name.clone());
         let from = path.rmatch_indices('/').nth(1).map_or(0, |(at, _)| at + 1);
         path.get(from..).unwrap_or_default().to_string()
     }
@@ -450,7 +495,45 @@ fn switched_off(games: &[Registered], exe: &str, application_id: Option<&str>) -
 /// `users` tells whether a process (by its ID) is the user's own: a
 /// service of the same name is never the game in the list (Intel's
 /// `LMS.exe` is "Last Man Standing" there).
-fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: Option<&Playing>, users: impl Fn(u32) -> bool) -> Option<Playing> {
+fn scan(processes: &[Process], catalog: &Catalog, games: &[Registered], before: Option<&Playing>, users: impl Fn(u32) -> bool, steam: Option<(u32, Option<&Process>)>) -> Option<Playing> {
+    let mut found = scan_programs(processes, catalog, games, before, &users);
+    let listed = steam.and_then(|(app, process)| {
+        let (id, name) = catalog.by_steam(app)?;
+        if found.as_ref().is_some_and(|g| g.application_id.as_deref() == Some(id)) { return None; }
+        Some((app, process, id, name))
+    });
+    if let Some((app, process, id, name)) = listed {
+        // Its process: the one Steam named, a program of that game in
+        // Discord's list, or one that runs from the game's folder.
+        let matched = process
+            .or_else(|| processes.iter().find(|p| p.listed(catalog).is_some_and(|(other, _)| other == id) && users(p.pid)))
+            .or_else(|| processes.iter().find(|p| p.of_steam_app(app) && users(p.pid)));
+        if let Some(p) = matched {
+            if games.iter().any(|g| g.application_id.is_none() && g.exe == p.name) {
+                return found;
+            }
+        }
+        if games.iter().any(|g| g.off && g.application_id.as_deref() == Some(id)) {
+            // Avoid reporting the disabled game under a mistaken
+            // executable match when Steam can't identify its PID.
+            return found.filter(|g| g.application_id.is_none() || matched.is_some_and(|p| p.pid != g.pid));
+        }
+        found = Some(Playing {
+            name: name.to_string(), application_id: Some(id.to_string()),
+            exe: matched.map_or_else(|| format!("steam://run/{app}"), |p| p.name.clone()),
+            exe_path: matched.map(Process::short_path).unwrap_or_default(),
+            pid: matched.map_or(u32::MAX, |p| p.pid), since_ms: unix_now().as_millis() as u64,
+        });
+    }
+    if let (Some(now), Some(last)) = (&mut found, before) {
+        if now.application_id.is_some() && now.application_id == last.application_id {
+            now.since_ms = last.since_ms;
+        }
+    }
+    found
+}
+
+fn scan_programs(processes: &[Process], catalog: &Catalog, games: &[Registered], before: Option<&Playing>, users: impl Fn(u32) -> bool) -> Option<Playing> {
     // The game still running: its own process, or (when that one closed)
     // another of the same program.
     if let Some(b) = before.filter(|b| !switched_off(games, &b.exe, b.application_id.as_deref())) {
@@ -812,6 +895,7 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
     let mut playing: Option<Playing> = None;
     let mut looked = false;
     let mut streaming = false;
+    let mut steam = steam_games::Steam::default();
     loop {
         // Discord's list, once a day (a download that didn't come is asked
         // for again an hour later).
@@ -824,12 +908,12 @@ fn run(asked: &mpsc::Receiver<Ask>, tell: impl Fn(Report), mut games: Vec<Regist
             tell(Report::ListDue(etag.clone().filter(|_| saved)));
         }
         let processes = os::processes();
-        let now = scan(&processes, &catalog, &games, playing.as_ref(), os::users);
+        let now = scan(&processes, &catalog, &games, playing.as_ref(), os::users, steam.running(&processes, &catalog));
         // How long it was played: the time since the last look, unless the
         // computer slept in between.
         let since = std::mem::replace(&mut looked_at, Instant::now()).elapsed();
         if let Some(p) = &now {
-            let same = playing.as_ref().is_some_and(|before| before.exe == p.exe && before.application_id == p.application_id);
+            let same = playing.as_ref().is_some_and(|before| before.application_id == p.application_id && (p.application_id.is_some() || before.exe == p.exe));
             let time = if same && since < SCAN_EVERY * 3 { since } else { Duration::ZERO };
             lock(times).played(p, time, chrono::Local::now());
         }
@@ -1061,17 +1145,76 @@ mod tests {
         assert!(Catalog::from_discord(b"{\"not\": \"a list\"}").is_err());
     }
 
-    /// A list file from before it named its systems holds this system's own
-    /// executables only: still read on Windows and macOS, but not on Linux,
-    /// where the Windows ones are wanted too (so it's downloaded again, with
-    /// no ETag). A file for other systems reads as nothing anywhere.
+    /// A list without Steam numbers must be downloaded again without its ETag.
     #[test]
-    fn an_older_list_file_is_downloaded_again_on_linux() {
-        let older = "RustCord detectable games\t\"abc\"\t1700000000\n1\tSolo Game\tsolo\n";
-        assert_eq!(Catalog::from_tsv(older.into()).is_none(), cfg!(target_os = "linux"));
-        assert!(Catalog::from_tsv("RustCord detectable games\t\"abc\"\t1700000000\tnintendo\n".into()).is_none());
-        let tsv = Catalog::default().to_tsv(None, 1_700_000_000);
-        assert!(tsv.starts_with(&format!("RustCord detectable games\t\t1700000000\t{}\n", SYSTEMS.join(","))), "{tsv}");
+    fn an_older_list_file_is_downloaded_again() {
+        let older = format!("RustCord detectable games\t\"abc\"\t1700000000\t{}\n1\tSolo Game\tsolo\n", SYSTEMS.join(","));
+        assert!(Catalog::from_tsv(older).is_none());
+        assert!(Catalog::from_tsv(format!("{LIST_HEADER}\t\"abc\"\t1700000000\tnintendo\n")).is_none());
+    }
+
+    #[test]
+    fn steam_numbers_survive_the_cache_without_an_executable() {
+        let json = br#"[
+            {"id":"1","name":"Dota 2","third_party_skus":[{"distributor":"steam","id":"570"},{"distributor":"steam","sku":"571"},{"distributor":"xbox","id":"123"}]},
+            {"id":"2","name":"Steamworks Common Redistributables","third_party_skus":[{"distributor":"steam","id":"228980"}]},
+            {"id":"3","name":"Game Soundtrack","third_party_skus":[{"distributor":"steam","id":"222"}]},
+            {"id":"4","name":"Proton Experimental","third_party_skus":[{"distributor":"steam","id":"333"}]},
+            {"id":"5","name":"Other","third_party_skus":[{"distributor":"steam","id":"bad"}]}
+        ]"#;
+        let list = Catalog::from_discord(json).unwrap();
+        let (catalog, _, _) = Catalog::from_tsv(list.to_tsv(None, 1)).unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog.steam, list.steam);
+        assert_eq!(catalog.by_steam(570), Some(("1", "Dota 2")));
+        assert_eq!(catalog.by_steam(571), catalog.by_steam(570));
+        for id in [0, 123, 222, 333, 228980] { assert_eq!(catalog.by_steam(id), None); }
+        let game = scan(&[], &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        assert_eq!(game.application_id.as_deref(), Some("1"));
+        assert_eq!(game.pid, u32::MAX);
+        assert_eq!(scan(&[], &catalog, &[], Some(&game), |_| true, None), None);
+        let off = Registered { application_id: Some("1".into()), off: true, ..Default::default() };
+        assert_eq!(scan(&[], &catalog, &[off], Some(&game), |_| true, Some((570, None))), None);
+    }
+
+    #[test]
+    fn steam_and_the_program_are_one_game() {
+        let json = br#"[{"id":"1","name":"Dota 2","third_party_skus":[{"distributor":"steam","id":"570"}],
+            "executables":[{"os":"win32","name":"dota2"},{"os":"linux","name":"dota2"},{"os":"darwin","name":"dota2"}]}]"#;
+        let list = Catalog::from_discord(json).unwrap();
+        let (catalog, _, _) = Catalog::from_tsv(list.to_tsv(None, 1)).unwrap();
+        let process = |name: &str| Process { wine: false, name: name.into(), path: None, pid: 42 };
+        let programs = [process("dota2")];
+        let mut first = scan(&[], &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        first.since_ms = 7;
+        let both = scan(&programs, &catalog, &[], Some(&first), |_| true, Some((570, None))).unwrap();
+        assert_eq!(both.activity(), first.activity());
+        assert_eq!((both.pid, both.exe.as_str()), (42, "dota2"));
+        assert_eq!(scan(&programs, &catalog, &[], Some(&both), |_| true, None), Some(both.clone()));
+        let renamed = [process("other")];
+        let by_pid = scan(&renamed, &catalog, &[], Some(&both), |_| true, Some((570, renamed.first()))).unwrap();
+        assert_eq!(by_pid.activity(), first.activity());
+        assert_eq!(by_pid.exe, "other");
+        // Known by its number alone, among other programs from Steam's library.
+        let library = std::env::temp_dir().join(format!("rustcord-steam-{}", std::process::id()));
+        std::fs::create_dir_all(library.join("SteamApps")).unwrap();
+        for (app, folder) in [(431960, "wallpaper_engine"), (570, "Dota 2 Beta")] {
+            let note = format!(r#""AppState" {{ "appid" "{app}" "name" "Something" "installdir" "{folder}" "InstalledDepots" {{ }} }}"#);
+            std::fs::write(library.join(format!("SteamApps/appmanifest_{app}.acf")), note).unwrap();
+        }
+        let at = |pid: u32, name: &str, path: &str| Process { wine: false, name: name.into(), path: Some(library.join("SteamApps/common").join(path).to_string_lossy().into_owned()), pid };
+        let programs = [
+            at(41, "wallpaper64.exe", "wallpaper_engine/wallpaper64.exe"),
+            at(43, "game.exe", "dota 2 beta/game.exe"),
+        ];
+        let found = scan(&programs, &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        let alone = scan(&programs[..1], &catalog, &[], None, |_| true, Some((570, None))).unwrap();
+        let _ = std::fs::remove_dir_all(&library);
+        assert_eq!((found.exe.as_str(), found.exe_path.as_str(), found.pid), ("game.exe", "dota 2 beta/game.exe", 43));
+        assert_eq!((alone.exe.as_str(), alone.pid), ("steam://run/570", u32::MAX));
+        assert!(!steam_games::client(&programs, |_| true));
+        assert!(!steam_games::client(&[process("steam.exe")], |_| false));
+        assert!(steam_games::client(&[process("steam_osx")], |_| true));
     }
 
     /// A process of Wine's loader is the Windows program first on its
@@ -1137,9 +1280,9 @@ mod tests {
         let tsv = Catalog::from_discord(json).unwrap().to_tsv(None, 1);
         let (catalog, _, _) = Catalog::from_tsv(tsv).unwrap();
         let process = |wine| Process { wine, name: "game.exe".into(), path: None, pid: 1 };
-        let first = scan(&[process(true)], &catalog, &[], None, |_| true).unwrap();
+        let first = scan(&[process(true)], &catalog, &[], None, |_| true, None).unwrap();
         assert_eq!(first.name, "Wine");
-        assert_eq!(scan(&[process(false)], &catalog, &[], Some(&first), |_| true).unwrap().name, "Native");
+        assert_eq!(scan(&[process(false)], &catalog, &[], Some(&first), |_| true, None).unwrap().name, "Native");
     }
 
     /// A service that shares a listed game's file name (Intel's `LMS.exe`
@@ -1150,8 +1293,8 @@ mod tests {
         let catalog = Catalog::from_discord(json).unwrap();
         let process = |pid| Process { wine: false, name: "lms.exe".into(), path: None, pid };
         let users = |pid| pid != 7;
-        assert_eq!(scan(&[process(7)], &catalog, &[], None, users), None);
-        assert_eq!(scan(&[process(7), process(8)], &catalog, &[], None, users).map(|p| p.pid), Some(8));
+        assert_eq!(scan(&[process(7)], &catalog, &[], None, users, None), None);
+        assert_eq!(scan(&[process(7), process(8)], &catalog, &[], None, users, None).map(|p| p.pid), Some(8));
     }
 
     #[test]

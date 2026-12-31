@@ -87,6 +87,7 @@ impl Popups {
         swap(&mut a.focus_composer, &mut b.focus_composer);
         swap(&mut a.ime_channel, &mut b.ime_channel);
         swap(&mut a.blurred, &mut b.blurred);
+        swap(&mut a.keys_free, &mut b.keys_free);
         swap(&mut a.mention_dismissed, &mut b.mention_dismissed);
         swap(&mut a.mention_pick, &mut b.mention_pick);
         swap(&mut a.mention_nav, &mut b.mention_nav);
@@ -161,6 +162,71 @@ impl RustCord {
         }
     }
 
+    pub(super) fn pop_stream(&mut self, user: Id) {
+        let Some(channel) = self.voice.as_ref().map(|v| v.channel) else { return };
+        if self.watch_is_fullscreen(user) {
+            self.toggle_watch_fullscreen(user);
+        }
+        if self.focused_watch().is_some_and(|w| w.streamer == user) {
+            if let Some(other) = self.watching.iter().find(|w| w.streamer != user).map(|w| w.streamer) {
+                self.focus_stream(Some(other));
+            } else {
+                self.focus_stream(None);
+            }
+        }
+        self.golive_ui.stream_window = Some((channel, user));
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// The watch owns the decoder and audio. Closing this window only drops
+    /// its view of the texture, so the stream keeps playing in the call.
+    pub(crate) fn stream_popout_ui(&mut self, ctx: &Context) {
+        let Some((channel, user)) = self.golive_ui.stream_window else { return };
+        let own = self.store.me_id() == Some(user);
+        let active = if own {
+            self.go_live.as_ref().is_some_and(|g| g.channel == channel)
+        } else {
+            self.watching.iter().any(|w| w.streamer == user && w.channel == channel)
+        };
+        if !active || self.screen != Screen::Main {
+            self.golive_ui.stream_window = None;
+            return;
+        }
+        let name = self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()).unwrap_or_else(|| self.store.channel_name(channel));
+        let mut builder = egui::ViewportBuilder::default().with_title(format!("{name} - RustCord")).with_decorations(true)
+            .with_resizable(true).with_always_on_top().with_inner_size([800.0, 450.0]).with_min_inner_size([160.0, 90.0]);
+        builder.position = crate::window_place::test_place(ctx);
+        #[cfg(target_os = "linux")]
+        {
+            builder = builder.with_icon(self.prefs.app_icon.window_icon());
+        }
+        let mut keep = false;
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("stream_popout"), builder, |ctx, class| {
+            if class != egui::ViewportClass::Immediate || ctx.input(|i| i.viewport().close_requested()) {
+                return;
+            }
+            keep = true;
+            let tex = if own {
+                self.own_stream_texture(ctx)
+            } else {
+                self.refresh_frames(ctx);
+                self.stream_shown_at(ctx, user, ctx.screen_rect().size());
+                self.watching.iter().find(|w| w.streamer == user).and_then(|w| w.frame.drawn(ctx))
+            };
+            egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::BLACK)).show(ctx, |ui| {
+                let Some(tex) = tex else { return };
+                let (zoom, cover) = self.watch_view(user).unwrap_or((1.0, false));
+                let size = tex.size_vec2();
+                let (video, uv) = crate::golive::stream_view(ui.max_rect(), size.x, size.y, cover, zoom, egui::Vec2::ZERO);
+                egui::Image::new((tex.id(), video.size())).uv(uv).paint_at(ui, video);
+            });
+        });
+        if !keep {
+            self.golive_ui.stream_window = None;
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn call_popout_ui(&mut self, ctx: &Context) {
         let Some(mut window) = self.call_popout.take() else { return };
         let channel = window.channel;
@@ -178,6 +244,7 @@ impl RustCord {
             if let Some([x, y, w, h]) = window.initial {
                 builder = builder.with_position([x, y]).with_inner_size([w, h]);
             }
+            builder.position = crate::window_place::test_place(ctx).or(builder.position);
             ctx.show_viewport_immediate(viewport(), builder, |ctx, class| {
                 if class != egui::ViewportClass::Immediate || ctx.input(|i| i.viewport().close_requested()) {
                     return;

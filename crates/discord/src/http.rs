@@ -11,6 +11,7 @@ use crate::{guard, reqlog};
 use anyhow::{anyhow, Result};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use wreq::cookie::{CookieStore, Jar};
@@ -115,7 +116,7 @@ pub struct Http {
     base: std::sync::Arc<str>,
     /// Talks to discord.com with the web client's headers, over the
     /// browser's TLS handshake (see [`discord_client`]).
-    client: wreq::Client,
+    line: Arc<Line>,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: reqwest::Client,
     /// The login token, shared by every copy of this client: when Discord
@@ -808,11 +809,11 @@ fn too_soon(wait: Duration) -> (u16, Value) {
     (held.status, json!({ "message": held.message, "retry_after": wait.as_secs_f64() }))
 }
 
-/// How many requests are out to discord.com at the same time: over HTTP/1.1
+/// How many requests are out to discord.com at the same time. Over HTTP/1.1
 /// each has a connection of its own until its answer is here, and a browser
-/// opens six to one site at most. (Over HTTP/2 they share one, and it takes a
-/// hundred.)
-const AT_ONCE: usize = if cfg!(target_os = "macos") { 100 } else { 6 };
+/// opens six to one site at most. Over HTTP/2 they share one, which would take
+/// a hundred; but dozens at once are a script's, and six are plenty.
+const AT_ONCE: usize = 6;
 static CONNECTIONS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(AT_ONCE);
 /// [`Http::logout`]'s route.
 const LOGOUT: &str = "POST/auth/logout";
@@ -964,16 +965,11 @@ fn discord_headers() -> reqwest::header::HeaderMap {
     put("sec-fetch-dest", "empty".into());
     put("sec-fetch-mode", "cors".into());
     put("sec-fetch-site", "same-origin".into());
-    // (Over HTTP/1.1, see [`discord_client`]. A browser's `Priority` goes
-    // with HTTP/2 only.)
-    if !cfg!(target_os = "macos") {
-        put("connection", "keep-alive".into());
-    }
     h
 }
 
-/// Log, once per run, which HTTP version Discord's API answers over (HTTP/1.1
-/// on Windows and Linux, see [`discord_client`]; HTTP/2 on macOS).
+/// Log, once per run, which HTTP version Discord's API answers over (see
+/// [`Line`]).
 fn note_http_version(version: reqwest::Version) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -987,15 +983,20 @@ fn sends_origin(method: &Method) -> bool {
     *method != Method::GET && *method != Method::HEAD
 }
 
-/// A request on `client` with `headers` (the identity's, and whatever the
-/// caller adds), the user agent and, for a write, the origin.
-fn identified(client: &wreq::Client, method: Method, url: &str, headers: reqwest::header::HeaderMap) -> wreq::RequestBuilder {
+/// A request on a [`Line`] with `headers` (the identity's, and whatever the
+/// caller adds), the user agent, for a write the origin, and what a browser
+/// says about the connection or the request's urgency.
+fn identified((client, wire): &On, method: Method, url: &str, headers: reqwest::header::HeaderMap) -> wreq::RequestBuilder {
     let origin = sends_origin(&method);
-    let req = client.request(method, url).headers(headers).header("user-agent", crate::fingerprint::user_agent());
+    let mut req = client.request(method, url).headers(headers).header("user-agent", crate::fingerprint::user_agent());
     if origin {
-        req.header("origin", "https://discord.com")
-    } else {
-        req
+        req = req.header("origin", "https://discord.com");
+    }
+    // (On macOS RustCord says it is Safari, which writes these differently.)
+    match wire {
+        _ if cfg!(target_os = "macos") => req,
+        Wire::Http1 => req.header("connection", "keep-alive"),
+        Wire::Http2 => req.header("priority", "u=1, i"),
     }
 }
 
@@ -1035,16 +1036,92 @@ fn referer(page: &str) -> String {
     format!("https://discord.com{}", if page.is_empty() { "/channels/@me" } else { page })
 }
 
-/// The connection to discord.com: one for the whole run, as a browser tab
-/// has one. Every session's requests and the login page's (see
-/// [`page_request`]) go out on it, and with its cookies, which it keeps the
-/// way a browser does for the site (see [`Cookies`]). So the login Discord
-/// hands out and the client that uses it are one and the same (#153). The
-/// headers are added to each request, because the identity is only complete
-/// once the login page has said what it reports.
-pub(crate) fn discord_client() -> wreq::Client {
-    static CLIENT: OnceLock<wreq::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| browser_client().cookie_provider(COOKIES.clone()).build().expect("failed to build HTTP client")).clone()
+/// The HTTP version of a request to discord.com. What differs between the two
+/// is written differently as well.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wire {
+    Http1,
+    Http2,
+}
+
+/// What a request goes out on, and how it is written there.
+pub(crate) type On = (wreq::Client, Wire);
+
+/// The connection to discord.com: over HTTP/2, as every browser's is, until
+/// Discord's edge turns that away; from then on over HTTP/1.1.
+///
+/// Cloudflare in front of Discord answered 403 "internal network error" (code
+/// 40333) to everything over HTTP/2 from 2026-12-23 on, because the handshake
+/// was one no current browser makes, and served the same handshake over
+/// HTTP/1.1. It is a current one again (see `fingerprint::browser_emulation`),
+/// but if that is refused one day too, RustCord goes on working.
+pub(crate) struct Line {
+    make: fn(Wire) -> wreq::Client,
+    http2: wreq::Client,
+    http1: OnceLock<wreq::Client>,
+    /// HTTP/2 is turned away and HTTP/1.1 isn't.
+    over_http1: AtomicBool,
+    /// When a request was last turned away over both.
+    over_neither: std::sync::Mutex<Option<Instant>>,
+}
+
+impl Line {
+    fn new(make: fn(Wire) -> wreq::Client) -> Self {
+        Self { make, http2: make(Wire::Http2), http1: OnceLock::new(), over_http1: AtomicBool::new(false), over_neither: Default::default() }
+    }
+
+    fn http1(&self) -> On {
+        (self.http1.get_or_init(|| (self.make)(Wire::Http1)).clone(), Wire::Http1)
+    }
+
+    /// What the next request goes out on.
+    pub(crate) fn now(&self) -> On {
+        if self.over_http1.load(Relaxed) {
+            self.http1()
+        } else {
+            (self.http2.clone(), Wire::Http2)
+        }
+    }
+
+    /// Looks at the answer to a request sent on `wire`. If the edge turned it
+    /// away over HTTP/2, before Discord saw it, this is what to send it on
+    /// again. Only when that brings a better answer does everything else
+    /// follow: a request can be turned away for what is in it, and HTTP/1.1
+    /// is what no browser speaks to discord.com.
+    pub(crate) fn turned_away(&self, wire: Wire, status: StatusCode, answer: &str) -> Option<On> {
+        const INTERNAL_NETWORK_ERROR: u64 = 40333;
+        /// How long after both were turned away HTTP/2 is all that is tried.
+        const PAUSE: Duration = Duration::from_secs(600);
+        // (Nearly always.)
+        if self.over_http1.load(Relaxed) && wire == Wire::Http1 || wire == Wire::Http2 && status != StatusCode::FORBIDDEN {
+            return None;
+        }
+        let said = serde_json::from_str::<Value>(answer).ok();
+        // (Discord's own refusals are JSON with another code.)
+        let edges = status == StatusCode::FORBIDDEN && !answer.is_empty() && said.as_ref().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR);
+        let mut over_neither = self.over_neither.lock().unwrap_or_else(|e| e.into_inner());
+        match wire {
+            Wire::Http2 if edges && over_neither.is_none_or(|at| at.elapsed() > PAUSE) => return Some(self.http1()),
+            Wire::Http1 if edges => *over_neither = Some(Instant::now()),
+            Wire::Http1 if (status.is_success() || said.is_some()) && !self.over_http1.swap(true, Relaxed) => {
+                log::warn!("http: Discord's edge turns HTTP/2 away; using HTTP/1.1 until RustCord is started again");
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+/// The line to discord.com: one for the whole run, as a browser tab has one.
+/// Every session's requests and the login page's (see [`page_request`]) go
+/// out on it, and with its cookies, which it keeps the way a browser does for
+/// the site (see [`Cookies`]). So the login Discord hands out and the client
+/// that uses it are one and the same (#153). The headers are added to each
+/// request, because the identity is only complete once the login page has
+/// said what it reports.
+pub(crate) fn discord_line() -> &'static Arc<Line> {
+    static LINE: LazyLock<Arc<Line>> = LazyLock::new(|| Arc::new(Line::new(|wire| browser_client(wire).cookie_provider(COOKIES.clone()).build().expect("failed to build HTTP client"))));
+    &LINE
 }
 
 static COOKIES: LazyLock<Arc<Cookies>> = LazyLock::new(Default::default);
@@ -1095,22 +1172,24 @@ pub fn keep_cookies(kept: &str, keep: fn(String)) {
 }
 
 /// A client that connects and writes its requests as the browser does.
-fn browser_client() -> wreq::ClientBuilder {
-    let builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation());
-    // Since 2026-12-23 Cloudflare in front of Discord answers 403 "internal
-    // network error" (code 40333) to every request over HTTP/2 from the Chrome
-    // profile, whatever its headers. The same handshake over HTTP/1.1 is
-    // served, as is Safari's over HTTP/2. There the headers' order and
-    // spelling show, so they are the browser's too.
-    let builder = if cfg!(target_os = "macos") {
-        builder
-    } else {
-        builder.http1_only().orig_headers(crate::fingerprint::header_order(&crate::fingerprint::REQUEST_HEADER_ORDER))
-    };
+fn browser_client(wire: Wire) -> wreq::ClientBuilder {
+    let mut builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(wire));
+    // (Safari's order isn't known.)
+    if !cfg!(target_os = "macos") {
+        builder = builder.orig_headers(crate::fingerprint::header_order(&crate::fingerprint::REQUEST_HEADER_ORDER));
+    }
+    if wire == Wire::Http1 {
+        builder = builder.http1_only();
+    }
+    if let Some(store) = crate::trust::store() {
+        builder = builder.tls_cert_store(store);
+    }
     builder
         // (As before: a request that is redirected isn't followed.)
         .redirect(wreq::redirect::Policy::none())
         .timeout(Duration::from_secs(30))
+        // An unused connection stays open for as long as Chrome keeps one.
+        .pool_idle_timeout(Duration::from_secs(300))
 }
 
 /// A request Discord's login page makes to Discord's API (RustCord's login
@@ -1305,21 +1384,32 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
     if req.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("authorization")) {
         return Err(anyhow!("the page sent a login of its own"));
     }
-    let path = url.path().to_string();
     let _connection = connection().await;
-    let mut trace = Sent::start(&method, &path_shape(&path), Duration::ZERO);
+    let mut on = discord_line().now();
+    loop {
+        let answer = page_request_once(req, &method, &url, &on).await?;
+        match StatusCode::from_u16(answer.status).ok().and_then(|status| discord_line().turned_away(on.1, status, &answer.body)) {
+            Some(other) => on = other,
+            None => return Ok(answer),
+        }
+    }
+}
+
+async fn page_request_once(req: &PageRequest, method: &Method, url: &reqwest::Url, on: &On) -> Result<PageAnswer> {
+    let path = url.path();
+    let mut trace = Sent::start(method, &path_shape(path), Duration::ZERO);
     let started = Instant::now();
-    let builder = identified(&discord_client(), method.clone(), url.as_str(), page_headers(req, discord_headers()));
+    let builder = identified(on, method.clone(), url.as_str(), page_headers(req, discord_headers()));
     let builder = match req.body.as_ref().filter(|body| !body.is_empty()) {
         Some(body) => builder.body(body.clone()),
-        None => bodyless(builder, &method),
+        None => bodyless(builder, method),
     };
     let resp = match builder.send().await {
         Ok(r) => r,
         Err(e) => {
             let e = api_error(e);
             Sent::done(&mut trace, None, 0, Some(e.clone()));
-            log::info!("login page: {method} {} couldn't reach Discord ({e})", path_shape(&path));
+            log::info!("login page: {method} {} couldn't reach Discord ({e})", path_shape(path));
             return Err(anyhow!("couldn't reach Discord ({e})"));
         }
     };
@@ -1346,11 +1436,11 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
             Err(e) => api_error(e),
         };
         Sent::done(&mut trace, Some(status.as_u16()), bytes.len(), Some(problem.clone()));
-        log::info!("login page: {method} {}: couldn't read Discord's answer ({problem})", path_shape(&path));
+        log::info!("login page: {method} {}: couldn't read Discord's answer ({problem})", path_shape(path));
         return Err(anyhow!("couldn't read Discord's answer ({problem})"));
     }
     Sent::done(&mut trace, Some(status.as_u16()), bytes.len(), None);
-    log::info!("login page: {method} {} answered {} ({} ms)", path_shape(&path), status.as_u16(), started.elapsed().as_millis());
+    log::info!("login page: {method} {} answered {} ({} ms)", path_shape(path), status.as_u16(), started.elapsed().as_millis());
     let (body, base64) = match String::from_utf8(bytes) {
         Ok(text) => (text, false),
         Err(e) => {
@@ -1363,21 +1453,20 @@ pub async fn page_request(req: &PageRequest) -> Result<PageAnswer> {
 
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        let client = discord_client();
-        let plain = reqwest::Client::builder()
+        let plain = crate::trust::client()
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())
             .build()
             .expect("failed to build HTTP client");
-        Self { base: API_BASE.into(), client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), limits: Default::default(), spotify: Default::default() }
+        Self { base: API_BASE.into(), line: discord_line().clone(), plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), limits: Default::default(), spotify: Default::default() }
     }
 
     /// A client of a Discord on this PC.
     #[cfg(test)]
     pub(crate) fn at(base: String, token: &str) -> Self {
-        let client = browser_client().no_proxy().build().unwrap();
-        Self { base: base.into(), client, ..Self::new(Some(token.into())) }
+        let line = Line::new(|wire| browser_client(wire).no_proxy().build().unwrap());
+        Self { base: base.into(), line: Arc::new(line), ..Self::new(Some(token.into())) }
     }
 
     /// The client of a session whose gateway is about to connect. As on
@@ -1500,8 +1589,8 @@ impl Http {
 
     /// A request to Discord's API, with the web client's headers and those a
     /// browser adds for it.
-    fn discord_request(&self, method: Method, url: &str) -> wreq::RequestBuilder {
-        identified(&self.client, method, url, discord_headers())
+    fn discord_request(&self, on: &On, method: Method, url: &str) -> wreq::RequestBuilder {
+        identified(on, method, url, discord_headers())
     }
 
     pub async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
@@ -1535,13 +1624,14 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let mut unreached = 0;
+        let mut on = self.line.now();
         for attempt in 0..5 {
             let waiting = Instant::now();
             let connection = turn(&self.limits, &route).await?;
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(method, path, held + waiting.elapsed());
             held = Duration::ZERO;
-            let mut req = self.discord_request(method.clone(), &url);
+            let mut req = self.discord_request(&on, method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -1582,6 +1672,7 @@ impl Http {
             self.limits.update(&route, resp.headers());
             if status == StatusCode::NO_CONTENT {
                 Sent::done(&mut trace, Some(204), 0, None);
+                self.line.turned_away(on.1, status, "");
                 return Ok(Value::Null);
             }
 
@@ -1594,6 +1685,10 @@ impl Http {
                 }
             };
             Sent::done(&mut trace, Some(status.as_u16()), text.len(), None);
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
+                continue;
+            }
             if !status.is_success() {
                 let refusal = ApiError::refusal(status, text);
                 if status == StatusCode::UNAUTHORIZED && Wanted::read(401, &refusal.answer).is_none() {
@@ -1631,6 +1726,7 @@ impl Http {
         use wreq::multipart::{Form, Part};
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(&Method::POST, path);
+        let mut on = self.line.now();
         for _ in 0..3 {
             let waiting = Instant::now();
             let _connection = turn(&self.limits, &route).await?;
@@ -1642,7 +1738,7 @@ impl Http {
             let (name, bytes, mime) = file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
             let (token, live) = self.authorization()?;
-            let mut req = self.discord_request(Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
+            let mut req = self.discord_request(&on, Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -1653,6 +1749,10 @@ impl Http {
                 Some(answer) => answer,
                 None => continue,
             };
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
+                continue;
+            }
             if !status.is_success() {
                 let refusal = ApiError::refusal(status, text);
                 if is_dead_login(status, refusal.code) {
@@ -1704,30 +1804,36 @@ impl Http {
 
     async fn send_raw_once(&self, Request { method, path, body }: &Request, extra: &[(&'static str, String)]) -> Result<(u16, Value)> {
         let (token, live) = self.authorization()?;
-        let mut req = self.discord_request(method.clone(), &format!("{}{path}", self.base));
-        if let Some(token) = &token {
-            req = req.header("Authorization", token);
-        }
-        for (name, value) in extra {
-            req = req.header(*name, value);
-        }
-        let req = with_body(req, method, body.as_ref());
+        let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let _connection = connection().await;
-        let stopped = self.limits.stopped(&route);
-        if !stopped.is_zero() {
-            return Ok(too_soon(stopped));
-        }
-        let mut trace = Sent::start(method, path, Duration::ZERO);
-        match answer(&self.limits, req, &route, &mut trace).await? {
-            Some((status, text)) => {
-                let body = serde_json::from_str(&text).unwrap_or(Value::Null);
-                if is_dead_login(status, body["code"].as_u64()) {
-                    self.refused_with(token.as_deref(), live);
-                }
-                Ok((status.as_u16(), body))
+        let mut on = self.line.now();
+        loop {
+            let mut req = self.discord_request(&on, method.clone(), &url);
+            if let Some(token) = &token {
+                req = req.header("Authorization", token);
             }
-            None => Ok(too_soon(self.limits.held(&route))),
+            for (name, value) in extra {
+                req = req.header(*name, value);
+            }
+            let req = with_body(req, method, body.as_ref());
+            let stopped = self.limits.stopped(&route);
+            if !stopped.is_zero() {
+                return Ok(too_soon(stopped));
+            }
+            let mut trace = Sent::start(method, path, Duration::ZERO);
+            let Some((status, text)) = answer(&self.limits, req, &route, &mut trace).await? else {
+                return Ok(too_soon(self.limits.held(&route)));
+            };
+            if let Some(other) = self.line.turned_away(on.1, status, &text) {
+                on = other;
+                continue;
+            }
+            let body = serde_json::from_str(&text).unwrap_or(Value::Null);
+            if is_dead_login(status, body["code"].as_u64()) {
+                self.refused_with(token.as_deref(), live);
+            }
+            return Ok((status.as_u16(), body));
         }
     }
 
@@ -2100,28 +2206,13 @@ impl Http {
     // ---- Quests, Shop, Nitro ------------------------------------------------
 
     pub async fn quests(&self) -> Result<crate::commerce::QuestList> {
-        let v = self.request(Method::GET, "/quests/@me", None).await?;
-        Ok(serde_json::from_value(v)?)
+        Ok(crate::commerce::QuestList::read(self.request(Method::GET, "/quests/@me", None).await?))
     }
 
     /// Your Orbs (Discord's quest currency).
     pub async fn orb_balance(&self) -> Result<u64> {
         let v = self.request(Method::GET, "/users/@me/virtual-currency/balance", None).await?;
         Ok(v["balance"].as_u64().unwrap_or(0))
-    }
-
-    /// "Accept Quest", as from the desktop Quests page.
-    pub async fn enroll_quest(&self, quest: Id, traffic_sealed: Option<&str>) -> Result<()> {
-        let body = json!({
-            "location": 11,
-            "is_targeted": false,
-            "metadata_raw": null,
-            "metadata_sealed": null,
-            "traffic_metadata_raw": null,
-            "traffic_metadata_sealed": traffic_sealed,
-        });
-        self.request(Method::POST, &format!("/quests/{quest}/enroll"), Some(body)).await?;
-        Ok(())
     }
 
     /// The collectibles Shop's home tab (featured categories and products).
@@ -2733,11 +2824,11 @@ mod tests {
             }
             seen
         });
-        let client = browser_client().no_proxy().build().unwrap();
+        let on = (browser_client(Wire::Http1).no_proxy().build().unwrap(), Wire::Http1);
         // (One copy for all: a test beside this one changes the time zone.)
         let mut headers = discord_headers();
         headers.insert("x-discord-timezone", "Etc/UTC".parse().unwrap());
-        let start = |method| identified(&client, method, &url, headers.clone()).header("Authorization", "TOKEN");
+        let start = |method| identified(&on, method, &url, headers.clone()).header("Authorization", "TOKEN");
         let send = |req: wreq::RequestBuilder, method: Method, body: Option<Value>| with_body(req, &method, body.as_ref()).send();
         send(start(Method::GET), Method::GET, None).await.unwrap();
         // Typing, a reaction taken back, a message, and everything a request
@@ -2765,10 +2856,153 @@ mod tests {
         assert_eq!(names(1), with(&["Content-Length", "Origin"]));
         assert_eq!(names(2), with(&["Origin"]));
         assert_eq!(names(3), with(&["Content-Length", "X-Context-Properties", "Content-Type", "Origin"]));
-        assert_eq!(names(4), REQUEST_HEADER_ORDER);
+        // (`Priority` is HTTP/2's.)
+        assert_eq!(names(4), REQUEST_HEADER_ORDER[..31]);
         assert_eq!((value(0, "Connection"), value(0, "Authorization")), (Some("keep-alive"), Some("TOKEN")));
         assert_eq!((value(1, "Content-Length"), value(3, "Content-Length")), (Some("0"), Some("16")));
         assert_eq!((value(3, "Content-Type"), value(3, "Origin")), (Some("application/json"), Some("https://discord.com")));
+    }
+
+    /// Over HTTP/2 the order is the same, without what only HTTP/1.1 has;
+    /// every cookie is a header of its own, and the urgency comes last.
+    /// (As recorded from Chromium 159 on 2026-12-31.)
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn over_http2_requests_are_written_as_a_browser_writes_them() {
+        use crate::fingerprint::{page_load, REQUEST_HEADER_ORDER};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = format!("http://{}", listener.local_addr().unwrap());
+        let server = async {
+            let mut on = http2::server::handshake(listener.accept().await.unwrap().0).await.unwrap();
+            let mut seen = Vec::new();
+            while seen.len() < 5 {
+                let (request, mut answer) = on.accept().await.unwrap().unwrap();
+                seen.push(request.headers().iter().map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_string())).collect::<Vec<_>>());
+                let done = http::Response::builder().status(204).header("set-cookie", "a=1; Path=/").header("set-cookie", "b=2; Path=/");
+                answer.send_response(done.body(()).unwrap(), true).unwrap();
+            }
+            // (Until the last answer is out.)
+            on.graceful_shutdown();
+            while on.accept().await.is_some() {}
+            seen
+        };
+        let on = (browser_client(Wire::Http2).http2_only().no_proxy().cookie_provider(Arc::new(Cookies::default())).build().unwrap(), Wire::Http2);
+        let url = format!("{site}/api/v9/channels/1/messages");
+        let start = |method| identified(&on, method, &url, discord_headers()).header("Authorization", "TOKEN");
+        let asks = async {
+            page_load(&on, &site, None).send().await.unwrap();
+            page_load(&on, &site, Some(&site)).send().await.unwrap();
+            start(Method::GET).send().await.unwrap();
+            with_body(start(Method::POST), &Method::POST, None).send().await.unwrap();
+            let (context, value) = context_header("chat_input");
+            with_body(start(Method::POST).header(context, value), &Method::POST, Some(&json!({ "content": "hi" }))).send().await.unwrap();
+        };
+        let (seen, ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(server, asks) }).await.expect("every request is answered");
+        let names = |i: usize| seen[i].iter().map(|(name, _)| name.as_str()).filter(|name| *name != "x-discord-timezone").collect::<Vec<_>>();
+        let value = |i: usize, name: &str| seen[i].iter().find(|(n, _)| n == name).map(|(_, value)| value.as_str());
+        assert_eq!(names(0), [
+            "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "upgrade-insecure-requests", "user-agent", "accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-user",
+            "sec-fetch-dest", "accept-encoding", "accept-language", "priority",
+        ]);
+        assert_eq!(names(1), [
+            "sec-ch-ua-platform", "user-agent", "sec-ch-ua", "sec-ch-ua-mobile", "accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer", "accept-encoding",
+            "accept-language", "cookie", "cookie",
+        ]);
+        assert_eq!(names(2), [
+            "sec-ch-ua-platform", "authorization", "x-debug-options", "sec-ch-ua", "sec-ch-ua-mobile", "x-super-properties", "x-discord-locale", "user-agent", "accept",
+            "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest", "referer", "accept-encoding", "accept-language", "cookie", "cookie", "priority",
+        ]);
+        assert_eq!((names(3)[0], value(3, "content-length"), value(4, "content-length")), ("content-length", Some("0"), Some("16")));
+        assert_eq!((value(0, "priority"), value(2, "priority"), value(4, "priority")), (Some("u=0, i"), Some("u=1, i"), Some("u=1, i")));
+        let known = REQUEST_HEADER_ORDER.map(str::to_ascii_lowercase);
+        let place = |name: &&str| known.iter().position(|n| n == name).unwrap_or_else(|| panic!("{name} has no place in the order"));
+        for i in 2..5 {
+            assert!(names(i).iter().map(place).is_sorted(), "{:?}", names(i));
+        }
+    }
+
+    /// A connection over HTTP/2 begins with the same frames as Chromium 159's
+    /// (2026-12-31): its settings, how much it takes at once, and a request
+    /// with a priority and the method, host, scheme and path in that order.
+    #[cfg(not(target_os = "macos"))]
+    #[tokio::test]
+    async fn http2_begins_as_in_a_browser() {
+        use tokio::io::AsyncReadExt;
+        let mut begins = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+        begins.extend([0, 0, 24, 4, 0, 0, 0, 0, 0]);
+        for (setting, value) in [(1u16, 65536u32), (2, 0), (4, 6_291_456), (6, 262_144)] {
+            begins.extend(setting.to_be_bytes());
+            begins.extend(value.to_be_bytes());
+        }
+        begins.extend([0, 0, 4, 8, 0, 0, 0, 0, 0]);
+        begins.extend(15_663_105u32.to_be_bytes());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = browser_client(Wire::Http2).http2_only().no_proxy().build().unwrap();
+        let ask = client.get(format!("http://{}/", listener.local_addr().unwrap())).send();
+        let read = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = vec![0; begins.len() + 16];
+            socket.read_exact(&mut bytes).await.unwrap();
+            bytes
+        };
+        let bytes = tokio::select! { bytes = read => bytes, _ = ask => panic!("nobody answered it") };
+        let (start, request) = bytes.split_at(begins.len());
+        assert_eq!(start, begins);
+        // HEADERS, over with this frame, with a priority: after nothing else, alone, as heavy as a request of a page's code.
+        assert_eq!((request[3], request[4], &request[5..9], &request[9..14]), (1, 0x25, &[0, 0, 0, 1][..], &[0x80, 0, 0, 0, 219][..]));
+        assert_eq!(&request[14..16], [0x82, 0x41], "GET, then the host");
+    }
+
+    /// When Discord's edge won't have HTTP/2, what it turned away is asked
+    /// again over HTTP/1.1, and so is everything after it. Discord's own
+    /// refusals change nothing.
+    #[tokio::test]
+    async fn a_refused_connection_makes_way_for_another() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Http::at(format!("http://{}/api/v9", listener.local_addr().unwrap()), "TOKEN");
+        let answer = |status: &str, body: Value| format!("HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{body}");
+        let forbidden = |code: u64| answer("403 Forbidden", json!({ "message": "no", "code": code }));
+        let ask = |n: u8| http.request(Method::GET, if n == 0 { "/a" } else { "/b" }, None);
+        let old = |head: &str| head.to_ascii_lowercase().contains("connection: keep-alive");
+
+        let discords = forbidden(50001);
+        let (refused, head) = tokio::join!(ask(0), answer_one(&listener, &discords));
+        assert_eq!(refused.unwrap_err().downcast_ref::<ApiError>().and_then(|e| e.code), Some(50001));
+        assert_eq!(http.line.now().1, Wire::Http2);
+        assert!(!old(&head));
+
+        let answers = async {
+            let first = answer_one(&listener, &forbidden(40333)).await;
+            (first, answer_one(&listener, &answer("200 OK", json!({ "id": "1" }))).await)
+        };
+        let (taken, (first, second)) = tokio::join!(ask(0), answers);
+        assert_eq!(taken.unwrap()["id"], "1");
+        assert_eq!(http.line.now().1, Wire::Http1);
+        let next = answer("200 OK", json!({}));
+        let (_, third) = tokio::join!(ask(1), answer_one(&listener, &next));
+        if !cfg!(target_os = "macos") {
+            assert_eq!((old(&first), old(&second), old(&third)), (false, true, true));
+        }
+        // A page of Cloudflare's says the same.
+        let new = || Line::new(|wire| browser_client(wire).no_proxy().build().unwrap());
+        let over = |line: &Line, wire, status, text: &str| line.turned_away(wire, status, text).map(|on| on.1);
+        let line = new();
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, ""), None);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::BAD_GATEWAY, "<html>"), None);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1));
+        assert_eq!(over(&line, Wire::Http1, StatusCode::BAD_GATEWAY, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http2, "until HTTP/1.1 is known to be better");
+        assert_eq!(over(&line, Wire::Http1, StatusCode::NOT_FOUND, "{}"), None);
+        assert_eq!(line.now().1, Wire::Http1);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1), "one that was still on its way");
+        assert_eq!(over(&line, Wire::Http1, StatusCode::FORBIDDEN, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http1);
+        // What is turned away over both is turned away for something else.
+        let line = new();
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), Some(Wire::Http1));
+        assert_eq!(over(&line, Wire::Http1, StatusCode::FORBIDDEN, "<html>"), None);
+        assert_eq!(line.now().1, Wire::Http2);
+        assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), None, "not every time");
     }
 
     /// So are the page and the script of it that the build number is looked up in.
@@ -2777,10 +3011,10 @@ mod tests {
     async fn the_page_is_asked_for_as_a_browser_opens_it() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let page = format!("http://{}/app", listener.local_addr().unwrap());
-        let client = browser_client().no_proxy().build().unwrap();
+        let on = (browser_client(Wire::Http1).no_proxy().build().unwrap(), Wire::Http1);
         let mut heads = Vec::new();
         for of in [None, Some(page.as_str())] {
-            let ask = crate::fingerprint::page_load(&client, &page, of).send();
+            let ask = crate::fingerprint::page_load(&on, &page, of).send();
             let (answer, head) = tokio::join!(ask, answer_one(&listener, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"));
             answer.unwrap();
             heads.push(head);
@@ -2799,8 +3033,7 @@ mod tests {
         assert!(heads[1].contains(&format!("Referer: {page}\r\n")));
     }
 
-    /// A browser has six requests at a time out to one site, not dozens.
-    #[cfg(not(target_os = "macos"))]
+    /// A few requests are out to Discord at a time, not dozens.
     #[tokio::test]
     async fn requests_wait_for_a_connection() {
         let limits = Limits::default();
@@ -2853,7 +3086,7 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_says_itself_what_it_holds() {
         let limits = Limits::default();
-        let client = browser_client().no_proxy().build().unwrap();
+        let client = browser_client(Wire::Http1).no_proxy().build().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let refuse = |body: Value| {
@@ -2912,10 +3145,12 @@ mod tests {
     #[tokio::test]
     #[ignore = "asks Discord"]
     async fn discord_takes_the_connection() {
-        let ask = identified(&discord_client(), Method::GET, &format!("{API_BASE}/experiments"), discord_headers());
-        let answer = ask.send().await.unwrap();
-        println!("{:?} {}", answer.version(), answer.status());
-        assert_eq!(answer.status(), StatusCode::OK);
+        for wire in [Wire::Http2, Wire::Http1] {
+            let on = (browser_client(wire).build().unwrap(), wire);
+            let answer = identified(&on, Method::GET, &format!("{API_BASE}/experiments"), discord_headers()).send().await.unwrap();
+            println!("{:?} {}", answer.version(), answer.status());
+            assert_eq!((answer.status(), answer.version() == wreq::Version::HTTP_2), (StatusCode::OK, wire == Wire::Http2));
+        }
     }
 
     /// Requests carry what a browser adds to a page's own API calls, and the
@@ -2932,8 +3167,6 @@ mod tests {
             assert_eq!(get("sec-ch-ua-platform").as_deref(), Some("\"Windows\""));
             assert_eq!(get("sec-ch-ua-mobile").as_deref(), Some("?0"));
             assert!(get("sec-ch-ua").is_some_and(|v| v.contains("\"Google Chrome\";v=\"")));
-            assert_eq!(get("connection").as_deref(), Some("keep-alive"));
-            assert!(get("priority").is_none());
         }
         assert!(sends_origin(&Method::POST) && sends_origin(&Method::PATCH) && sends_origin(&Method::DELETE));
         assert!(!sends_origin(&Method::GET) && !sends_origin(&Method::HEAD));

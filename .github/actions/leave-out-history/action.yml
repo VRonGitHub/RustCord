@@ -1,0 +1,9 @@
+# BoringSSL comes from git (see crates/discord), and Cargo keeps its whole history beside it:
+# 190 MB that pack no smaller, in every one of the stored copies. Building needs none of it.
+name: Leave BoringSSL's history out of the stored build parts
+description: Goes last in a job that stores them
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: rm -rf "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/btls-*/*/btls-sys/deps/boringssl/.git

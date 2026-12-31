@@ -184,6 +184,7 @@ enum Pick {
     Profile,
     Mention,
     Message,
+    Ring(Id),
     AddNote,
     FakeMessage,
     FriendNickname,
@@ -633,6 +634,11 @@ impl RustCord {
         self.context_menu = None;
         self.voice_ui.menu = None;
         self.moderation.menu = Some(Menu { guild, user, pos, thread: None, opened: self.ctx.cumulative_pass_nr(), sub: None });
+    }
+
+    /// A menu of the call's is open: one of its own, someone's, or the soundboard.
+    pub(crate) fn call_menu_open(&self) -> bool {
+        self.voice_ui.menu.is_some() || self.moderation.menu.is_some() || self.soundboard_open()
     }
 
     pub(super) fn thread_member_menu(&mut self, guild: Id, thread: Id, user: User, pos: Pos2) {
@@ -1198,6 +1204,9 @@ impl RustCord {
                 rows.item(ui, None, "Mention", false, Pick::Mention);
                 if !is_me {
                     rows.item(ui, None, "Message", false, Pick::Message);
+                    if let Some((channel, label)) = self.ring_action(uid) {
+                        rows.item(ui, None, label, false, Pick::Ring(channel));
+                    }
                     rows.item(ui, None, "Add Note", false, Pick::AddNote);
                     if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
                         rows.item(ui, None, "Fake Message", false, Pick::FakeMessage);
@@ -1425,6 +1434,7 @@ impl RustCord {
                     self.compose.focus_composer = true;
                 }
             }
+            Pick::Ring(channel) => self.ring_person(channel, uid),
             Pick::Message => self.open_dm_with(uid, String::new()),
             // The full profile holds the note ("Only visible to you").
             Pick::AddNote => self.open_full_profile(user, Some(g)),

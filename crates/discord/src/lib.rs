@@ -14,6 +14,7 @@ pub mod reqlog;
 pub mod settings_proto;
 pub mod shape;
 pub mod spotify;
+pub mod trust;
 
 pub use http::Http;
 pub use model::*;

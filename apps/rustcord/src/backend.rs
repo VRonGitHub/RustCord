@@ -204,8 +204,6 @@ pub enum Command {
     FetchUsrbg,
     /// Quests + Orbs balance.
     FetchQuests,
-    /// Accept a quest (with its sealed traffic metadata), then refresh.
-    EnrollQuest { quest: Id, sealed: Option<String> },
     FetchShop,
     /// Ask the gateway to put you in (or take you out of: `channel` None) a
     /// voice channel: op 4.
@@ -1083,6 +1081,7 @@ fn load_client_identity() {
         Err(e) => log::info!("identity: no WebView2 version ({e}); using the built-in Chrome version"),
     }
     voice::set_user_agent(discord::fingerprint::user_agent());
+    voice::trust(discord::trust::local());
     crate::browser_locale::load();
 
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -1705,19 +1704,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 tokio::spawn(async move {
                     let (quests, orbs) = tokio::join!(http.quests(), http.orb_balance());
                     em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| error_text(&e))));
-                });
-            }
-            Command::EnrollQuest { quest, sealed } => {
-                let (http, em) = (http.clone(), em.clone());
-                tokio::spawn(async move {
-                    match http.enroll_quest(quest, sealed.as_deref()).await {
-                        Ok(()) => {
-                            // (The quest's card shows it's accepted.)
-                            let (quests, orbs) = tokio::join!(http.quests(), http.orb_balance());
-                            em.emit(Event::Quests(quests.map(|q| (q, orbs.ok())).map_err(|e| error_text(&e))));
-                        }
-                        Err(e) => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the quest: {e}", &[("e", &error_text(&e))]))),
-                    }
                 });
             }
             Command::FetchShop => {

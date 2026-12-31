@@ -368,7 +368,7 @@ impl RustCord {
     }
 
     /// The focused camera, or your own stream, big, above a strip of the call's
-    /// tiles (like a watched stream's stage). Double-click for full screen,
+    /// tiles (like a watched stream's stage). Clicks do what `stage_clicked` says,
     /// right-click for their menu. Someone focused without a picture (camera
     /// off, or never on) gets their tile there instead. Returns the rect left
     /// for the tiles: all of `area` with nothing focused.
@@ -420,8 +420,14 @@ impl RustCord {
         let label = egui::Rect::from_min_size(egui::pos2(stage.left() + 8.0, stage.bottom() - 30.0), vec2(g.size().x + 16.0, 22.0));
         p.rect_filled(label, 6.0, Color32::from_black_alpha(170));
         p.galley(egui::pos2(label.left() + 8.0, label.center().y - g.size().y / 2.0), g, Color32::WHITE);
-        if resp.double_clicked() {
-            self.toggle_camera_fullscreen();
+        let staged = if own { crate::golive::Staged::OwnStream } else { crate::golive::Staged::Camera(user) };
+        match self.stage_clicked(&ctx, &resp, staged) {
+            crate::golive::StageClick::Grid => {
+                self.camera.focused = None;
+                self.golive_ui.own_stage = false;
+            }
+            crate::golive::StageClick::FullScreen => self.toggle_camera_fullscreen(),
+            crate::golive::StageClick::Nothing => {}
         }
         if let (true, Some(channel)) = (resp.secondary_clicked(), self.viewport_channel()) {
             let at = resp.interact_pointer_pos().unwrap_or(stage.center());
@@ -435,6 +441,7 @@ impl RustCord {
 
     /// Full screen for the focused camera or your own stream (or back).
     pub fn toggle_camera_fullscreen(&mut self) {
+        self.golive_ui.stage_click = None;
         self.camera.fullscreen = !self.camera.fullscreen && (self.camera.focused.is_some() || self.golive_ui.own_stage);
         self.set_call_fullscreen(self.camera.fullscreen);
     }

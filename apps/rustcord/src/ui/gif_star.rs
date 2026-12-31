@@ -508,6 +508,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.webp?animated=true"));
+        // Issue #659: a still WebP beside a GIF thumbnail: the GIF moves, the WebP may not.
+        e.image = Some(media("https://static.klipy.com/a/still.webp", "https://images-ext-1.discordapp.net/external/i/https/static.klipy.com/a/still.webp", 0));
+        e.thumbnail = Some(media("https://static.klipy.com/a/dance.gif", "https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.gif", 0));
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.gif"));
+        e.image = None;
+        // Already asked for all its frames: no second `animated=true`.
+        e.thumbnail = Some(media("https://static.klipy.com/a/dance.WEBP", "https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.WEBP?animated=true", 0));
+        assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/static.klipy.com/a/dance.WEBP?animated=true"));
         // Tenor's: a GIF file, or a still that never moves.
         e.thumbnail = Some(media("https://media1.tenor.com/m/abcAAAAC/dance.gif", "https://images-ext-1.discordapp.net/external/t/https/media1.tenor.com/m/abcAAAAC/dance.gif", 0));
         assert_eq!(e.gif_url().as_deref(), Some("https://images-ext-1.discordapp.net/external/t/https/media1.tenor.com/m/abcAAAAC/dance.gif"));

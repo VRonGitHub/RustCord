@@ -103,6 +103,10 @@ pub use audio::{call_input_level_db, call_microphone_problem, MicrophoneProblem}
 pub use mic_app::AppAudio;
 pub use ogg_opus::{OPUS_RATE, OggOpus};
 pub use regions::{RegionLatency, RegionServers, rank_regions};
+/// What started RustCord, so that a shared window of it never brings the call: noted at the
+/// start, and handed on to a RustCord that takes over from this one.
+#[cfg(target_os = "windows")]
+pub use screen::{note_what_started_this, tell_successor};
 pub use voice_message::{Recorder as VoiceMessageRecorder, Recording as VoiceMessage, Source as VoiceMessageSource, Status as VoiceMessageStatus};
 pub(crate) use presentation::{PlaybackFrame, Presentation};
 pub use settings::{
@@ -116,6 +120,12 @@ pub use settings::{
 /// discord.com as their origin.
 pub fn set_user_agent(user_agent: String) {
     let _ = transport::USER_AGENT.set(user_agent);
+}
+
+/// The certificate authorities this PC trusts besides the public ones, for the
+/// voice sockets (set once at startup, like the user agent).
+pub fn trust(certificates: &'static [rustls::pki_types::CertificateDer<'static>]) {
+    let _ = transport::TRUSTED.set(certificates);
 }
 
 /// Microphone level (dBFS) above which audio is sent and you show as speaking.
@@ -1182,10 +1192,18 @@ impl StreamHandle {
     pub fn stats(&self) -> StreamStats {
         self.inner.preview.stats.snapshot()
     }
-    /// True once for each time it turned out that what this computer plays can't be recorded,
-    /// so the stream has no sound though it was asked for.
-    pub fn lost_sound(&self) -> bool {
-        self.inner.preview.stats.no_sound.swap(false, Ordering::Relaxed)
+    /// Whether it has turned out that the stream can have no sound, once each time.
+    pub fn without_sound(&self) -> bool {
+        self.inner.preview.stats.sound.take_silent()
+    }
+    /// The shared program (its process ID) that can't be recorded, as long as nobody has said
+    /// whether the viewers are to hear everything this computer plays instead, except the call.
+    pub fn unheard_program(&self) -> Option<u32> {
+        self.inner.preview.stats.sound.question()
+    }
+    /// The answer to that for this program.
+    pub fn share_all_sound(&self, program: u32, everything: bool) {
+        self.inner.preview.stats.sound.answer(program, everything);
     }
 }
 impl Drop for StreamHandle {

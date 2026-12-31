@@ -2,7 +2,7 @@
 //! What a video does so that viewers see as much as the connection allows, as WebRTC does for
 //! Discord's own apps: it gets smaller while there are too few bits for its size, and a still
 //! picture goes out again until it is sharp.
-use super::{SourceId, TEXT_FPS, Settings};
+use super::{TEXT_FPS, Settings};
 use std::time::{Duration, Instant};
 
 /// The sizes a picture is sent in, as shares of its width and height.
@@ -161,7 +161,7 @@ impl Settle {
     }
     /// A picture was encoded: whether it shows something `new`, and what it took.
     pub fn encoded(&mut self, settings: Settings, target: u32, new: bool, bytes: usize, now: Instant) {
-        if matches!(settings.source, SourceId::Camera(_)) {
+        if matches!(settings.source, super::SourceId::Camera(_)) {
             return; // Its pictures never stand still.
         }
         let share = (target / 8 / settings.fps.max(1)) as usize;
@@ -186,6 +186,7 @@ impl Settle {
 
 #[cfg(test)]
 mod tests {
+    use super::super::SourceId;
     use super::*;
 
     fn settings(size: (u32, u32), fps: u32) -> Settings {

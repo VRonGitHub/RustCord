@@ -18,7 +18,7 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
@@ -334,6 +334,32 @@ pub fn runtime_missing() -> bool {
     };
     #[cfg(not(windows))]
     false
+}
+
+/// The web engine that shows Discord's page, where it comes with the system
+/// and gets old with it: WebKit on a Mac ("16614.2.9.1.12", the first two
+/// digits naming its macOS), WebKitGTK on Linux ("2.46.1"). None on Windows,
+/// whose WebView2 updates itself.
+pub fn engine_version() -> Option<&'static str> {
+    static VERSION: OnceLock<Option<String>> = OnceLock::new();
+    VERSION.get_or_init(|| if cfg!(windows) { None } else { wry::webview_version().ok() }).as_deref()
+}
+
+/// The engine's name when it is from before autumn 2023 (Safari 17), if it is:
+/// Discord's page may stay empty in one that old (#774).
+pub fn dated_engine() -> Option<&'static str> {
+    let mac = cfg!(target_os = "macos");
+    engine_version().filter(|v| is_dated(v, mac)).map(|_| if mac { "Safari" } else { "WebKitGTK" })
+}
+
+fn is_dated(version: &str, mac: bool) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    if mac {
+        (1..616).contains(&(major % 1000))
+    } else {
+        major == 2 && minor < 42
+    }
 }
 
 /// Builds a page into `parent`, shown only once it has been made. On Windows,
@@ -698,6 +724,17 @@ impl LoginView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engines_from_before_autumn_2023_are_dated() {
+        // Safari 14.1 and 16.6 on macOS 11, 17.0 on macOS 13, 18.2 on macOS 15.
+        for (version, dated) in [("16611.4.1.1.4", true), ("16615.3.12.11.3", true), ("18616.1.27.111.22", false), ("20620.1.16.11.8", false), ("", false)] {
+            assert_eq!(is_dated(version, true), dated, "{version}");
+        }
+        for (version, dated) in [("2.36.8", true), ("2.42.0", false), ("2.46.1", false), ("", false)] {
+            assert_eq!(is_dated(version, false), dated, "{version}");
+        }
+    }
 
     #[test]
     fn logged_addresses_carry_no_query_or_fragment() {

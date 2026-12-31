@@ -42,6 +42,16 @@ use std::time::{Duration, Instant};
 /// section headers and a 48 px strip at the bottom for the hovered item.
 const W: f32 = 498.0;
 const H: f32 = 486.0;
+
+fn picker_rect(screen: Rect, anchor: Pos2, width: f32) -> Rect {
+    let bounds = screen.shrink(8.0);
+    let right = anchor.x.min(bounds.right()).max(bounds.left() + W.min(bounds.width().max(0.0)));
+    let bottom = (anchor.y - 8.0).min(bounds.bottom()).max(bounds.top() + 280.0_f32.min(bounds.height().max(0.0)));
+    let w = width.max(W).min(right - bounds.left());
+    let h = H.min(bottom - bounds.top());
+    Rect::from_min_max(pos2(right - w, bottom - h), pos2(right, bottom))
+}
+
 /// The reaction picker (emoji only, no tabs).
 pub(super) const REACT_W: f32 = 430.0;
 pub(super) const REACT_H: f32 = 440.0;
@@ -634,12 +644,13 @@ pub(super) fn paint_sticker(ui: &Ui, rect: egui::Rect, id: discord::model::Id, f
     let play = sticker_motion(play, super::sticker_animation(), super::high_performance(), || eframe::pointer_over(ui, rect));
     match sticker_uri(ui.ctx(), id, format, rect.width(), play) {
         Some(uri) => {
-            let img = egui::Image::new(uri).show_loading_spinner(false).maintain_aspect_ratio(true);
+            let img = egui::Image::new(uri).show_loading_spinner(false);
             let img = match tint {
                 Some(c) => img.tint(c),
                 None => img,
             };
-            img.paint_at(ui, rect);
+            // (One that isn't square keeps its shape.)
+            super::paint_contained(ui, rect, img);
         }
         None => {
             ui.painter().rect_filled(rect, 8.0, overlay(0.04));
@@ -1342,9 +1353,8 @@ impl RustCord {
         let frame = ctx.cumulative_pass_nr();
         let focus = frame <= tab_frame + 1;
         let screen = ctx.screen_rect();
-        let w = W.min(screen.width() - 16.0);
-        let h = H.min(anchor.y - screen.top() - 16.0).max(280.0);
-        let pos = pos2(anchor.x - w, anchor.y - h - 8.0);
+        let panel = picker_rect(screen, anchor, self.prefs.expression_picker_width);
+        let (pos, w, h) = (panel.min, panel.width(), panel.height());
         let mut switch = None;
         let area = egui::Area::new(egui::Id::new("expression_picker"))
             .order(Order::Foreground)
@@ -1362,6 +1372,17 @@ impl RustCord {
                         ExpressionTab::Gifs => self.gif_tab(ui, &t, &rects, focus),
                         ExpressionTab::Stickers => self.sticker_tab(ui, &t, &rects, focus),
                         ExpressionTab::Emoji => self.emoji_tab(ui, &t, &rects, focus),
+                    }
+                    let edge = Rect::from_center_size(full.left_center(), vec2(4.0, h));
+                    let grip = ui.interact(edge, ui.id().with("resize"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
+                    if grip.dragged() {
+                        ctx.set_cursor_icon(CursorIcon::ResizeHorizontal);
+                        if let Some(p) = grip.interact_pointer_pos() {
+                            self.prefs.expression_picker_width = picker_rect(screen, anchor, panel.right() - p.x).width().max(W);
+                        }
+                    }
+                    if grip.drag_stopped() {
+                        self.save_prefs();
                     }
                 });
             });
@@ -2236,6 +2257,14 @@ impl RustCord {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawer_fits_between_the_anchor_and_the_window_edge() {
+        let size = |w, h, wanted| picker_rect(Rect::from_min_size(Pos2::ZERO, vec2(w, h)), pos2(w, h), wanted).size();
+        assert_eq!(size(900.0, 600.0, 120.0), vec2(W, H));
+        assert_eq!(size(900.0, 600.0, 1400.0), vec2(884.0, H));
+        assert_eq!(size(340.0, 260.0, 720.0), vec2(324.0, 244.0));
+    }
 
     #[test]
     fn a_tenor_clip_has_a_moving_picture_too() {

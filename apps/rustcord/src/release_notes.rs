@@ -32,24 +32,26 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.65",
-    date: (2026, 12, 30),
+    version: "0.4.66",
+    date: (2026, 12, 31),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Discord's checks, everywhere.", "A captcha or a request to verify it's you now shows for every action, as in Discord's own app."),
-                ("Warnings from Discord.", "RustCord shows when Discord limits your account or a server, or needs something from you."),
-                ("Call timers in the channel list.", "Voice channels with people in them show in green how long the call has been going, whether you're in it or not."),
-                ("Two lists on the RAM Leaderboard.", "One for 10 MB and up, one for any number. Point at a name to see when it was recorded."),
+                ("Quests from start to finish.", "Claim rewards, codes and Orbs in RustCord. The new plugin QuestHelper plays the videos and claims for you."),
+                ("Report to Discord.", "Messages and profiles can be reported from their menus, with Discord's own form."),
+                ("Hebrew and Arabic.", "Right-to-left messages read the right way round, also while you write them."),
             ],
+        },
+        Section {
+            kind: Kind::Improved,
+            changes: &[("Connects like today's browsers.", "That may help against accounts being suspended for no reason, but it isn't proven.")],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Streams that crashed.", "RustCord no longer closes when your graphics card is busy for a moment."),
-                ("Yellow borders.", "Windows 10 no longer draws one around the window or screen you share."),
-                ("Custom invite links.", "Changing your server's link no longer hangs when Discord wants to verify you first."),
+                ("Sound of streams.", "Streams you watch no longer stutter, and sharing a program run as administrator has sound or says why not."),
+                ("Calls without a microphone.", "You hear everyone in a call, even when your microphone can't be opened."),
             ],
         },
     ],

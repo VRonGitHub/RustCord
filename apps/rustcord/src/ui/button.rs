@@ -460,7 +460,7 @@ pub struct Answer {
 /// a 40 px close button 8 px from the corner; an optional 16/20 subtitle
 /// 8 px under the title in the subtle text colour; then the body, and 24 px
 /// under that Cancel (secondary) and the action, 40 px tall and 8 px apart,
-/// sharing the width, 24 px from the bottom.
+/// sharing the width ([`share`]), 24 px from the bottom.
 #[must_use]
 pub struct Alert<'a> {
     id: &'a str,
@@ -553,10 +553,11 @@ impl<'a> Alert<'a> {
                 let ok = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(inner, 40.0));
                 answer.confirm |= self.action.size(Size::Md).show_at(ui, t, ok, ok_id).clicked();
             } else {
-                let bw = (inner - 8.0) / 2.0;
-                let no = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(bw, 40.0));
-                answer.cancel |= Button::secondary(self.cancel).show_at(ui, t, no, Id::new((self.id, "cancel"))).clicked();
-                answer.confirm |= self.action.size(Size::Md).show_at(ui, t, no.translate(vec2(bw + 8.0, 0.0)), ok_id).clicked();
+                let (cancel, action) = (Button::secondary(self.cancel), self.action.size(Size::Md));
+                let row = Rect::from_min_size(pos2(foot.left() + ALERT_PAD, foot.top()), vec2(inner, 40.0));
+                let bw = share(inner - 8.0, cancel.measure(ui), action.measure(ui));
+                answer.cancel |= cancel.show_at(ui, t, row.with_max_x(row.left() + bw), Id::new((self.id, "cancel"))).clicked();
+                answer.confirm |= action.show_at(ui, t, row.with_min_x(row.left() + bw + 8.0), ok_id).clicked();
             }
         });
         // (A window of `checks.rs` over it has the keyboard.)
@@ -568,6 +569,17 @@ impl<'a> Alert<'a> {
             }
         }
         answer
+    }
+}
+
+/// How wide the first of two buttons is that share `room`: half of it, unless
+/// a label needs more (a browser's `flex: 1`).
+fn share(room: f32, first: f32, second: f32) -> f32 {
+    let half = room / 2.0;
+    if second > half {
+        (room - second).max(first.min(half))
+    } else {
+        first.max(half).min(room - second)
     }
 }
 
@@ -611,6 +623,16 @@ mod tests {
     fn run(ctx: &Context, events: Vec<Event>, f: impl FnMut(&egui::Context)) {
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
         let _ = ctx.run(input, f);
+    }
+
+    #[test]
+    fn a_long_label_takes_room_from_the_other_button() {
+        assert_eq!(share(342.0, 100.0, 120.0), 171.0);
+        assert_eq!(share(342.0, 100.0, 200.0), 142.0);
+        assert_eq!(share(342.0, 220.0, 90.0), 220.0);
+        // Neither gets less than its own label needs, or than half.
+        assert_eq!(share(342.0, 107.0, 260.0), 107.0);
+        assert_eq!(share(342.0, 200.0, 260.0), 171.0);
     }
 
     #[test]

@@ -556,7 +556,7 @@ impl Session<'_> {
             Ok(worker) => self.audio = Some(worker),
             Err(error) => {
                 log::warn!("go live: sharing without audio: {error}");
-                shared.preview.stats.no_sound.store(true, Ordering::Relaxed);
+                shared.preview.stats.sound.silent();
             }
         }
     }

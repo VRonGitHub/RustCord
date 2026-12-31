@@ -307,11 +307,16 @@ pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<Strin
     if let Some(assets) = gateway_assets(a, assets) {
         out["assets"] = assets;
     }
-    if let Some(buttons) = a["buttons"].as_array().filter(|b| !b.is_empty()) {
-        let labels: Vec<Value> = buttons.iter().filter_map(|b| b["label"].as_str()).take(2).map(|s| json!(s)).collect();
-        let urls: Vec<Value> = buttons.iter().filter_map(|b| b["url"].as_str()).take(2).map(|s| json!(s)).collect();
-        if !labels.is_empty() && labels.len() == urls.len() {
-            out["buttons"] = Value::Array(labels);
+    if let Some(buttons) = a["buttons"].as_array() {
+        // A button is nothing without both its label and its URL: a partial one is
+        // left out rather than paired with another's half.
+        let (labels, urls): (Vec<&str>, Vec<&str>) = buttons
+            .iter()
+            .filter_map(|b| Some((b["label"].as_str()?, b["url"].as_str()?)))
+            .take(2)
+            .unzip();
+        if !labels.is_empty() {
+            out["buttons"] = json!(labels);
             out["metadata"] = json!({ "button_urls": urls });
         }
     }
@@ -508,6 +513,27 @@ mod tests {
         assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/w"]));
         assert_eq!(g["flags"], 1);
         assert_eq!(image_urls(&a), vec!["https://example.com/a.png".to_string()]);
+    }
+
+    #[test]
+    fn rpc_buttons_need_both_a_label_and_a_url() {
+        let assets = HashMap::new();
+        // A label without a URL and a URL without a label don't make a button between them.
+        let split = json!({ "buttons": [{ "label": "One" }, { "url": "https://example.com/two" }] });
+        let g = to_gateway("123", "Some Game", &split, &assets);
+        assert!(g["buttons"].is_null());
+        assert!(g["metadata"]["button_urls"].is_null());
+
+        // An incomplete button is skipped; the complete ones keep their own label and URL, up to two.
+        let mixed = json!({ "buttons": [
+            { "label": "One", "url": "https://example.com/1" },
+            { "label": "Two" },
+            { "label": "Three", "url": "https://example.com/3" },
+            { "label": "Four", "url": "https://example.com/4" },
+        ] });
+        let g = to_gateway("123", "Some Game", &mixed, &assets);
+        assert_eq!(g["buttons"], json!(["One", "Three"]));
+        assert_eq!(g["metadata"]["button_urls"], json!(["https://example.com/1", "https://example.com/3"]));
     }
 
     #[test]

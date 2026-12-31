@@ -469,6 +469,9 @@ mod setup {
                 let _ = set_auto_update(wizard.auto_update);
                 if button == LAUNCH {
                     let _ = std::process::Command::new(wizard.dir.join(EXE)).current_dir(&wizard.dir).spawn();
+                    // (The window is gone. RustCord looks up what started it as it starts, which
+                    // it can't past a program that has ended.)
+                    std::thread::sleep(std::time::Duration::from_secs(5));
                 }
             }
             Stage::Failed => std::process::exit(1),

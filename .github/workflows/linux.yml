@@ -162,6 +162,10 @@ jobs:
             dist/*.AppImage
             dist/*.AppImage.sha256
 
+      - &leave-out-history
+        if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/leave-out-history
+
   test:
     if: *once
     strategy: *machines
@@ -194,6 +198,8 @@ jobs:
 
       - name: Test the website's check of team messages
         run: node website/lib/team-message.test.mjs
+
+      - *leave-out-history
 
   release:
     # The only job that may write to the repository: it attaches what `build`

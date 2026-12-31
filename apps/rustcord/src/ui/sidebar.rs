@@ -22,6 +22,7 @@ const DM_LOOK: u16 = 19;
 const DM_MUTE_FOR: u16 = 20;
 const DM_CLEAR_LOG: u16 = 29;
 const DM_COPY_USER: u16 = 30;
+const DM_RING: u16 = 31;
 /// The DM menu's Favorites rows (after the mute lengths).
 const DM_FAV_ADD: u16 = 40;
 const DM_FAV_REMOVE: u16 = 41;
@@ -3029,6 +3030,7 @@ impl RustCord {
                             if self.is_speaking(uid) {
                                 super::speaking_ring::circle(ui.painter(), av.center(), av.width() / 2.0, 2.0, 1.0);
                             }
+                            self.call_effects(ui, *id, uid, av, true, true);
                             let mut flags = self.store.voice_flags_in(*id, uid);
                             if Some(uid) == self.store.me_id() && self.voice.as_ref().is_some_and(|v| v.channel == *id) {
                                 flags.muted = self.mic_off() || flags.server_mute;
@@ -3662,6 +3664,10 @@ impl RustCord {
             rows.push(row(None, "Profile", false, true, 2));
         }
         rows.push(row(None, "Call", false, true, 3));
+        let ring = person.as_ref().and_then(|u| self.ring_action(u.id).map(|(ch, label)| (ch, u.id, label)));
+        if let Some((_, _, label)) = ring {
+            rows.push(row(None, label, false, true, DM_RING));
+        }
         if person.is_some() {
             rows.push(row(None, "Add Note", false, true, 9));
             if self.rencord.enabled(rencord::plugins::fake_message::ID).is_some() {
@@ -3743,6 +3749,11 @@ impl RustCord {
                 }
             }
             Some(3) => self.start_dm_call(id, true),
+            Some(DM_RING) => {
+                if let Some((channel, user, _)) = ring {
+                    self.ring_person(channel, user);
+                }
+            }
             // (A person's goes with them: their mentions in servers too.)
             Some(DM_SOUND) => self.open_sound_dialog(person.map_or(super::notify_sounds::SoundFor::Channel(id), |u| super::notify_sounds::SoundFor::User(u.id))),
             Some(DM_LOOK) => {

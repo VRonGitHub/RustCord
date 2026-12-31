@@ -172,6 +172,10 @@ jobs:
             dist/*-arm64.exe.sha256
           if-no-files-found: error
 
+      - &leave-out-history
+        if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/leave-out-history
+
   test:
     if: *once
     strategy: *machines
@@ -195,6 +199,8 @@ jobs:
           cargo test --locked -p egui-winit || exit /b 1
           cargo test --locked -p egui --lib || exit /b 1
           cargo test --locked -p eframe --lib || exit /b 1
+
+      - *leave-out-history
 
   release:
     needs: build

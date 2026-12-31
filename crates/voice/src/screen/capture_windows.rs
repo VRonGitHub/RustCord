@@ -50,6 +50,7 @@ mod follow;
 #[path = "fullscreen_windows.rs"]
 mod fullscreen;
 
+pub use audio::{note_what_started_this, tell_successor};
 pub(crate) use audio::{playing as playing_apps, OneApp};
 pub(crate) use cursor::Pointer;
 pub(crate) use follow::Followed;
@@ -599,8 +600,8 @@ pub(crate) struct Outputs {
     /// Secure stream media (gates system audio).
     pub ready: Arc<AtomicBool>,
     pub audio_epoch: Arc<AtomicU64>,
-    /// Set when there is a picture and no sound for it (`Counters::no_sound`).
-    pub no_sound: Arc<AtomicBool>,
+    /// Told when there is a picture and no sound for it, or not the one meant.
+    pub sound: Arc<crate::stats::SoundNotices>,
     /// A frame the encoder has not taken yet; capture skips frames meanwhile.
     pub pending: Arc<AtomicBool>,
     /// The worker's cancellation: a stopped share gives up a pending consent wait.
@@ -624,7 +625,7 @@ impl Capture {
             stop,
             ready,
             audio_epoch,
-            no_sound,
+            sound,
             pending,
             cancel,
         } = outputs;
@@ -641,7 +642,7 @@ impl Capture {
             freshness: Some(freshness.clone()),
             preview: None,
         };
-        let mut app = None;
+        let mut shared = audio::Shared::Screen;
         let (started, target) = match settings.source {
             SourceId::Display(id) => {
                 let monitor = find_monitor(id)?;
@@ -651,7 +652,7 @@ impl Capture {
             SourceId::Window(id) => {
                 let window = find_window(id)?;
                 let target = window.pointer_target();
-                app = audio::app_of(HWND(window.as_raw_hwnd()));
+                shared = audio::Shared::Window(audio::app_of(HWND(window.as_raw_hwnd())));
                 (start_window(window, flags, &cancel)?, target)
             }
             SourceId::Camera(_) => return Err("A camera is not a screen source"),
@@ -662,10 +663,10 @@ impl Capture {
         // System audio is best effort: without it (older Windows, no output device) the
         // video share continues and the transport sends no soundshare packets.
         let audio = audio.and_then(|send| {
-            audio::Audio::start(send, ready, audio_epoch, app, no_sound.clone())
+            audio::Audio::start(send, ready, audio_epoch, shared, sound.clone())
                 .inspect_err(|error| {
                     log::warn!("Go Live: sharing without system audio ({error})");
-                    no_sound.store(true, Ordering::Relaxed);
+                    sound.silent();
                 })
                 .ok()
         });

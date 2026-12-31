@@ -702,6 +702,8 @@ struct Ss {
     // Server → Overview
     guild: Option<Edit<GuildDraft>>,
     icon: IconEdit,
+    crop: Option<super::crop::Crop>,
+    crop_field: Option<&'static str>,
     /// Server Profile: what `/guilds/{id}/profile` holds, and the game search's words.
     profile: Option<Edit<ProfileDraft>>,
     game_query: String,
@@ -744,6 +746,8 @@ impl Ss {
             pending: Vec::new(),
             guild: None,
             icon: IconEdit::Keep,
+            crop: None,
+            crop_field: None,
             profile: None,
             game_query: String::new(),
             profile_ui: Default::default(),
@@ -843,6 +847,7 @@ enum Act {
     Save,
     Refetch(String, String),
     PickIcon,
+    PickBackground(&'static str),
     CreateRole,
     DuplicateRole(Id),
     DeleteRole(Id),
@@ -1101,7 +1106,7 @@ impl RustCord {
         self.ss_poll(&mut st);
         forum_settings::take_emoji(ctx, &mut st);
         let mut acts = Vec::new();
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
+        if st.crop.is_none() && ctx.input(|i| i.key_pressed(Key::Escape)) && !ctx.memory(|m| m.any_popup_open()) && !roles_page::role_menu_open(ctx) {
             if st.modal.is_some() {
                 st.modal = None;
             } else if st.tag_ui.colors_open {
@@ -1123,6 +1128,25 @@ impl RustCord {
             // The emoji picker a forum's settings opened stays above the tag dialog.
             if self.emoji_picker.as_ref().is_some_and(|p| matches!(p.target, crate::features::PickerTarget::Settings { .. })) {
                 ctx.set_sublayer(egui::LayerId::new(Order::Tooltip, egui::Id::new("ss_modal")), egui::LayerId::new(Order::Tooltip, egui::Id::new("emoji_picker")));
+            }
+        }
+        if st.crop.is_some() {
+            acts.clear();
+            if let Some(img) = super::crop::Crop::show(&mut st.crop, ctx, &t) {
+                if let Some(field) = st.crop_field {
+                    if let Target::Server(g) = st.target {
+                        self.ss_patch_guild(g, json!({ field: img.data_uri }));
+                    }
+                } else {
+                    self.ctx.forget_image(ICON_PREVIEW);
+                    self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
+                    // (Its main colour, for the default banner.)
+                    if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
+                        let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
+                        crate::palette::remember(ICON_PREVIEW, crate::palette::pair(&rgba, image.size[0], image.size[1]));
+                    }
+                    st.icon = IconEdit::New { data_uri: img.data_uri.into() };
+                }
             }
         }
         for a in acts {
@@ -1630,20 +1654,20 @@ impl RustCord {
             }
             Act::Save => self.ss_save(st),
             Act::Refetch(tag, path) => self.api(&tag, Method::GET, path, None),
-            Act::PickIcon => {
-                let Some(path) = crate::file_dialog::new().set_title(tr("Choose a server icon")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
+            Act::PickIcon | Act::PickBackground(_) => {
+                let field = if let Act::PickBackground(key) = act { Some(key) } else { None };
+                let (title, size, limit, aspect) = if field.is_some() {
+                    ("Choose an image", 1920, 10 << 20, 16.0 / 9.0)
+                } else {
+                    ("Choose a server icon", 1024, 8 << 20, 1.0)
+                };
+                let Some(path) = crate::file_dialog::new().set_title(tr(title)).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
                     return;
                 };
-                match prepare_image(&path, 1024, 8 << 20) {
+                match prepare_image(&path, size, limit) {
                     Ok(img) => {
-                        self.ctx.forget_image(ICON_PREVIEW);
-                        self.ctx.include_bytes(ICON_PREVIEW, egui::load::Bytes::Shared(img.bytes));
-                        // (Its main colour, for the default banner.)
-                        if let Ok(egui::load::ImagePoll::Ready { image }) = self.ctx.try_load_image(ICON_PREVIEW, egui::SizeHint::default()) {
-                            let rgba: Vec<u8> = image.pixels.iter().flat_map(egui::Color32::to_srgba_unmultiplied).collect();
-                            crate::palette::remember(ICON_PREVIEW, crate::palette::pair(&rgba, image.size[0], image.size[1]));
-                        }
-                        st.icon = IconEdit::New { data_uri: img.data_uri.into() };
+                        st.crop = Some(super::crop::Crop::new(img.bytes, aspect));
+                        st.crop_field = field;
                     }
                     Err(e) => self.toast(e, true),
                 }
@@ -1821,21 +1845,6 @@ impl RustCord {
             }
             Act::PickRoleIcon => self.ss_pick_role_icon(st),
             Act::Run(f) => f(self),
-        }
-    }
-
-    /// Boost Perks: pick an image and save it as the server's `field`
-    /// ("banner" or "splash") right away.
-    fn ss_upload_guild_image(&mut self, g: Id, field: &str) {
-        let Some(path) = crate::file_dialog::new().set_title(tr("Choose an image")).add_filter(tr("Images"), &IMAGE_EXTS).pick_file() else {
-            return;
-        };
-        match prepare_image(&path, 1920, 10 << 20) {
-            Ok(img) => {
-                let body = json!({ field: img.data_uri });
-                self.ss_patch_guild(g, body);
-            }
-            Err(e) => self.toast(e, true),
         }
     }
 
@@ -2394,7 +2403,7 @@ impl RustCord {
             let ready = !self.guild_saving(g);
             ui.horizontal(|ui| {
                 if btn(ui, t, Btn::Primary, "Upload Image", ready).clicked() {
-                    acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.ss_upload_guild_image(g, key))));
+                    acts.push(Act::PickBackground(key));
                 }
                 if has && btn(ui, t, Btn::Secondary, "Remove", ready).clicked() {
                     safety_pages::patch_guild(acts, g, json!({ key: Value::Null }));
@@ -4357,16 +4366,8 @@ pub(super) fn prepare_image(path: &std::path::Path, max_dim: u32, max_bytes: usi
             return Err(trf("Animated GIFs must be under {kb} KB.", &[("kb", &(max_bytes / 1024))]));
         }
     }
-    let img = crate::net_images::decode_limited(&bytes).map_err(|e| trf("That file isn't an image RustCord can read ({e}).", &[("e", &e)]))?;
-    let img = if img.width() > max_dim || img.height() > max_dim {
-        // A big photo: a fast shrink to twice the size first, then Lanczos3 for
-        // the last step. (Lanczos3 over a whole 50-megapixel photo took seconds,
-        // with the window stopped meanwhile; this looks the same.)
-        let img = if img.width() > max_dim * 2 || img.height() > max_dim * 2 { img.thumbnail(max_dim * 2, max_dim * 2) } else { img };
-        img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
-    } else {
-        img
-    };
+    let img = crate::net_images::decode_upright(&bytes).map_err(|e| trf("That file isn't an image RustCord can read ({e}).", &[("e", &e)]))?;
+    let img = crate::net_images::shrink(img, max_dim);
     let mut png = Vec::new();
     img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(|e| trf("Couldn't convert the image: {e}", &[("e", &e)]))?;
     let (out, mime) = if png.len() <= max_bytes {

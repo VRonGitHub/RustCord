@@ -175,6 +175,9 @@ fn main() -> eframe::Result<()> {
     }
     diagnostics::tune_allocator();
     diagnostics::init();
+    // (Beside the start, which it would hold up by a few ms.)
+    #[cfg(windows)]
+    std::thread::spawn(voice::note_what_started_this);
     #[cfg(target_os = "linux")]
     linux::init();
     diagnostics::close_other_instances();

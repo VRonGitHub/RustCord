@@ -42,6 +42,9 @@ mod camera_dshow;
 #[cfg(target_os = "windows")]
 #[path = "screen/capture_windows.rs"]
 mod capture;
+#[cfg(any(target_os = "windows", test))]
+#[path = "screen/whole_output_windows.rs"]
+pub(crate) mod whole_output_windows;
 #[cfg(target_os = "macos")]
 #[path = "screen/capture_macos.rs"]
 mod capture;
@@ -78,6 +81,8 @@ mod pulse;
 #[path = "screen/rows.rs"]
 mod rows;
 
+#[cfg(target_os = "windows")]
+pub use capture::{note_what_started_this, tell_successor};
 /// The desktop's own choice of screen or window, approved before going live (Linux's
 /// screen-sharing portal, macOS' chooser).
 #[cfg(target_os = "macos")]
@@ -876,6 +881,7 @@ impl Capturing {
         shared: &Shared,
         audio: Option<tokio::sync::mpsc::Sender<AudioChunk>>,
     ) -> Result<Self, &'static str> {
+        shared.preview.stats.sound.anew();
         let (frames_send, frames) = std::sync::mpsc::sync_channel(1);
         let (recycle, recycled) = std::sync::mpsc::sync_channel::<Vec<u8>>(2);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -927,7 +933,7 @@ impl Capturing {
                         stop: stopped.clone(),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
-                        no_sound: shared.preview.stats.no_sound.clone(),
+                        sound: shared.preview.stats.sound.clone(),
                         pending: pending.clone(),
                         cancel: shared.stop.clone(),
                     },
@@ -950,7 +956,7 @@ impl Capturing {
                         refused: Arc::clone(&refused),
                         ready: shared.ready.clone(),
                         audio_epoch: shared.audio_epoch.clone(),
-                        no_sound: shared.preview.stats.no_sound.clone(),
+                        sound: shared.preview.stats.sound.clone(),
                     },
                 )?;
                 window = capture.take_window();

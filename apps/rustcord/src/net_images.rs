@@ -278,6 +278,31 @@ pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
     reader.decode()
 }
 
+/// [`decode_limited`], the right way up: a phone's photos say which way that
+/// is, in a note that's gone once they're saved anew.
+pub fn decode_upright(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
+    use image::ImageDecoder;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    reader.limits(picture_limits());
+    let mut decoder = reader.into_decoder()?;
+    let way = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut picture = image::DynamicImage::from_decoder(decoder)?;
+    picture.apply_orientation(way);
+    Ok(picture)
+}
+
+/// `picture`, no wider or higher than `most`. A big photo is shrunk fast to
+/// twice that first, then with Lanczos3. (Lanczos3 over a whole 50-megapixel
+/// photo took seconds, with the window stopped meanwhile; this looks the same.)
+pub fn shrink(picture: image::DynamicImage, most: u32) -> image::DynamicImage {
+    let longest = picture.width().max(picture.height());
+    if longest <= most {
+        return picture;
+    }
+    let picture = if longest > most * 2 { picture.thumbnail(most * 2, most * 2) } else { picture };
+    picture.resize(most, most, image::imageops::FilterType::Lanczos3)
+}
+
 /// `decode`'s result, or `Err` if it panicked: a decoder thread lives on
 /// after a file that trips a bug in a decoder, instead of leaving every
 /// picture after it loading forever.
@@ -907,7 +932,7 @@ impl Fetcher {
 
 /// The client pictures are downloaded with.
 fn image_client() -> reqwest::Client {
-    reqwest::Client::builder()
+    discord::trust::client()
         .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .pool_max_idle_per_host(MAX_CONCURRENT)

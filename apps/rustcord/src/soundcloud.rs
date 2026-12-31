@@ -475,7 +475,7 @@ impl Looker {
 /// Fetches `url` (at most `max` bytes), without cookies.
 async fn fetch(url: &str, max: usize) -> Result<Vec<u8>, String> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    let client = CLIENT.get_or_init(|| reqwest::Client::builder().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0").build().unwrap_or_default());
+    let client = CLIENT.get_or_init(|| discord::trust::client().timeout(Duration::from_secs(20)).user_agent("Mozilla/5.0").build().unwrap_or_default());
     let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
     if !resp.status().is_success() {
         return Err(format!("answered {}", resp.status().as_u16()));

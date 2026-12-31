@@ -113,6 +113,9 @@ jobs:
             target/${{ matrix.target }}/release/libnowplaying_mac_helper.dylib
           retention-days: 3
 
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/leave-out-history
+
   test:
     # The commit that starts a version ("RustCord 1.2.3: ...") is pushed with its tag, which
     # builds the same code: once is enough.
@@ -140,6 +143,9 @@ jobs:
         run: |
           cargo test --locked -p discord -p nowplaying -p nowplaying-mac-helper -p rencord -p voice -p rustcord -p egui-winit
           cargo test --locked -p egui --lib
+
+      - if: github.event_name == 'workflow_dispatch'
+        uses: ./.github/actions/leave-out-history
 
   package:
     needs: build

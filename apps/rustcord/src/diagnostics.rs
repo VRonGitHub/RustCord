@@ -113,6 +113,8 @@ pub fn init() {
     for module in ["zbus", "zvariant", "tracing"] {
         builder.filter_module(module, log::LevelFilter::Warn);
     }
+    // (It warns of every shape too small to draw in a picture: hundreds of lines.)
+    builder.filter_module("tiny_skia", log::LevelFilter::Error);
     builder
         .target(env_logger::Target::Pipe(Box::new(Tee { file: file.map(Mutex::new) })))
         .format_timestamp_millis()

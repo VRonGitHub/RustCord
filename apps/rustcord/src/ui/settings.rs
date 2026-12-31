@@ -105,7 +105,9 @@ pub(super) fn setting_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingD
                 SettingValue::Number(n) => n,
                 _ => *min,
             };
-            if ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color()))).changed() {
+            let r = ui.add(Slider::new(&mut n, *min..=*max).text(label(ui.visuals().text_color())));
+            super::slider_keys::focus(&r);
+            if r.changed() {
                 out = Some(SettingValue::Number(n));
             }
         }
@@ -474,11 +476,15 @@ pub(super) fn note(ui: &mut Ui, t: &Theme, text: &str) {
 }
 
 /// Discord's "Related Settings" card: an icon, a title and what's there, a
-/// chevron. True when clicked.
+/// chevron. A description too long for one line wraps, and the card grows.
+/// True when clicked.
 pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc: &str) -> bool {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
     subheading(ui, t, "Related Settings");
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
+    let w = ui.available_width();
+    let desc = ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.text_muted, (w - 76.0).max(40.0));
+    let line = desc.rows.first().map_or(0.0, |r| r.rect.height());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0 + (desc.size().y - line).max(0.0)), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(rect.expand2(vec2(8.0, 0.0)), 8.0, overlay(0.06));
     }
@@ -487,8 +493,8 @@ pub(super) fn related(ui: &mut Ui, t: &Theme, icon_name: &str, title: &str, desc
     if let Some(src) = super::settings_icons::icon(icon_name, t.header_primary) {
         egui::Image::new(src).paint_at(ui, Rect::from_center_size(badge.center(), vec2(20.0, 20.0)));
     }
-    ui.painter().text(pos2(rect.left() + 48.0, rect.center().y - 10.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
-    text_line(ui, rect.left() + 48.0, rect.center().y + 11.0, desc, FontId::proportional(14.0), t.text_muted, rect.width() - 76.0);
+    ui.painter().text(pos2(rect.left() + 48.0, rect.top() + 18.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
+    ui.painter().galley(pos2(rect.left() + 48.0, rect.top() + 39.0 - line / 2.0), desc, t.text_muted);
     ui.painter().text(pos2(rect.right() - 10.0, rect.center().y), Align2::CENTER_CENTER, "›", FontId::proportional(22.0), t.interactive_normal);
     ui.add_space(8.0);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
@@ -512,6 +518,9 @@ fn marks_slider(ui: &mut Ui, t: &Theme, title: &str, desc: &str, marks: &[&str],
         if i != at {
             picked = Some(i);
         }
+    }
+    if let Some(to) = super::slider_keys::moved(ui, &resp, at as f32, n as f32) {
+        picked = Some(to.round() as usize);
     }
     let at = picked.unwrap_or(at);
     ui.painter().rect_filled(track, 4.0, overlay(0.24));
@@ -543,7 +552,8 @@ fn users_slider(ui: &mut Ui, t: &Theme, at: u32) -> Option<u32> {
         .interact_pointer_pos()
         .filter(|_| resp.dragged() || resp.clicked())
         .map(|p| (((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * MAX as f32).round() as u32)
-        .filter(|n| *n != at);
+        .filter(|n| *n != at)
+        .or_else(|| super::slider_keys::moved(ui, &resp, at as f32, MAX as f32).map(|to| to.round() as u32));
     let at = picked.unwrap_or(at).min(MAX);
     ui.painter().rect_filled(track, 4.0, overlay(0.24));
     for n in (0..=MAX).step_by(5) {
@@ -580,6 +590,16 @@ pub(super) fn choice_row(ui: &mut Ui, t: &Theme, id: &str, title: &str, desc: &s
         });
     });
     pick
+}
+
+/// One look at the shortcut being recorded under `id` (egui memory), wherever
+/// the keys are pressed (Windows): the whole of it, once it is let go.
+fn record_shortcut(ui: &Ui, id: egui::Id) -> Option<(u32, u32)> {
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+    let mut recording = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(id)).unwrap_or_default();
+    let done = recording.look();
+    ui.data_mut(|d| d.insert_temp(id, recording));
+    done
 }
 
 /// A keyboard key, as Discord's shortcut list draws it.
@@ -636,17 +656,19 @@ const fn page(tab: SettingsTab, label: &'static str, icon: &'static str, subs: &
     Page { tab, label, icon, subs }
 }
 
-/// The sidebar, as Discord's (2026): group, pages, each page's sections.
-/// System's sections. Discord's General (what the title bar's X does) is
-/// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
 /// egui memory: the toggle keybind (`hotkey::Toggle`) being recorded.
 const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+/// What a shortcut read from the whole system can be.
+const ANY_SHORTCUT: &str = "Press a key, or two together, with or without Shift, Ctrl or Alt, or a side mouse button.";
 
+/// System's sections. Discord's General (what the title bar's X does) is
+/// left out on macOS, which has no tray icon (see `RustCord::tray_available`).
 const SYSTEM_SECTIONS: &[&str] = &["General", "Window Layouts", "Backup", "Game Mode", "Custom Keybinds", "Default Keybinds"];
 
 /// Voice & Video's sections.
 const VOICE_SECTIONS: &[&str] = &["Voice", "Camera", "Streaming", "Sounds", "Audio Mixer", "Soundboard", "Advanced"];
 
+/// The sidebar, as Discord's (2026): group, pages, each page's sections.
 const NAV: &[(&str, &[Page])] = &[
     (
         "General",
@@ -717,9 +739,9 @@ const SINGLE: &[(SettingsTab, usize, &[&str])] = &[
     (SettingsTab::Notifications, 2, &["Let Calls Ring", "Quiet Hours"]),
     (SettingsTab::Notifications, 3, &["Enable Unread Message Badge"]),
     (SettingsTab::VoiceVideo, 0, &["Microphone Volume", "Speaker Volume", "Microphone Boost", "Input Sensitivity", "Input Profile"]),
-    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Speaking Ring"]),
+    (SettingsTab::VoiceVideo, 0, &["Noise Suppression", "Echo Cancellation", "Automatic Gain Control", "Input Mode", "Push to Talk Release Delay", "Speaking Ring"]),
     (SettingsTab::VoiceVideo, 1, &["Always preview video", "Mirror my own camera"]),
-    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay"]),
+    (SettingsTab::VoiceVideo, 2, &["Show Stream Previews", "Stream Info Overlay", "Click for Grid View", "Double-Click for Full Screen", "Switch Voice Channel Warning"]),
     (SettingsTab::VoiceVideo, 3, &["Voice chimes"]),
     (SettingsTab::VoiceVideo, 5, &["Your Own Entrance Sound"]),
     (SettingsTab::VoiceVideo, 6, &["Leave calls when alone", "Debug logging"]),
@@ -2152,7 +2174,7 @@ impl RustCord {
         field_label(ui, t, "Notification Volume");
         let w = ui.available_width().min(420.0);
         let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.save_prefs();
             if self.prefs.sounds_allowed() {
                 self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message));
@@ -2803,6 +2825,7 @@ impl RustCord {
         note(ui, t, "Make everything in RustCord bigger or smaller.");
         let mut zoom = ui.ctx().zoom_factor() * 100.0;
         let r = ui.add(Slider::new(&mut zoom, 50.0..=200.0).clamping(egui::SliderClamping::Edits).step_by(10.0).suffix("%"));
+        super::slider_keys::focus(&r);
         if r.drag_stopped() || (r.changed() && !r.dragged()) {
             self.prefs.zoom = (zoom / 100.0).clamp(0.5, 2.0);
             crate::features::apply_zoom(ui.ctx(), self.prefs.zoom);
@@ -4142,6 +4165,29 @@ impl RustCord {
         ui.add_space(8.0);
     }
 
+    /// Push to Talk's release delay, as Discord's slider under the shortcut.
+    fn ptt_release_row(&mut self, ui: &mut Ui, t: &Theme) {
+        use crate::hotkey::{RELEASE_MAX_MS, RELEASE_MIN_MS};
+        const MIN: f32 = RELEASE_MIN_MS as f32;
+        const SPAN: f32 = (RELEASE_MAX_MS - RELEASE_MIN_MS) as f32;
+        // (Whole tens of ms: a pixel of the slider is about five.)
+        let ms = |v: f32| ((v + MIN) / 10.0).round() * 10.0;
+        field_label(ui, t, "Push to Talk Release Delay");
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 24.0), Sense::hover());
+        let mut v = (self.voice_ui.prefs.ptt_release_ms as f32 - MIN).clamp(0.0, SPAN);
+        let (changed, done) = super::voice_menu::paint_slider_fmt(ui, t, egui::Id::new("settings_ptt_release"), track, &mut v, SPAN, |v| format!("{:.0} ms", ms(v)));
+        if changed || done {
+            self.voice_ui.prefs.ptt_release_ms = ms(v) as u32;
+            if done {
+                self.voice_ui.changed();
+            } else {
+                self.voice_ui.apply();
+            }
+        }
+        ui.add_space(6.0);
+        note(ui, t, "How long your microphone stays on after you let go of the shortcut, so the end of a sentence isn't cut off.");
+    }
+
     /// A toggle keybind is being recorded in Settings: its shortcut, pressed
     /// now, must not toggle.
     pub(crate) fn recording_toggle_key(&self) -> bool {
@@ -4164,6 +4210,8 @@ impl RustCord {
             Toggle::StreamerMode => "Toggle Streamer Mode",
         };
         let title = titled(which);
+        // What is pressed for it so far shows in its place.
+        let so_far = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(rec_id)).filter(|_| recording).and_then(|r| r.so_far());
         // The shortcut in the way of the keys just pressed.
         let taken_id = rec_id.with("taken");
         let mut set: Option<Option<(u32, u32)>> = None;
@@ -4175,10 +4223,8 @@ impl RustCord {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, if combo.is_none() { "Record Keybind" } else { "Edit Keybind" }) };
                 if b.clicked() {
                     ui.data_mut(|d| {
-                        d.remove::<(u32, u32)>(rec_id.with("buttons"));
-                        d.remove::<u32>(rec_id.with("alone"));
                         d.remove::<Toggle>(taken_id);
-                        d.remove::<crate::hotkey::Before>(rec_id);
+                        d.remove::<crate::hotkey::Recording>(rec_id);
                         if recording {
                             d.remove::<Toggle>(rec_id);
                         } else {
@@ -4194,7 +4240,7 @@ impl RustCord {
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
-                match combo {
+                match so_far.or(combo) {
                     Some((key, mods)) => {
                         for k in crate::overlay::shortcut_keys(key, mods).iter().rev() {
                             keycap(ui, t, k);
@@ -4214,49 +4260,18 @@ impl RustCord {
             Toggle::Mute | Toggle::Deafen => {}
         }
         if recording {
-            note(ui, t, "Press a key, with or without Shift, Ctrl or Alt, or a side mouse button.");
+            note(ui, t, ANY_SHORTCUT);
             let taken = ui.data(|d| d.get_temp::<Toggle>(taken_id));
             if let Some((of, (key, mods))) = taken.and_then(|of| Some((of, self.voice_ui.prefs.toggle_key(of)?))) {
                 let keys = crate::overlay::shortcut_keys(key, mods).join(" + ");
                 ui.label(RichText::new(format!("{}: {keys}", crate::i18n::tr(titled(of)))).size(14.0).color(t.danger));
                 ui.add_space(12.0);
             }
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-            // Mouse buttons are kept until all are let go: a second can join the first.
-            let buttons_id = rec_id.with("buttons");
-            let mut buttons = ui.data(|d| d.get_temp::<(u32, u32)>(buttons_id));
-            let mut before = ui.data(|d| d.get_temp::<crate::hotkey::Before>(rec_id)).unwrap_or_default();
-            let now = crate::hotkey::toggle_combo_pressed(&mut before).filter(|(key, _)| *key != 0x1b);
-            ui.data_mut(|d| d.insert_temp(rec_id, before));
-            let done = crate::hotkey::record_step(&mut buttons, now);
-            ui.data_mut(|d| match buttons {
-                Some(b) => d.insert_temp(buttons_id, b),
-                None => d.remove::<(u32, u32)>(buttons_id),
-            });
-            // Shift, Ctrl or Alt on its own: the one held so far (0 once two
-            // were), recorded when it's let go with no key pressed with it.
-            let alone_id = rec_id.with("alone");
-            let alone = ui.data(|d| d.get_temp::<u32>(alone_id));
-            let pressed = if ui.input(|i| i.key_pressed(Key::Escape)) {
-                ui.data_mut(|d| {
-                    d.remove::<Toggle>(rec_id);
-                    d.remove::<u32>(alone_id);
-                    d.remove::<(u32, u32)>(buttons_id);
-                });
-                None
-            } else if now.is_some() || done.is_some() {
-                ui.data_mut(|d| d.remove::<u32>(alone_id));
-                done
-            } else {
-                match (crate::hotkey::modifier_key_down(&before), alone) {
-                    (Some(vk), None) => ui.data_mut(|d| d.insert_temp(alone_id, vk)),
-                    (Some(vk), Some(held)) if vk != held => ui.data_mut(|d| d.insert_temp(alone_id, 0u32)),
-                    (None, Some(_)) => ui.data_mut(|d| d.remove::<u32>(alone_id)),
-                    _ => {}
-                }
-                alone.filter(|vk| *vk != 0 && crate::hotkey::modifier_key_down(&before).is_none()).map(|vk| (vk, 0))
-            };
-            if let Some(c) = pressed {
+            let escape = ui.input(|i| i.key_pressed(Key::Escape));
+            if escape {
+                ui.data_mut(|d| d.remove::<Toggle>(rec_id));
+            }
+            if let Some(c) = record_shortcut(ui, rec_id).filter(|_| !escape) {
                 // (Another one's shortcut can't be this one's too, nor one
                 // that a press of it would also set off.)
                 let in_the_way = |of: &Toggle| *of != which && self.voice_ui.prefs.toggle_key(*of).is_some_and(|other| crate::hotkey::combos_overlap((*of, other), (which, c)));
@@ -4374,7 +4389,7 @@ impl RustCord {
             field_label(ui, t, "Background");
             let width = ui.available_width().min(400.0);
             let r = volume_slider(ui, t, &mut prefs.overlay_chat_solid, 100.0, width);
-            changed |= r.drag_stopped() || (r.changed() && !r.dragged());
+            changed |= super::slider_keys::let_go(&r);
             note(ui, t, "How solid the chat is behind its messages: at 0% only the text is over your game.");
             ui.add_space(16.0);
         }
@@ -4429,14 +4444,20 @@ impl RustCord {
     fn overlay_shortcut_row(&mut self, ui: &mut Ui, t: &Theme) {
         let rec_id = egui::Id::new("settings_overlay_lock_recording");
         let recording = ui.data(|d| d.get_temp::<bool>(rec_id).unwrap_or(false));
-        let keys = crate::overlay::shortcut_keys(self.voice_ui.prefs.overlay_lock_key, self.voice_ui.prefs.overlay_lock_mods);
+        let set = (self.voice_ui.prefs.overlay_lock_key, self.voice_ui.prefs.overlay_lock_mods);
+        let so_far = ui.data(|d| d.get_temp::<crate::hotkey::Recording>(rec_id)).filter(|_| recording).and_then(|r| r.so_far());
+        let (key, mods) = so_far.unwrap_or(set);
+        let keys = crate::overlay::shortcut_keys(key, mods);
         ui.horizontal(|ui| {
             ui.set_height(40.0);
             ui.label(RichText::new(crate::i18n::tr("Toggle Overlay Lock")).font(crate::style::medium(16.0)).color(t.header_primary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = if recording { primary_button(ui, t, "Press a key…") } else { secondary_button(ui, t, "Edit Keybind") };
                 if b.clicked() {
-                    ui.data_mut(|d| d.insert_temp(rec_id, !recording));
+                    ui.data_mut(|d| {
+                        d.insert_temp(rec_id, !recording);
+                        d.remove::<crate::hotkey::Recording>(rec_id);
+                    });
                 }
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -4446,11 +4467,13 @@ impl RustCord {
             });
         });
         if recording {
-            note(ui, t, "Hold Shift, Ctrl or Alt and press a key, or press an F key.");
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+            note(ui, t, if cfg!(windows) { ANY_SHORTCUT } else { "Hold Shift, Ctrl or Alt and press a key, or press an F key." });
+            let pressed = if cfg!(windows) { record_shortcut(ui, rec_id) } else { ui.input(crate::overlay::combo_typed) };
+            // (Not Escape, nor Shift alone, as in Discord: games are played with it.)
+            let fits = |(key, mods): &(u32, u32)| *key != 0x1b && !(matches!(key, 0xa0 | 0xa1) && *mods == 0);
             if ui.input(|i| i.key_pressed(Key::Escape)) {
                 ui.data_mut(|d| d.insert_temp(rec_id, false));
-            } else if let Some((key, mods)) = crate::overlay::combo_pressed().or_else(|| ui.input(crate::overlay::combo_typed)).filter(|(key, _)| *key != 0x1b) {
+            } else if let Some((key, mods)) = pressed.filter(fits) {
                 self.voice_ui.prefs.overlay_lock_key = key;
                 self.voice_ui.prefs.overlay_lock_mods = mods;
                 self.voice_ui.changed();
@@ -4458,6 +4481,9 @@ impl RustCord {
             }
         } else {
             note(ui, t, "Toggle overlay interactivity lock.");
+            if set.1 == 0 && crate::hotkey::types_text(set.0) {
+                note(ui, t, "This key types too: the shortcut also answers while you write.");
+            }
         }
     }
 
@@ -4474,7 +4500,7 @@ impl RustCord {
             field_label(ui, t, title);
             let r = volume_slider(ui, t, value, 100.0, w);
             apply |= r.changed();
-            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            save |= super::slider_keys::let_go(&r);
             ui.add_space(12.0);
         }
         if save {
@@ -4484,19 +4510,19 @@ impl RustCord {
         }
         field_label(ui, t, "Notification Volume");
         let r = volume_slider(ui, t, &mut self.prefs.notification_volume, 100.0, w);
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.save_prefs();
         }
         ui.add_space(12.0);
         field_label(ui, t, "Videos, music and voice messages");
         let mut media = if self.prefs.media_muted { 0.0 } else { self.prefs.media_volume * 100.0 };
         let r = volume_slider(ui, t, &mut media, 100.0, w);
-        if r.changed() || r.drag_stopped() {
+        if r.changed() || super::slider_keys::let_go(&r) {
             self.audio.mix_media(media / 100.0);
             if let Some(video) = &mut self.video_player {
                 video.set_volume(media / 100.0);
             }
-            self.remember_media_volume(!r.dragged());
+            self.remember_media_volume(super::slider_keys::let_go(&r));
         }
     }
 
@@ -4542,7 +4568,7 @@ impl RustCord {
                     if r.changed() {
                         self.voice_ui.apply();
                     }
-                    save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                    save |= super::slider_keys::let_go(&r);
                     if input {
                         ui.add_space(12.0);
                         field_label(ui, t, "Microphone Boost");
@@ -4552,7 +4578,7 @@ impl RustCord {
                         if r.changed() {
                             self.voice_ui.apply();
                         }
-                        save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                        save |= super::slider_keys::let_go(&r);
                     }
                 });
             }
@@ -4575,7 +4601,7 @@ impl RustCord {
         if r.changed() {
             self.send_default_volume();
         }
-        if r.drag_stopped() || (r.changed() && !r.dragged()) {
+        if super::slider_keys::let_go(&r) {
             self.voice_ui.changed();
         }
         note(ui, t, "How loud people in calls are until you change their own User Volume.");
@@ -4701,6 +4727,7 @@ impl RustCord {
         if ptt {
             ui.add_space(8.0);
             self.ptt_shortcut_row(ui, t);
+            self.ptt_release_row(ui, t);
         }
         ui.add_space(12.0);
         self.speaking_ring_ui(ui, t);
@@ -4712,6 +4739,18 @@ impl RustCord {
         self.proto_toggle(ui, t, &[5, 10], "Show Stream Previews", "Allows others to see a preview of your stream before they join.", true, false, true);
         if let Some(on) = toggle_row(ui, t, "Stream Info Overlay", "Display stream information on video tiles on mouseover", !self.voice_ui.prefs.hide_stream_info) {
             self.voice_ui.prefs.hide_stream_info = !on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Click for Grid View", "Click the big stream or camera in a call to go back to Grid View.", self.voice_ui.prefs.click_for_grid) {
+            self.voice_ui.prefs.click_for_grid = on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Double-Click for Full Screen", "Double-click the big stream or camera in a call to fill the screen. With this off, a click for Grid View doesn't wait for a second one.", self.voice_ui.prefs.double_click_full_screen) {
+            self.voice_ui.prefs.double_click_full_screen = on;
+            self.voice_ui.changed();
+        }
+        if let Some(on) = toggle_row(ui, t, "Switch Voice Channel Warning", "Show a confirmation prompt before switching to a different voice channel.", self.voice_ui.prefs.warn_before_switch) {
+            self.voice_ui.prefs.warn_before_switch = on;
             self.voice_ui.changed();
         }
         #[cfg(windows)]
@@ -4745,7 +4784,7 @@ impl RustCord {
                     _ => &mut prefs.join_sounds_volume,
                 };
                 let r = volume_slider(ui, t, value, 100.0, w);
-                if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                if super::slider_keys::let_go(&r) {
                     self.voice_ui.changed();
                     // (A ring loops until it's answered: no preview.)
                     if cue != Cue::Ringing {
@@ -4868,6 +4907,11 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
             resp.mark_changed();
         }
     }
+    if let Some(v) = super::slider_keys::moved(ui, &resp, *value, max) {
+        *value = v;
+        resp.mark_changed();
+    }
+    let moving = resp.dragged() || super::slider_keys::held(&resp);
     let frac = (*value / max).clamp(0.0, 1.0);
     let x = track.left() + frac * track.width();
     let p = ui.painter();
@@ -4879,7 +4923,7 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
     if resp.hovered() || resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    if resp.dragged() {
+    if moving {
         let text = label(*value);
         let g = p.layout_no_wrap(text, FontId::proportional(12.0), Color32::WHITE);
         let bubble = Rect::from_center_size(pos2(x, rect.top() - 14.0), g.size() + vec2(12.0, 6.0));
@@ -4887,7 +4931,7 @@ pub(super) fn level_slider(ui: &mut Ui, t: &Theme, value: &mut f32, max: f32, wi
         layer.rect_filled(bubble, 4.0, Color32::from_rgb(0x11, 0x12, 0x14));
         layer.galley(bubble.center() - g.size() / 2.0, g, Color32::WHITE);
     }
-    if resp.dragged() {
+    if moving {
         resp
     } else {
         resp.on_hover_text(label(*value))
@@ -5149,5 +5193,37 @@ mod tests {
             assert_eq!(newer_setting(&settings, key), Some(true), "{key}");
         }
         assert_eq!(newer_setting(&settings, "locale"), None);
+    }
+}
+
+#[cfg(test)]
+mod related_tests {
+    use super::*;
+
+    /// A "Related Settings" description longer than its line goes on under
+    /// it instead of being cut, and what follows starts below it (#655).
+    #[test]
+    fn a_long_description_wraps() {
+        let desc = "Включение/отключение звуков во время звонка: «Заглушить», «Включить звук», «Отключить звук» и другие.";
+        let ctx = egui::Context::default();
+        crate::style::install_fonts(&ctx);
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 700.0))), ..Default::default() };
+        let _ = ctx.run(input(), |_| {});
+        let (mut right, mut after) = (0.0, 0.0);
+        let out = ctx.run(input(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                right = ui.max_rect().right();
+                related(ui, &Theme::default(), "voice", "Voice & Video", desc);
+                after = ui.cursor().top();
+            });
+        });
+        let text = out.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == desc => Some((t.galley.elided, t.visual_bounding_rect())),
+            _ => None,
+        });
+        let (elided, bounds) = text.expect("the description is drawn");
+        assert!(!elided, "the description is cut");
+        assert!(bounds.right() < right - 14.0, "it stays left of the chevron: {bounds:?}, page ends at {right}");
+        assert!(bounds.bottom() <= after, "it ends at {}, the next row starts at {after}", bounds.bottom());
     }
 }
