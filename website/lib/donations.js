@@ -6,12 +6,15 @@ const API = "https://developers.buymeacoffee.com/api/v1/supporters";
 const TOP = 10;
 const LONGEST_NAME = 32;
 
+/** The goal: everything in donations.json's `costs` together. One with `months` is paid that often. */
+export const goalOf = ({ costs }) => costs.reduce((sum, { amount, months = 1 }) => sum + amount * months, 0);
+
 /**
- * Every one-time donation, tallied. `names` false keeps every name off the site, and `hide`
- * lists donation IDs whose names stay off it. With `known`, an earlier tally, the first page is
- * all it asks for when no donation has come in since.
+ * Every one-time donation, tallied. `config` is donations.json: its `names` false keeps every
+ * name off the site, and its `hide` lists donation IDs whose names stay off it. With `known`, an
+ * earlier tally, the first page is all it asks for when no donation has come in since.
  */
-export async function donations(token, { goal, names, hide }, known = null) {
+export async function donations(token, config, known = null) {
   if (!token) throw new Error("no Buy Me a Coffee token");
   const first = await fetchPage(token, 1);
   const count = Number(first.total) || first.data.length;
@@ -21,7 +24,7 @@ export async function donations(token, { goal, names, hide }, known = null) {
   const rows = [first, ...(await Promise.all(others))].flatMap((page) => page.data);
   // One that comes in meanwhile moves the others down, so one can be on two pages.
   const unique = new Map(rows.map((row) => [row.support_id, row]));
-  return { count, ...tally([...unique.values()], { goal, names, hide }) };
+  return { count, ...tally([...unique.values()], config) };
 }
 
 async function fetchPage(token, page) {
@@ -37,7 +40,7 @@ async function fetchPage(token, page) {
   throw new Error(`Buy Me a Coffee answered ${response.status}`);
 }
 
-export function tally(rows, { goal, names = true, hide = [] }) {
+export function tally(rows, { costs, names = true, hide = [] }) {
   const counted = rows
     .map((row) => ({ row, cents: Math.round(Number(row.support_coffees) * Number(row.support_coffee_price) * 100) }))
     .filter(({ row, cents }) => cents > 0 && !Number(row.is_refunded))
@@ -77,7 +80,7 @@ export function tally(rows, { goal, names = true, hide = [] }) {
   const top = [...named].sort((a, b) => b.cents - a.cents).slice(0, TOP);
   if (otherCurrency) console.log(`donations: ${otherCurrency} in another currency than ${currency} left out`);
   return {
-    goal,
+    goal: goalOf({ costs }),
     currency,
     total: total / 100,
     top: top.map(({ name, cents }) => ({ name, amount: cents / 100 })),

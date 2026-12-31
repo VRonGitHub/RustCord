@@ -145,7 +145,20 @@
     "names": "Namnen visas här som de skrevs in på Buy Me a Coffee. Lämna namnet tomt där eller gör ditt meddelande privat för att förbli anonym. Nya donationer syns inom några minuter. Donationer via PayPal visar ditt Discord-namn om du ansluter det först.",
     "help": "Andra sätt att hjälpa till: [ge RustCord en stjärna på GitHub](repo), [rapportera ett problem](issues) eller [förbättra en översättning](translations).",
     "strip": "Donationer finansierar utvecklingen.",
-    "stripButton": "Donera"
+    "stripButton": "Donera",
+    "costs": {
+      "title": "Vad donationerna går till",
+      "text": "RustCords kostnader för ett år, som täcks i den här ordningen. Priserna är avrundade och exklusive skatt.",
+      "covered": "Täckt",
+      "left": "{amount} kvar",
+      "months": "{done} av {count} månader",
+      "site": "Webbplats och Cloudflare",
+      "siteText": "Adressen rustcord.app och Cloudflare, som driver webbplatsen, RustCord-märket och RAM-topplistan.",
+      "mac": "Appsignering för macOS",
+      "macText": "Apples utvecklarmedlemskap, så att Mac-användare inte längre måste tillåta RustCord i Systeminställningar.",
+      "claude": "Claude",
+      "claudeText": "{amount} i månaden för den AI som hjälper till att skriva RustCord."
+    }
   },
   "footer": {
     "label": "Sidfot",

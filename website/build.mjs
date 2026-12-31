@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { donations } from "./lib/donations.js";
+import { donations, goalOf } from "./lib/donations.js";
 import { publicParts, withPayPal } from "./lib/paypal.js";
 import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
@@ -272,10 +272,10 @@ async function loadData(offline) {
 // live site has counted. Otherwise, or when one doesn't answer, the numbers the live site was
 // built with. Null without any: the pages then ask for donations without any numbers. Never a
 // reason for the build to fail.
-async function loadDonations(offline) {
-  const config = JSON.parse(read(ROOT, "donations.json"));
+async function loadDonations(offline, config) {
+  const goal = goalOf(config);
   const previous = join(DIST, "donations.json");
-  if (offline) return existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")) : null;
+  if (offline) return existsSync(previous) ? { ...JSON.parse(readFileSync(previous, "utf8")), goal } : null;
   const live = (path) =>
     fetch(`${SITE}${path}`, { signal: AbortSignal.timeout(10_000) })
       .then((response) => (response.ok ? response.json() : null))
@@ -289,7 +289,7 @@ async function loadDonations(offline) {
       console.log(`donations: ${error.message}, using the live site's`);
     }
   }
-  return built && publicParts({ ...built, goal: config.goal, paypal }, config);
+  return built && publicParts({ ...built, goal, paypal }, config);
 }
 
 // The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),
@@ -409,14 +409,74 @@ const money = (locale, currency) => (amount) =>
     }).format(amount),
   );
 
-// "$42 of $100" and its bar, for the home page and the donate page.
-function donateMeter(given, locale, messages) {
+// donations.json's costs, each with where on the bar it starts and ends: donations cover them
+// one after the other.
+function placeCosts({ costs }) {
+  let to = 0;
+  return costs.map(({ id, amount, months = 1 }) => ({ id, amount, months, from: to, to: (to += amount * months) }));
+}
+
+// The tick of what's covered, and the ring of a cost with its tick: on the bar and in the list.
+const TICK = '<path d="M-4.6.3-1.5 3.4 4.8-3.5"/>';
+const COST_MARK = `<circle r="10"/>${TICK}`;
+
+// "$42 of $1,375" and its bar, for the home page and the donate page. The bar is cut wherever a
+// cost or a month of one ends. On the donate page a covered month also has a tick, and the end of
+// each cost (with its last month) its mark. (All an SVG because the pages' security policy allows
+// no style attributes.)
+function donateMeter(given, costs, locale, messages, marked) {
   if (!given) return "";
   const amount = money(locale, given.currency);
-  return `<div class="goal">
+  const at = (sum) => `${+((sum / given.goal) * 100).toFixed(4)}%`;
+  const cuts = costs.flatMap(({ amount, months, from }) => Array.from({ length: months }, (_, month) => from + month * amount)).slice(1);
+  const mark = (kind, x, from, to, inside) =>
+    `<svg class="${kind}${costState(given.total, from, to)}" x="${at(x)}" y="50%" data-from="${from}" data-to="${to}">${inside}</svg>`;
+  const months = costs.flatMap(({ amount, months, from }) =>
+    Array.from({ length: months - 1 }, (_, month) => from + month * amount).map((start) => mark("goal-month", start + amount / 2, start, start + amount, TICK)),
+  );
+  const marks = costs.map(({ id, from, to }) =>
+    mark(
+      "goal-mark",
+      to,
+      from,
+      to,
+      `<g><title>${plain(messages[`donate.costs.${id}`])}</title><circle r="13"/><g class="cost-mark">${COST_MARK}</g></g>`,
+    ),
+  );
+  return `<div class="goal"${marked ? ` data-count="${Number(given.count) || 0}"` : ""}>
           <p><strong>${amount(given.total)}</strong> <span>${plain(messages["donate.goal"]).replace("{goal}", amount(given.goal))}</span></p>
-          <progress max="${given.goal}" value="${Math.min(given.total, given.goal)}" aria-label="${plain(messages["donate.barLabel"])}"></progress>
+          <div class="goal-bar">
+            <progress max="${given.goal}" value="${Math.min(given.total, given.goal)}" aria-label="${plain(messages["donate.barLabel"])}"></progress>
+            <svg class="goal-marks" aria-hidden="true">${cuts.map((sum) => `<line x1="${at(sum)}" x2="${at(sum)}" y2="100%"/>`).join("")}${marked ? [...months, ...marks].join("") : ""}</svg>
+          </div>
         </div>`;
+}
+
+// Covered, or the next one to be. app.js does the same when a donation comes in.
+const costState = (total, from, to) => (total >= to ? " is-covered" : total >= from ? " is-next" : "");
+
+// What the goal is made of: each cost, what it's for and how far donations have come with it.
+function donateCosts(given, costs, locale, messages) {
+  const text = (key) => plain(messages[`donate.costs.${key}`]);
+  const amount = money(locale, given?.currency ?? "USD");
+  const total = given?.total ?? NaN;
+  const rows = costs.map(({ id, amount: each, months, from, to }) => {
+    const open = months > 1 ? text("months").replace("{count}", String(months)) : text("left");
+    let state = "";
+    if (total >= to) state = text("covered");
+    else if (given && months > 1) state = open.replace("{done}", String(Math.max(0, Math.floor((total - from) / each))));
+    else if (total >= from) state = open.replace("{amount}", amount(to - total));
+    return `<li class="cost${costState(total, from, to)}" data-from="${from}" data-to="${to}"${months > 1 ? ` data-month="${each}"` : ""} data-open="${open}">
+            <svg class="cost-mark" viewBox="-11 -11 22 22" width="22" height="22" aria-hidden="true">${COST_MARK}</svg>
+            <b>${text(id)}</b>
+            <p>${text(`${id}Text`).replace("{amount}", amount(each))}</p>
+            <span class="cost-state">${state}</span>
+            <span class="cost-sum">${amount(to - from)}</span>
+          </li>`;
+  });
+  return `<ol class="cost-list" role="list" data-covered="${text("covered")}">
+          ${rows.join("\n          ")}
+        </ol>`;
 }
 
 // The highest amounts and everyone's names, newest first.
@@ -431,7 +491,7 @@ function donateNames(given, locale, messages) {
   // app.js puts newer donations into these, so what is still empty is there, but hidden.
   const unnamed = `<p class="donate-unnamed" data-text="${text("unnamed")}"${given.unnamed ? "" : " hidden"}>${text("unnamed").replace("{count}", String(given.unnamed))}</p>`;
   if (!names.length) return unnamed;
-  return `<div class="donate-names rise d2" data-donations="${Number(given.count) || 0}">
+  return `<div class="donate-names rise d2">
         <section>
           <h2>${text("topTitle")}</h2>
           <ol class="donors-top">${top.join("")}</ol>
@@ -448,7 +508,9 @@ function donateNames(given, locale, messages) {
 
 async function main() {
   const offline = process.argv.includes("--offline");
-  const [data, given, message] = await Promise.all([loadData(offline), loadDonations(offline), teamMessage(offline)]);
+  const config = JSON.parse(read(ROOT, "donations.json"));
+  const costs = placeCosts(config);
+  const [data, given, message] = await Promise.all([loadData(offline), loadDonations(offline, config), teamMessage(offline)]);
   const { all, problems } = loadMessages();
   const everyone = given && withPayPal(given);
 
@@ -583,7 +645,8 @@ async function main() {
           alternates,
           verifyDetails: verifyLines(stable, data.verify),
           changelog: page.id === "home" ? changelogList(data.changelog, locale, messages, stable.tag) : "",
-          donateMeter: donateMeter(everyone, locale, messages),
+          donateMeter: donateMeter(everyone, costs, locale, messages, page.id === "donate"),
+          donateCosts: page.id === "donate" ? donateCosts(everyone, costs, locale, messages) : "",
           donateNames: page.id === "donate" ? donateNames(everyone, locale, messages) : "",
           donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
           armHidden: arm ? "" : " hidden",

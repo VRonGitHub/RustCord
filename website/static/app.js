@@ -116,11 +116,11 @@
   }
 
   // ---------------------------------------------------------- live donations
-  // The donate page's lists come from the build; ask for the newest ones, also when the
-  // visitor comes back from donating.
-  const donors = document.querySelector("[data-donations]");
-  if (donors) {
-    let shown = Number(donors.dataset.donations);
+  // The donate page's numbers and lists come from the build; ask for the newest ones, also when
+  // the visitor comes back from donating.
+  const goal = document.querySelector(".goal[data-count]");
+  if (goal) {
+    let shown = Number(goal.dataset.count);
     let asked = 0;
 
     const listed = (name, amount) => {
@@ -136,6 +136,22 @@
       return item;
     };
 
+    // What the total covers by now, on the bar and in the list of costs.
+    const showCosts = (total, money) => {
+      for (const part of document.querySelectorAll(".goal-month, .goal-mark, .cost")) {
+        const from = Number(part.dataset.from);
+        const to = Number(part.dataset.to);
+        part.classList.toggle("is-covered", total >= to);
+        part.classList.toggle("is-next", total >= from && total < to);
+        const state = part.querySelector(".cost-state");
+        if (!state) continue;
+        const { open, month } = part.dataset;
+        if (total >= to) state.textContent = part.parentElement.dataset.covered;
+        else if (month) state.textContent = open.replace("{done}", Math.max(0, Math.floor((total - from) / month)));
+        else state.textContent = total < from ? "" : open.replace("{amount}", money(to - total));
+      }
+    };
+
     const showDonations = (given) => {
       const money = (amount) =>
         new Intl.NumberFormat(lang, {
@@ -145,8 +161,13 @@
           minimumFractionDigits: Number.isInteger(amount) ? 0 : 2,
         }).format(amount);
       shown = given.count;
-      document.querySelector(".goal strong").textContent = money(given.total);
-      document.querySelector(".goal progress").value = Math.min(given.total, given.goal);
+      goal.querySelector("strong").textContent = money(given.total);
+      const bar = goal.querySelector("progress");
+      bar.value = Math.min(given.total, bar.max);
+      showCosts(given.total, money);
+      // (Without any name the page was built without these lists.)
+      const donors = document.querySelector(".donate-names");
+      if (!donors) return;
       donors.querySelector(".donors-top").replaceChildren(...given.top.map((one) => listed(one.name, money(one.amount))));
       donors.querySelector(".donors").replaceChildren(...given.names.map((name) => listed(name)));
       const unnamed = donors.querySelector(".donate-unnamed");

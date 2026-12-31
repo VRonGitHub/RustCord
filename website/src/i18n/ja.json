@@ -145,7 +145,20 @@
     "names": "名前は Buy Me a Coffee で入力されたとおりに表示されます。名前を出したくない場合は、Buy Me a Coffee で名前を空欄にするか、メッセージを非公開にしてください。新しい寄付は数分以内に表示されます。PayPal での寄付は、先に Discord を連携すると Discord の名前が表示されます。",
     "help": "ほかの支援方法：[GitHub で RustCord にスターを付ける](repo)、[問題を報告する](issues)、[翻訳を改善する](translations)。",
     "strip": "寄付は開発資金になります。",
-    "stripButton": "寄付する"
+    "stripButton": "寄付する",
+    "costs": {
+      "title": "寄付の使い道",
+      "text": "RustCord の 1 年間の費用です。寄付は上から順に充てられます。金額は端数を丸めたもので、税は含みません。",
+      "covered": "目標額達成",
+      "left": "あと {amount}",
+      "months": "{count} か月中 {done} か月",
+      "site": "ウェブサイトと Cloudflare",
+      "siteText": "アドレス rustcord.app と、ウェブサイト、RustCord バッジ、RAM リーダーボードを動かす Cloudflare の料金です。",
+      "mac": "macOS 向けのアプリ署名",
+      "macText": "Apple の開発者メンバーシップの料金です。Mac のシステム設定で RustCord を許可する手間がなくなります。",
+      "claude": "Claude",
+      "claudeText": "RustCord の開発を手伝う AI の料金です（月 {amount}）。"
+    }
   },
   "footer": {
     "label": "フッター",

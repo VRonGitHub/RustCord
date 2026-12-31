@@ -15,7 +15,7 @@ lib/discord.js       connects a donor's Discord account and gives them the role 
 lib/ram.js           the RAM leaderboard in RustCord's settings (used by a Function)
 schema.sql           the database those three are in (Cloudflare D1)
 lib/team-message.js  checks the RustCord team's message (used by the build)
-donations.json       the donation goal, and donations whose names stay off the site
+donations.json       what the donation goal is made of, and donations whose names stay off the site
 functions/           /download/<os>, /api/releases, /api/stars, /api/donations, /api/paypal,
                      /api/discord, /api/ram
 ```
@@ -66,13 +66,13 @@ lasts ten minutes at most: it shows that the answer coming back belongs to the s
 
 ## Donations
 
-`/donate` shows the total against the goal, the ten highest amounts and everyone's names, and
-the home page has the total on one line. The button in the top bar leads there, and so does the
-one in the repository's README. PayPal is the preferred way to donate, so its button comes first.
-It leads to `/donate/paypal`, where donors can connect Discord before they pay (see Discord
-below). The build reads the numbers from Buy Me a Coffee's API with the token in `BMC_TOKEN`. Without the token, or when
-the API doesn't answer, it takes the ones the live site shows (`/donations.json`), and with
-neither the pages leave them out.
+`/donate` shows the total against the goal, what the goal is made of, the ten highest amounts and
+everyone's names, and the home page has the total on one line. The button in the top bar leads
+there, and so does the one in the repository's README. PayPal is the preferred way to donate, so
+its button comes first. It leads to `/donate/paypal`, where donors can connect Discord before they
+pay (see Discord below). The build reads the numbers from Buy Me a Coffee's API with the token in
+`BMC_TOKEN`. Without the token, or when the API doesn't answer, it takes the ones the live site
+shows (`/donations.json`), and with neither the pages leave them out.
 
 A new donation is on `/donate` within about a minute: the page asks `/api/donations`, which
 asks Buy Me a Coffee at most every 30 seconds per Cloudflare location, and only while somebody
@@ -84,9 +84,14 @@ has the page open. The home page gets its total from the build, so within the ho
   without a name and names that are an address or an advert count as "without a public name".
   Donations from one e-mail address or under one name are one person. The address itself, the
   name on the payment and the message never reach the site.
-- `donations.json` sets the `goal`. While `names` is `false`, the site shows the total and no
-  names at all. Its `hide` list takes the IDs (`support_id`) of donations whose names shouldn't
-  show.
+- `donations.json` lists a year's `costs`, in whole US dollars before tax. Together they are the
+  goal, and donations cover them in that order: each gets a tick once the total reaches its end, on
+  the bar and in the list under it. A cost with `months` is paid that often: the bar is cut at
+  every month, and each covered one has a tick too. Each `id` has its name and text in
+  `src/i18n/*.json` (`donate.costs.<id>` and `<id>Text`). Donations are never set back to zero, so
+  the next year's costs come on top of these.
+- While `names` is `false`, the site shows the total and no names at all. The `hide` list takes
+  the IDs (`support_id`) of donations whose names shouldn't show.
 
 ### PayPal
 

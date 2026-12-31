@@ -1,5 +1,9 @@
 {
-  "goal": 100,
+  "costs": [
+    { "id": "claude", "amount": 100, "months": 12 },
+    { "id": "site", "amount": 75 },
+    { "id": "mac", "amount": 100 }
+  ],
   "names": true,
   "hide": []
 }

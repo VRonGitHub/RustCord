@@ -145,7 +145,20 @@
     "names": "姓名按捐款者在 Buy Me a Coffee 上填写的内容显示。如果不想显示姓名，请在那里将姓名留空，或将留言设为私密。新的捐款会在几分钟内显示。通过 PayPal 捐款时，如果事先连接了 Discord，会显示你的 Discord 名称。",
     "help": "其他支持方式：[在 GitHub 上给 RustCord 加星](repo)、[报告问题](issues)或[改进翻译](translations)。",
     "strip": "捐款用于资助它的开发。",
-    "stripButton": "捐款"
+    "stripButton": "捐款",
+    "costs": {
+      "title": "捐款的用途",
+      "text": "RustCord 一年的开销，按此顺序筹集。价格为取整后的金额，不含税。",
+      "covered": "已筹足",
+      "left": "还差 {amount}",
+      "months": "{done} / {count} 个月",
+      "site": "网站和 Cloudflare",
+      "siteText": "网址 rustcord.app，以及运行网站、RustCord 徽章和内存排行榜的 Cloudflare。",
+      "mac": "macOS 应用签名",
+      "macText": "Apple 开发者会员资格。有了它，Mac 用户不必再到系统设置中允许 RustCord。",
+      "claude": "Claude",
+      "claudeText": "协助编写 RustCord 的 AI，每月 {amount}。"
+    }
   },
   "footer": {
     "label": "页脚",

@@ -145,7 +145,20 @@
     "names": "Nazwy pojawiają się tu tak, jak wpisano je na Buy Me a Coffee. Zostaw tam pustą nazwę albo ustaw swoją wiadomość jako prywatną, aby pozostać anonimowo. Nowe wpłaty pojawiają się w ciągu kilku minut. Przy wpłatach przez PayPal widać twoją nazwę z Discorda, jeśli wcześniej połączysz konto.",
     "help": "Inne sposoby pomocy: [daj RustCordowi gwiazdkę na GitHubie](repo), [zgłoś problem](issues) albo [popraw tłumaczenie](translations).",
     "strip": "Darowizny finansują jego rozwój.",
-    "stripButton": "Wesprzyj"
+    "stripButton": "Wesprzyj",
+    "costs": {
+      "title": "Na co idą wpłaty",
+      "text": "Roczne koszty RustCorda, pokrywane w tej kolejności. Ceny są zaokrąglone i nie zawierają podatku.",
+      "covered": "Pokryte",
+      "left": "Brakuje {amount}",
+      "months": "{done} z {count} miesięcy",
+      "site": "Strona i Cloudflare",
+      "siteText": "Adres rustcord.app oraz Cloudflare, dzięki któremu działają strona, odznaka RustCord i ranking zużycia RAM.",
+      "mac": "Podpis aplikacji na macOS",
+      "macText": "Członkostwo w programie deweloperskim Apple, żeby na Macu nie trzeba było zezwalać na uruchomienie RustCorda w Ustawieniach systemowych.",
+      "claude": "Claude",
+      "claudeText": "{amount} miesięcznie za AI, która pomaga pisać RustCorda."
+    }
   },
   "footer": {
     "label": "Stopka",
