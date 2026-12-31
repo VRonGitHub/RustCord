@@ -423,7 +423,7 @@ impl RustCord {
             let cell = Rect::from_min_size(pos2(area.left() + (i % cols) as f32 * CELL, top + 24.0 + (i / cols) as f32 * CELL), vec2(CELL, CELL));
             let user = self.store.users.get(uid).cloned();
             let av = Rect::from_center_size(pos2(cell.center().x, cell.top() + 30.0), vec2(48.0, 48.0));
-            paint_avatar(ui, av, user.as_ref().map(|u| u.avatar_or_default(64)), user.as_ref().map_or("?", |u| u.display_name()));
+            paint_avatar(ui, av, user.as_ref().map(|u| super::avatar_uri(u, 64, false)), user.as_ref().map_or("?", |u| u.display_name()));
             if *at != 0 {
                 let badge = Rect::from_center_size(av.left_top() + vec2(6.0, 6.0), vec2(22.0, 22.0));
                 p.circle_filled(badge.center(), 11.0, t.accent);

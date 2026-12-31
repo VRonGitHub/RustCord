@@ -768,6 +768,8 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | AutoClaimGifts | (none) | Claims every gift in the chat you have open. Discord doesn't allow automating an account, so using it is at your own risk. |
 | DoNotTrack | (none) | One switch for no activity at all: no game detection, no local Rich Presence connections, nothing shared about what you play or listen to, and no RustCord badge. |
 | BetterSessions | BetterSessions | Enhances the sessions (devices) menu: exact last-used timestamps, custom names saved on your PC, NEW badges for sessions first seen, and optional background checks with a desktop notification for new sessions. |
+| AlwaysAnimate | AlwaysAnimate | Animated avatars, avatar decorations, server icons, server banners and role gradients play all the time, not only while you point at them. |
+| NoF1 | NoF1 | F1 no longer opens the help page. |
 | CustomRPC | CustomRPC | Named Rich Presence profiles you write yourself: type, application name and ID, lines and links, images, buttons, party size and timestamps, in a grouped settings form. |
 | MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
 

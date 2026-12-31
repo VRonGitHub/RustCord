@@ -102,6 +102,7 @@ pub mod preview_message;
 pub mod quick_mention;
 pub mod no_typing_animation;
 pub mod image_link;
+pub mod no_f1;
 pub mod no_mosaic;
 pub mod show_all_message_buttons;
 pub mod view_raw;
@@ -109,6 +110,7 @@ pub mod message_latency;
 pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
+pub mod always_animate;
 pub mod auto_dnd_while_playing;
 pub mod music_rich_presence;
 pub mod one_ping_per_dm;
@@ -213,6 +215,8 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(DoNotTrack),
         Box::new(BetterSessions),
         Box::new(auto_claim_gifts::AutoClaimGifts),
+        Box::new(always_animate::AlwaysAnimate),
+        Box::new(no_f1::NoF1),
     ]
 }
 
@@ -223,7 +227,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests", "AlwaysAnimate", "NoF1"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());

@@ -3063,7 +3063,7 @@ impl RustCord {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let (rect, _) = ui.allocate_exact_size(vec2(80.0, 80.0), Sense::hover());
-                paint_avatar(ui, rect, user.map(|u| u.avatar_or_default(160)), name);
+                paint_avatar(ui, rect, user.map(|u| super::avatar_uri(u, 160, false)), name);
                 ui.add_space(8.0);
                 ui.label(bold(name).size(32.0).color(t.header_primary));
                 if let Some(u) = user {
@@ -3453,7 +3453,7 @@ impl RustCord {
                     channel_kind::DM => {
                         let user = channel.recipients.first();
                         let (rect, _) = ui.allocate_exact_size(vec2(80.0, 80.0), Sense::hover());
-                        paint_avatar(ui, rect, user.map(|u| u.avatar_or_default(160)), name);
+                        paint_avatar(ui, rect, user.map(|u| super::avatar_uri(u, 160, false)), name);
                         let username = user.map(|u| crate::streamer::username(u).into_owned()).unwrap_or_default();
                         (
                             name.to_string(),
@@ -5475,7 +5475,7 @@ impl RustCord {
             } else {
                 if super::COMPACT_AVATARS.load(std::sync::atomic::Ordering::Relaxed) {
                     let (rect, resp) = ui.allocate_exact_size(vec2(16.0, line), Sense::click());
-                    paint_avatar(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Some(m.author.avatar_or_default(32)), m.display_name());
+                    paint_avatar(ui, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Some(super::avatar_uri(&m.author, 32, false)), m.display_name());
                     open_profile(&resp.on_hover_cursor(CursorIcon::PointingHand), actions);
                 }
                 self.timed_out_icon(ui, m);
@@ -5793,7 +5793,7 @@ impl RustCord {
                             super::quote_line::reply_badge(ui, t);
                         } else {
                             let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                            paint_avatar(ui, rect, Some(r.author.avatar_or_default(32)), r.display_name());
+                            paint_avatar(ui, rect, Some(super::avatar_uri(&r.author, 32, false)), r.display_name());
                         }
                         // "@name" only when the reply pinged its author, like Discord.
                         let pinged = m.mentions.iter().any(|u| u.id == r.author.id);
@@ -5840,7 +5840,7 @@ impl RustCord {
                 ui.add_space(if compact { 64.0 } else { 72.0 });
                 ui.set_height(18.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                paint_avatar(ui, rect, Some(user.avatar_or_default(32)), user.display_name());
+                paint_avatar(ui, rect, Some(super::avatar_uri(user, 32, false)), user.display_name());
                 let guild = self.guild_of(m);
                 let member = guild.and_then(|g| self.store.members.get(&(g, user.id)));
                 let shown = self

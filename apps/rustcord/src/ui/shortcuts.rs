@@ -553,6 +553,12 @@ pub(crate) fn action_with(key: Key, m: Modifiers, mac: bool, overrides: &crate::
         .map(|s| s.action)
 }
 
+/// F1 opening the help page because it's built in (which NoF1 turns off),
+/// not because it was recorded.
+fn built_in_f1(key: Key, action: Action, overrides: &crate::keybinds::KeybindOverrides) -> bool {
+    key == Key::F1 && action == Action::Help && !overrides.contains_key("help")
+}
+
 /// The app-wide action for a key press with the built-in shortcuts.
 #[cfg(test)]
 pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
@@ -876,6 +882,7 @@ impl RustCord {
         let signed_in = self.screen == Screen::Main && !self.checks.is_up() && !self.account_held();
         let combos = self.shortcuts_open;
         let keybinds = &self.prefs.keybinds;
+        let no_f1 = self.rencord.enabled(rencord::plugins::no_f1::ID).is_some();
         // (A Custom Keybind answers in any app, this window too.)
         let global = |key: Key, m: Modifiers| {
             crate::keybinds::Binding::from_key(key, m).and_then(|b| b.virtual_key()).is_some_and(|(vk, mods)| crate::hotkey::is_toggle(vk, mods))
@@ -917,6 +924,7 @@ impl RustCord {
                     return false;
                 }
                 let Some(act) = action_with(*key, *modifiers, MAC, keybinds)
+                    .filter(|a| !(no_f1 && built_in_f1(*key, *a, keybinds)))
                     .filter(|_| !global(*key, *modifiers))
                     .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (*a != Action::AnswerCall || (ringing && !(writing && *key == Key::Enter))))
                 else {
@@ -1472,6 +1480,16 @@ mod tests {
         assert_eq!(press(Key::F), Some(Action::Search));
         assert_eq!(press(Key::P), Some(Action::Pins));
         assert_eq!(press(Key::Comma), Some(Action::Settings));
+    }
+
+    #[test]
+    fn no_f1_only_stops_the_built_in_key() {
+        let mut overrides = crate::keybinds::KeybindOverrides::new();
+        assert!(built_in_f1(Key::F1, Action::Help, &overrides));
+        assert!(!built_in_f1(Key::H, Action::Help, &overrides));
+        assert!(!built_in_f1(Key::F1, Action::Mute, &overrides));
+        overrides.insert("help".into(), crate::keybinds::Binding::from_key(Key::F1, Modifiers::NONE));
+        assert!(!built_in_f1(Key::F1, Action::Help, &overrides));
     }
 
     #[test]
