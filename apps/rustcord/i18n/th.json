@@ -5040,7 +5040,7 @@
   "This plugin has no settings.": "ปลั๊กอินนี้ไม่มีการตั้งค่า",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "โปรแกรมนี้รันในฐานะผู้ดูแลระบบ Windows จึงไม่ยอมให้ RustCord บันทึกเสียง RustCord ก็รีสตาร์ทในฐานะผู้ดูแลระบบได้เช่นกัน แล้วจะเสนอให้เชื่อมต่อคุณกลับเข้าสู่การโทร หรือให้ผู้ชมได้ยินทุกเสียงที่พีซีเครื่องนี้เล่น ยกเว้นเสียงการโทร",
   "This role is managed by an integration, so it can't be edited here.": "บทบาทนี้ถูกจัดการโดยการผสานการทำงาน จึงแก้ไขที่นี่ไม่ได้",
-  "This run's log, and the one before it.": "บันทึกของการเปิดใช้งานครั้งนี้ และครั้งก่อนหน้า",
+  "This run's log, and those of the five before it.": "บันทึกของการเปิดใช้งานครั้งนี้ และห้าครั้งก่อนหน้า",
   "This server has been removed from Discovery.": "เซิร์ฟเวอร์นี้ถูกลบออกจากการค้นพบ",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "เซิร์ฟเวอร์นี้ไม่ผ่านข้อกำหนดด้านกิจกรรมเป็นเวลา 1 สัปดาห์ หากเซิร์ฟเวอร์นี้ไม่ผ่านข้อกำหนดดังกล่าวเป็นเวลา 4 สัปดาห์ต่อเนื่อง เซิร์ฟเวอร์นี้จะถูกลบออกจากการค้นพบโดยอัตโนมัติ",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "เซิร์ฟเวอร์นี้ไม่ผ่านข้อกำหนดด้านกิจกรรมเป็นเวลา 3 สัปดาห์ต่อเนื่องแล้ว หากเซิร์ฟเวอร์ไม่ผ่านข้อกำหนดดังกล่าวอีกเป็นเวลา 1 สัปดาห์ เซิร์ฟเวอร์นี้จะถูกลบออกจากการค้นพบโดยอัตโนมัติ",

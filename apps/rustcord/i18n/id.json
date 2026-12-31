@@ -5022,7 +5022,7 @@
   "This plugin has no settings.": "Plugin ini tidak memiliki pengaturan.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Program ini berjalan sebagai administrator, jadi Windows tidak mengizinkan RustCord merekamnya. RustCord juga bisa dimulai ulang sebagai administrator, lalu menawarkan untuk menghubungkanmu kembali ke panggilan. Atau biarkan penontonmu mendengar semua yang diputar PC ini, kecuali panggilan.",
   "This role is managed by an integration, so it can't be edited here.": "Peran ini dikelola oleh integrasi, jadi tidak bisa diedit di sini.",
-  "This run's log, and the one before it.": "Log dari sesi ini, dan sesi sebelumnya.",
+  "This run's log, and those of the five before it.": "Log dari sesi ini, dan lima sesi sebelumnya.",
   "This server has been removed from Discovery.": "Server ini telah dihapus dari Discovery.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Server ini tidak memenuhi syarat aktivitas Discovery selama 1 minggu. Jika gagal selama 4 minggu berturut-turut, server ini akan dihapus dari Discovery secara otomatis.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Server ini tidak memenuhi syarat aktivitas Discovery selama 3 minggu berturut-turut. Jika gagal 1 minggu lagi, server ini akan dihapus dari Discovery.",

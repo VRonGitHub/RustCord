@@ -5021,7 +5021,7 @@
   "This plugin has no settings.": "Dette programtillegget har ingen innstillinger.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Dette programmet kjører som administrator, så Windows lar ikke RustCord ta det opp. RustCord kan også starte på nytt som administrator og tilbyr så å koble deg til samtalen igjen. Eller la seerne dine høre alt denne PC-en spiller av, unntatt samtalen.",
   "This role is managed by an integration, so it can't be edited here.": "Denne rollen administreres av en integrasjon, så den kan ikke redigeres her.",
-  "This run's log, and the one before it.": "Loggen fra denne kjøringen og den forrige.",
+  "This run's log, and those of the five before it.": "Loggen fra denne kjøringen og de fem forrige.",
   "This server has been removed from Discovery.": "Serveren er fjernet fra Utforsk.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Det er 1 uke siden serveren overholdt kravene for Utforsk. Hvis det går 4 uker til uten at kravenes overholdes, fjernes serveren automatisk fra Utforsk.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Serveren har ikke oppfylt Utforsk-kravene på 3 sammenhengende uker. Hvis det går 1 uke til uten at kravenes oppfylles, fjernes serveren automatisk fra Utforsk.",

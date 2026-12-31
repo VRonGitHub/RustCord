@@ -5020,7 +5020,7 @@
   "This plugin has no settings.": "Ovaj dodatak nema postavki.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Ovaj je program pokrenut kao administrator, pa Windows ne dopušta RustCordu da ga snima. I RustCord se može ponovno pokrenuti kao administrator, a zatim nudi da te ponovno spoji s pozivom. Ili dopusti gledateljima da čuju sve što ovo računalo reproducira, osim poziva.",
   "This role is managed by an integration, so it can't be edited here.": "Ovom ulogom upravlja integracija, pa se ovdje ne može uređivati.",
-  "This run's log, and the one before it.": "Dnevnik ovog pokretanja i prethodnog.",
+  "This run's log, and those of the five before it.": "Dnevnik ovog pokretanja i pet prethodnih.",
   "This server has been removed from Discovery.": "Ovaj server je uklonjen iz Otkrivanja.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Ovaj server pao je na provjeri aktivnosti tijekom 1 tjedna. Ako padne 4 tjedna zaredom, automatski se uklanja iz Otkrivanja.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Ovaj server pao je na provjeri aktivnosti tijekom 3 tjedna zaredom. Ako padne još 1 tjedan, uklanja se iz Otkrivanja.",

@@ -4866,7 +4866,7 @@ impl RustCord {
             self.prefs.debug_logging = v;
             self.save_prefs();
         }
-        if button_row(ui, t, "Log files", "This run's log, and the one before it.", "Open Folder", ButtonKind::Secondary) {
+        if button_row(ui, t, "Log files", "This run's log, and those of the five before it.", "Open Folder", ButtonKind::Secondary) {
             if let Some(dir) = crate::diagnostics::log_path().and_then(|p| p.parent()) {
                 open_folder(dir);
             }

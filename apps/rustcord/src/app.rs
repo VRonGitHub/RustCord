@@ -3104,6 +3104,8 @@ impl RustCord {
                 }
                 // Calls don't survive a new session; Discord announces the live ones again.
                 self.calls.clear();
+                // (Whether a stream you agreed to is still the same one, nobody said.)
+                self.golive_ui.plain_streams.clear();
                 // Nor do the archived threads loaded (as in Discord web).
                 self.older_threads.clear();
                 // Discord web asks for events' interested counts afresh in a new session.

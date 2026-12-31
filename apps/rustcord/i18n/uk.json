@@ -5043,7 +5043,7 @@
   "This plugin has no settings.": "Цей плагін не має налаштувань.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Ця програма працює від імені адміністратора, тому Windows не дає RustCord її записувати. RustCord теж може перезапуститися від імені адміністратора, а потім запропонує знову під'єднати тебе до дзвінка. Або нехай глядачі чують усе, що відтворює цей комп'ютер, крім дзвінка.",
   "This role is managed by an integration, so it can't be edited here.": "Цією роллю керує інтеграція, тому її не можна змінити тут.",
-  "This run's log, and the one before it.": "Журнал цього запуску та попереднього.",
+  "This run's log, and those of the five before it.": "Журнал цього запуску та п'яти попередніх.",
   "This server has been removed from Discovery.": "Цей сервер видалено з категорії «Знайомство з серверами».",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Показники активності цього сервера не відповідають вимогам категорії «Знайомство» впродовж 1 тижня. Якщо вимоги щодо активності не буде виконано ще протягом 4 тижнів, сервер буде видалено з цієї категорії.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Показники активності цього сервера не відповідають вимогам категорії «Знайомство» впродовж 3 тижнів поспіль. Якщо вимоги щодо активності не буде виконано ще протягом 1 тижня, сервер буде видалено з цієї категорії.",

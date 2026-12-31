@@ -5044,7 +5044,7 @@
   "This plugin has no settings.": "이 플러그인에는 설정이 없습니다.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "이 프로그램은 관리자 권한으로 실행 중이라 Windows가 RustCord의 녹음을 허용하지 않아요. RustCord도 관리자 권한으로 다시 시작할 수 있고, 그 뒤에 통화에 다시 연결할지 물어봐요. 또는 통화를 제외하고 이 PC에서 재생되는 모든 소리를 시청자에게 들려줄 수 있어요.",
   "This role is managed by an integration, so it can't be edited here.": "이 역할은 연동에서 관리하므로 여기서 수정할 수 없어요.",
-  "This run's log, and the one before it.": "이번 실행의 로그와 그 이전 로그입니다.",
+  "This run's log, and those of the five before it.": "이번 실행의 로그와 그 이전 다섯 번의 로그입니다.",
   "This server has been removed from Discovery.": "이 서버는 서버 찾기에서 제거되었어요.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "서버가 1주간 서버 찾기 활동 요구 조건을 충족하지 못했어요. 4주 연속으로 조건을 통과하지 못하면 서버 찾기에서 자동으로 제거돼요.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "서버가 3주 연속으로 서버 찾기 활동 요구 조건을 충족하지 못했어요. 1주 더 조건을 통과하지 못하면 서버 찾기에서 자동으로 제거돼요.",

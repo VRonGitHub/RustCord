@@ -5044,7 +5044,7 @@
   "This plugin has no settings.": "このプラグインには設定がありません。",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "このプログラムは管理者として実行されているため、WindowsがRustCordによる録音を許可していません。RustCordも管理者として再起動でき、その後、通話への再接続を提案します。または、通話を除き、このPCで再生されるすべての音を視聴者に聞かせることもできます。",
   "This role is managed by an integration, so it can't be edited here.": "このロールは連携によって管理されているため、ここでは編集できません。",
-  "This run's log, and the one before it.": "今回の起動のログと、その前のログです。",
+  "This run's log, and those of the five before it.": "今回の起動のログと、その前の5回分のログです。",
   "This server has been removed from Discovery.": "このサーバーは「サーバーディスカバリー」から削除されました。",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "このサーバーは1週間にわたりディスカバリーの活動要件を満たせませんでした。この状況が4週間続く場合は、自動的にディスカバリーから削除されます。",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "このサーバーは3週間にわたりディスカバリーの活動要件を満たせませんでした。この状況があと1週間続く場合は、自動的にディスカバリーから削除されます。",

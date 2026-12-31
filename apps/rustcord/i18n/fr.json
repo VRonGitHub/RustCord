@@ -5023,7 +5023,7 @@
   "This plugin has no settings.": "Ce plugin n'a aucun paramètre.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Ce programme s'exécute en tant qu'administrateur, donc Windows ne laisse pas RustCord l'enregistrer. RustCord peut lui aussi redémarrer en tant qu'administrateur, puis te propose de te reconnecter à l'appel. Ou laisse tes spectateurs entendre tout ce que joue ce PC, sauf l'appel.",
   "This role is managed by an integration, so it can't be edited here.": "Ce rôle est géré par une intégration : il ne peut pas être modifié ici.",
-  "This run's log, and the one before it.": "Le journal de cette session et celui d'avant.",
+  "This run's log, and those of the five before it.": "Le journal de cette session et ceux des cinq précédentes.",
   "This server has been removed from Discovery.": "Ce serveur a été retiré de Découverte.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Ce serveur n'a pas rempli les conditions d'activités de Découverte pendant 1 semaine. Si cela se produit pendant 4 semaines d'affilée, ce serveur sera automatiquement retiré de Découverte.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Ce serveur n'a pas rempli les conditions d'activités de Découverte pendant 3 semaines d'affilée. Si cela se produit pendant 1 semaine de plus, ce serveur sera retiré de Découverte.",

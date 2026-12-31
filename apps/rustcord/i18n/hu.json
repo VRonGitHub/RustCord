@@ -5038,7 +5038,7 @@
   "This plugin has no settings.": "Ennek a bővítménynek nincsenek beállításai.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Ez a program rendszergazdaként fut, ezért a Windows nem engedi, hogy a RustCord felvegye. A RustCord is újraindulhat rendszergazdaként, utána pedig felajánlja, hogy visszacsatlakoztat a híváshoz. Vagy hagyd, hogy a nézőid mindent halljanak, amit ez a gép lejátszik, a hívás kivételével.",
   "This role is managed by an integration, so it can't be edited here.": "Ezt a rangot egy integráció kezeli, ezért itt nem szerkeszthető.",
-  "This run's log, and the one before it.": "Ennek az indításnak és az előzőnek a naplója.",
+  "This run's log, and those of the five before it.": "Ennek az indításnak és az előző ötnek a naplója.",
   "This server has been removed from Discovery.": "A szerver el lett távolítva a Felfedezésből.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "A szerver nem felelt meg a Felfedezés aktivitási követelményeinek 1 hétig. Amennyiben a szerver 4 egymást követő héten nem felel meg, automatikusan eltávolításra kerül a Felfedezésből.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "A szerver nem felelt meg a Felfedezés aktivitási követelményeinek 3 egymást követő héten. Amennyiben a szerver további 1 hétig nem felel meg, eltávolításra kerül a Felfedezésből.",

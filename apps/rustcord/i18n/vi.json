@@ -5034,7 +5034,7 @@
   "This plugin has no settings.": "Plugin này không có cài đặt.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Chương trình này chạy với quyền quản trị viên nên Windows không cho RustCord ghi âm. RustCord cũng có thể khởi động lại với quyền quản trị viên, sau đó đề nghị kết nối lại bạn với cuộc gọi. Hoặc để người xem nghe mọi thứ PC này phát, trừ cuộc gọi.",
   "This role is managed by an integration, so it can't be edited here.": "Vai trò này được quản lý bởi một tích hợp, nên không thể chỉnh sửa ở đây.",
-  "This run's log, and the one before it.": "Nhật ký của lần chạy này và lần chạy trước đó.",
+  "This run's log, and those of the five before it.": "Nhật ký của lần chạy này và năm lần chạy trước đó.",
   "This server has been removed from Discovery.": "Máy chủ này đã bị loại bỏ khỏi mục Khám Phá.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Máy chủ này đã không đáp ứng các yêu cầu về hoạt động của Khám Phá trong 1 tuần. Nếu liên tục không đáp ứng trong 4 tuần liên tiếp, máy chủ này sẽ tự động bị loại khỏi Khám Phá.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Máy chủ này đã không đáp ứng các yêu cầu về hoạt động của Khám Phá trong 3 tuần liên tiếp. Nếu tiếp tục không đáp ứng trong tuần kế tiếp, máy chủ này sẽ tự động bị loại khỏi Khám Phá.",

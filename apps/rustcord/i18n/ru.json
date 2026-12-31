@@ -5046,7 +5046,7 @@
   "This plugin has no settings.": "У этого плагина нет настроек.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Эта программа запущена от имени администратора, поэтому Windows не даёт RustCord её записывать. RustCord тоже может перезапуститься от имени администратора, а затем предложит снова подключить вас к звонку. Или пусть зрители слышат всё, что воспроизводит этот компьютер, кроме звонка.",
   "This role is managed by an integration, so it can't be edited here.": "Эта роль управляется интеграцией, поэтому её нельзя изменить здесь.",
-  "This run's log, and the one before it.": "Журнал этого запуска и предыдущего.",
+  "This run's log, and those of the five before it.": "Журнал этого запуска и пяти предыдущих.",
   "This server has been removed from Discovery.": "Этот сервер был удалён из «Путешествия».",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Этот сервер уже неделю не соответствует требованиям «Путешествия» к активности. Если сервер не будет соответствовать требованиям в течение 4 недель подряд, то он будет автоматически удалён из «Путешествия».",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Этот сервер уже 3 недели не соответствует требованиям «Путешествия» к активности. Если сервер не будет соответствовать требованиям ещё неделю, то он будет удалён из «Путешествия».",

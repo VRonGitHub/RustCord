@@ -5039,7 +5039,7 @@
   "This plugin has no settings.": "Šis papildinys neturi nustatymų.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Ši programa veikia administratoriaus teisėmis, todėl „Windows“ neleidžia „RustCord“ jos įrašyti. „RustCord“ taip pat gali pasileisti iš naujo administratoriaus teisėmis ir tada pasiūlo vėl prijungti tave prie skambučio. Arba leisk žiūrovams girdėti viską, ką groja šis kompiuteris, išskyrus skambutį.",
   "This role is managed by an integration, so it can't be edited here.": "Šią rolę valdo integracija, todėl jos čia redaguoti negalima.",
-  "This run's log, and the one before it.": "Šio paleidimo ir ankstesnio žurnalas.",
+  "This run's log, and those of the five before it.": "Šio paleidimo ir penkių ankstesnių žurnalai.",
   "This server has been removed from Discovery.": "Tavo serveris buvo pašalintas iš atradimo sąrašo.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Šis serveris 1 savaitę neatitiko atradimo aktyvumo reikalavimų. Jei šis serveris jų neatitiks 4 savaites iš eilės, jis bus automatiškai pašalintas iš atradimo sąrašo.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Šis serveris 3 savaites iš eilės neatitiko atradimo aktyvumo reikalavimų. Jei šis serveris jų neatitiks dar 1 savaitę, jis bus pašalintas iš atradimo sąrašo.",

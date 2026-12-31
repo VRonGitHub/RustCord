@@ -166,14 +166,10 @@ impl Pictures {
             Err(why) if !why.is_gone() => why,
             Err(gone) => return Err(gone),
             Ok(answer) if whole_first => return Ok(answer),
-            Ok(answer) => {
-                shrinking().came();
-                return Ok(answer.shrunk());
-            }
+            Ok(answer) => return Ok(answer.shrunk()),
         };
         let Ok(other) = self.either_way(if whole_first { url } else { whole }, within).await else { return Err(why) };
         if whole_first {
-            shrinking().came();
             return Ok(other.shrunk());
         }
         // (Whatever else it says is about that one picture.)
@@ -269,12 +265,20 @@ impl Answer {
             Body::Browser(pieces) => pieces.next().await.transpose().map_err(Refused::from),
             Body::Plain(answer) => answer.chunk().await.map_err(Refused::from),
         };
-        // Some filters let a connection begin and stop it after a few KB. The
-        // picture is asked for again later: the other way then.
-        if let (Err(_), Some(from)) = (&piece, &self.from) {
-            from.pictures.prefer(!from.plainly);
-            if from.shrunk {
-                from.pictures.0.shrinking.lock().expect("pictures").missed();
+        if let Some(from) = &self.from {
+            let shrinking = || from.pictures.0.shrinking.lock().expect("pictures");
+            match &piece {
+                // Some filters let a connection begin and stop it after a few KB. The
+                // picture is asked for again later: the other way then.
+                Err(_) => {
+                    from.pictures.prefer(!from.plainly);
+                    if from.shrunk {
+                        shrinking().missed();
+                    }
+                }
+                // (Not before: what is stopped half way hasn't come.)
+                Ok(None) if from.shrunk => shrinking().came(),
+                Ok(_) => {}
             }
         }
         piece
@@ -292,9 +296,10 @@ pub struct Refused {
 }
 
 impl Refused {
-    /// (What stops a connection may answer itself, with a page that says so.)
+    /// (What stops a connection may answer itself, with a page that says so. And
+    /// a part of a file, or none of it, is not the file.)
     fn unless_fine(status: u16, kind: Option<&str>) -> Result<(), Self> {
-        if !(200..300).contains(&status) {
+        if !matches!(status, 200 | 203) {
             return Err(Self { status: Some(status), timed_out: false, why: format!("the server answered {status}") });
         }
         if kind.is_some_and(|kind| kind.starts_with("text/html")) {
@@ -398,8 +403,29 @@ mod tests {
         assert_eq!(asked.lock().unwrap().len(), before);
         // Until it is the other one that doesn't bring them.
         let (shrinks, _) = server(|_| Some(FINE));
-        assert!(pictures.shrunk_or_whole(&shrinks, &stopped, None).await.is_ok());
+        assert_eq!(all_of(pictures.shrunk_or_whole(&shrinks, &stopped, None).await).await, Ok(b"ok".to_vec()));
         assert!(!pictures.0.shrinking.lock().unwrap().whole());
+    }
+
+    /// (It begins well each time, whichever way it is asked for.)
+    #[tokio::test]
+    async fn a_picture_comes_whole_where_the_shrunk_ones_always_stop_half_way() {
+        let pictures = pictures();
+        let (stops, _) = server(|_| Some(CUT_OFF));
+        let (there, _) = server(|_| Some(FINE));
+        for _ in 0..2 {
+            assert_eq!(all_of(pictures.shrunk_or_whole(&stops, &there, None).await).await, Err(None));
+        }
+        assert_eq!(all_of(pictures.shrunk_or_whole(&stops, &there, None).await).await, Ok(b"ok".to_vec()));
+    }
+
+    #[tokio::test]
+    async fn part_of_a_file_is_not_the_file() {
+        let pictures = pictures();
+        for (answer, status) in [(PART, 206), (NOTHING, 204)] {
+            let (url, _) = server(if answer == PART { |_| Some(PART) } else { |_| Some(NOTHING) });
+            assert_eq!(whole(&pictures, &url).await, Err(Some(status)));
+        }
     }
 
     #[tokio::test]
@@ -475,6 +501,8 @@ mod tests {
     const STOPPED: &str = "403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const GONE: &str = "404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     const BROKEN: &str = "500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const PART: &str = "206 Partial Content\r\nContent-Range: bytes 0-1/9\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+    const NOTHING: &str = "204 No Content\r\nConnection: close\r\n\r\n";
     const PAGE: &str = "200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno";
 
     fn pictures() -> Pictures {
@@ -483,7 +511,11 @@ mod tests {
 
     /// The whole picture, or the server's answer when it isn't one.
     async fn whole(pictures: &Pictures, url: &str) -> Result<Vec<u8>, Option<u16>> {
-        let mut answer = pictures.either_way(url, None).await.map_err(|e| e.status)?;
+        all_of(pictures.either_way(url, None).await).await
+    }
+
+    async fn all_of(answer: Result<Answer, Refused>) -> Result<Vec<u8>, Option<u16>> {
+        let mut answer = answer.map_err(|e| e.status)?;
         let mut whole = Vec::new();
         while let Some(piece) = answer.chunk().await.map_err(|e| e.status)? {
             whole.extend_from_slice(&piece);

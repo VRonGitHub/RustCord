@@ -5043,7 +5043,7 @@
   "This plugin has no settings.": "इस प्लगइन की कोई सेटिंग नहीं है।",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "यह प्रोग्राम एडमिनिस्ट्रेटर के रूप में चल रहा है, इसलिए Windows, RustCord को इसे रिकॉर्ड नहीं करने देता। RustCord भी एडमिनिस्ट्रेटर के रूप में रीस्टार्ट हो सकता है और फिर आपको कॉल से दोबारा जोड़ने का विकल्प देता है। या अपने दर्शकों को कॉल छोड़कर इस PC की हर आवाज़ सुनने दें।",
   "This role is managed by an integration, so it can't be edited here.": "यह रोल एक इंटीग्रेशन द्वारा मैनेज होता है, इसलिए इसे यहाँ एडिट नहीं किया जा सकता.",
-  "This run's log, and the one before it.": "इस बार का लॉग, और उससे पिछला लॉग।",
+  "This run's log, and those of the five before it.": "इस बार का लॉग, और उससे पिछले पाँच लॉग।",
   "This server has been removed from Discovery.": "आपका सर्वर डिस्कवरी से हटा दिया गया है.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "इस सर्वर की डिस्कवरी एक्टिविटी की ज़रूरतें एक सप्ताह के लिए विफल हो गई है. अगर यह सर्वर लगातार 4 सप्ताह तक विफल हो जाता है, तो इसे ऑटोमैटिक तरीके से डिस्कवरी से हटा दिया जाएगा.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "इस सर्वर की डिस्कवरी एक्टिविटी की ज़रूरतें तीन सप्ताह के लिए विफल हो गई है. अगर यह सर्वर लगातार 1 सप्ताह तक विफल हो जाता है, तो इसे ऑटोमैटिक तरीके से डिस्कवरी से हटा दिया जाएगा.",

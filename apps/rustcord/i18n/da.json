@@ -5012,7 +5012,7 @@
   "This plugin has no settings.": "Dette plugin har ingen indstillinger.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Dette program kører som administrator, så Windows lader ikke RustCord optage det. RustCord kan også genstarte som administrator og tilbyder så at forbinde dig til opkaldet igen. Eller lad dine seere høre alt, hvad pc'en afspiller, undtagen opkaldet.",
   "This role is managed by an integration, so it can't be edited here.": "Denne rolle administreres af en integration, så den kan ikke redigeres her.",
-  "This run's log, and the one before it.": "Denne kørsels log og den forrige.",
+  "This run's log, and those of the five before it.": "Denne kørsels log og de fem forrige.",
   "This server has been removed from Discovery.": "Denne server er blevet fjernet fra Opdagelse.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Denne server har fejlet serveropdagelsens krav om aktivitet i 1 uge. Hvis denne server fejler i 4 uger i træk, vil den automatisk blive fjernet fra serveropdagelse.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Denne server har fejlet serveropdagelsens krav om aktivitet i 3 uger i træk. Hvis denne server fejler i 1 uger mere, vil den blive fjernet fra serveropdagelse.",

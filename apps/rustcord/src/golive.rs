@@ -1186,6 +1186,7 @@ impl RustCord {
         self.share_picker = None;
         self.golive_ui.picking = None;
         self.golive_ui.game_window = None;
+        self.golive_ui.plain_streams.clear();
     }
 
     // ---- gateway ------------------------------------------------------------------
@@ -1461,8 +1462,8 @@ impl RustCord {
             }
             self.toast(crate::i18n::tr("Couldn't connect to the stream. Try again."), true);
         }
-        // The call went away: so do its streams.
-        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty()) {
+        // The call went away: so do its streams, and what you agreed to about them.
+        if self.voice.is_none() && (self.go_live.is_some() || !self.watching.is_empty() || !self.golive_ui.plain_streams.is_empty()) {
             self.end_streams();
         }
         // "Watch Stream" from the channel list joined the call first: now watch.

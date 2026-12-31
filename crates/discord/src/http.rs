@@ -1663,7 +1663,7 @@ impl Http {
                 Err(e) if *method == Method::GET && attempt < 2 => {
                     let e = api_error(e);
                     Sent::done(&mut trace, None, 0, Some(e.clone()));
-                    log::warn!("GET {} failed ({e}), retrying", log_path(path));
+                    log::warn!("GET {} failed ({e}), retrying", path_shape(path));
                     unreached += 1;
                     drop(connection);
                     tokio::time::sleep(Duration::from_millis(500 * (attempt as u64 + 1))).await;
@@ -1705,7 +1705,7 @@ impl Http {
             }
             // (No way let it through to Discord. That mostly passes: once more, a little later.)
             if the_edges(status, &text) && !std::mem::replace(&mut turned_away, true) {
-                log::warn!("{method} {}: Discord's edge turned it away, asking once more", log_path(path));
+                log::warn!("{method} {}: Discord's edge turned it away, asking once more", path_shape(path));
                 on = self.line.now();
                 drop(connection);
                 tokio::time::sleep(TURNED_AWAY).await;
@@ -1727,7 +1727,7 @@ impl Http {
                 serde_json::from_str(&text)?
             });
         }
-        Err(anyhow!("rate limited too many times on {}", log_path(path)))
+        Err(anyhow!("rate limited too many times on {}", path_shape(path)))
     }
 
     /// A multipart form POST (sticker and soundboard uploads): text `fields`

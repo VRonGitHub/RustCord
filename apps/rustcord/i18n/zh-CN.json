@@ -5041,7 +5041,7 @@
   "This plugin has no settings.": "此插件没有设置。",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "这个程序以管理员身份运行，因此 Windows 不允许 RustCord 录制它。RustCord 也可以以管理员身份重启，然后会提示你重新连接通话。或者让观众听到这台电脑播放的所有声音（通话除外）。",
   "This role is managed by an integration, so it can't be edited here.": "此身份组由整合管理，因此无法在此处编辑。",
-  "This run's log, and the one before it.": "本次运行的日志，以及上一次运行的日志。",
+  "This run's log, and those of the five before it.": "本次运行的日志，以及前五次运行的日志。",
   "This server has been removed from Discovery.": "此服务器已经从“发现服务器”中移除。",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "此服务器已持续 1 周未满足“发现服务器”的活跃要求。如果连续 4 周不达标，“发现服务器”将自动移除此服务器。",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "此服务器已连续 3 周未满足“发现服务器”的活跃要求。如果再有 1 周不达标，“发现服务器”将移除此服务器。",

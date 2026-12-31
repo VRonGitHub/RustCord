@@ -5032,7 +5032,7 @@
   "This plugin has no settings.": "Bu eklentinin ayarı yok.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Bu program yönetici olarak çalıştığı için Windows, RustCord'un onu kaydetmesine izin vermiyor. RustCord da yönetici olarak yeniden başlayabilir ve ardından seni aramaya yeniden bağlamayı önerir. Ya da izleyicilerinin, arama dışında bu bilgisayarın çaldığı her şeyi duymasına izin ver.",
   "This role is managed by an integration, so it can't be edited here.": "Bu rol bir entegrasyon tarafından yönetiliyor, bu yüzden burada düzenlenemez.",
-  "This run's log, and the one before it.": "Bu çalıştırmanın günlüğü ve bir öncekinin günlüğü.",
+  "This run's log, and those of the five before it.": "Bu çalıştırmanın günlüğü ve önceki beşinin günlükleri.",
   "This server has been removed from Discovery.": "Bu sunucu Keşif'ten çıkarıldı.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Bu sunucu 1 haftalık Discord etkinlik gerekliliklerini karşılayamadı. Sunucu 4 hafta arka arkaya gereklilikleri karşılayamazsa otomatik olarak Keşif'ten çıkarılır.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Bu sunucu arka arkaya 3 hafta Discord etkinlik gerekliliklerini karşılayamadı. Sunucu 1 hafta daha gereklilikleri karşılayamazsa otomatik olarak Keşif'ten çıkarılır.",

@@ -950,10 +950,27 @@ pub fn drop_stale_files() {
     }
 }
 
-/// An address as it may be logged: without its query string or fragment
-/// (attachment links are signed, and the signature is in the query).
-pub fn log_url(url: &str) -> &str {
-    url.split(['?', '#']).next().unwrap_or(url)
+/// An address as it may be logged: the server, what kind of thing it is there
+/// (on Discord's own) and what kind of file. The log is sent to others: who
+/// posted which file where, a link's signature and the address of a picture
+/// that Discord only passes on are nobody's business.
+pub fn log_url(url: &str) -> String {
+    let plain = url.split(['?', '#']).next().unwrap_or(url);
+    let Some((server, path)) = plain.split_once("://").map(|(_, rest)| rest.split_once('/').unwrap_or((rest, ""))) else { return "…".into() };
+    let short = |s: &&str| (1..=5).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric());
+    let ending = path.rsplit('/').next().and_then(|name| name.rsplit_once('.')).map(|(_, ending)| ending).filter(short);
+    let kind = path.split_once('/').map(|(kind, _)| kind).filter(|_| discord::pictures::is_discords(url));
+    let mut place = format!("{}/", server.rsplit('@').next().unwrap_or(server));
+    if let Some(kind) = kind {
+        place += kind;
+        place.push('/');
+    }
+    place.push('…');
+    if let Some(ending) = ending {
+        place.push('.');
+        place += ending;
+    }
+    place
 }
 
 /// Forget every picture kept on disk (logging out: they belong to the account
@@ -1159,8 +1176,7 @@ impl BytesLoader for NetImages {
                     Entry::Failed("the file is too big to show".into(), Instant::now())
                 }
                 Err(Fetch::Net(e)) => {
-                    // (Without the query string: attachment links are signed. A chat can
-                    // hold a hundred: the first ones say it.)
+                    // (A chat can hold a hundred: the first ones say it.)
                     static SAID: AtomicUsize = AtomicUsize::new(0);
                     let level = if e.status != Some(404) && SAID.fetch_add(1, Ordering::Relaxed) < 30 { log::Level::Info } else { log::Level::Debug };
                     log::log!(level, "image failed: {}: {e}", log_url(&url));
@@ -1239,7 +1255,7 @@ mod decode_order_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{addresses, ask, asked_for, fit_of, shrink_to_cover};
+    use super::{addresses, ask, asked_for, fit_of, log_url, shrink_to_cover};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1252,6 +1268,21 @@ mod tests {
         assert_eq!(came(400, 300), None);
         assert_eq!(came(401, 301), None);
         assert_eq!(asked_for("https://cdn.discordapp.com/attachments/1/2/a.png?ex=1", &image::DynamicImage::new_rgba8(4000, 3000)), None);
+    }
+
+    #[test]
+    fn the_log_says_what_kind_of_picture_it_was_and_no_more() {
+        for (url, logged) in [
+            ("https://media.discordapp.net/attachments/123/456/my%20cat.png?ex=1&is=2&hm=3&width=4", "media.discordapp.net/attachments/….png"),
+            ("https://images-ext-1.discordapp.net/external/aB_c/https/example.com/me/secret.jpg?width=4", "images-ext-1.discordapp.net/external/….jpg"),
+            ("https://cdn.discordapp.com/soundboard-sounds/1581234567890123456", "cdn.discordapp.com/soundboard-sounds/…"),
+            ("https://name:password@example.com/me/secret.thing.jpeg#still", "example.com/….jpeg"),
+            ("https://example.com/a.very-long-name", "example.com/…"),
+            ("https://example.com", "example.com/…"),
+            ("C:\\Users\\name\\cat.png", "…"),
+        ] {
+            assert_eq!(log_url(url), logged);
+        }
     }
 
     #[test]

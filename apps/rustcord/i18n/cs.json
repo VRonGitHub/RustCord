@@ -5035,7 +5035,7 @@
   "This plugin has no settings.": "Tento plugin nemá žádná nastavení.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Tento program běží jako správce, takže Windows nedovolí RustCordu ho nahrávat. RustCord se může také restartovat jako správce a potom nabídne, že tě znovu připojí k hovoru. Nebo nech diváky slyšet všechno, co tento počítač přehrává, kromě hovoru.",
   "This role is managed by an integration, so it can't be edited here.": "Tato role je spravována propojením, takže ji tady nelze upravit.",
-  "This run's log, and the one before it.": "Protokol tohoto spuštění a toho předchozího.",
+  "This run's log, and those of the five before it.": "Protokol tohoto spuštění a pěti předchozích.",
   "This server has been removed from Discovery.": "Tento server byl odebrán z Vyhledávání.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Tento server týden nesplňoval požadavky na aktivitu pro zařazení do Vyhledávání. Pokud se tak stane 4 týdny po sobě, bude z Vyhledávání automaticky odebrán.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Tento server 3 týdny po sobě nesplňoval požadavky na aktivitu pro zařazení do Vyhledávání. Pokud tento stav potrvá ještě 1 týden, bude server z Vyhledávání automaticky odebrán.",

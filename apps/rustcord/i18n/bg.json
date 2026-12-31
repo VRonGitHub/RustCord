@@ -5045,7 +5045,7 @@
   "This plugin has no settings.": "Този плъгин няма настройки.",
   "This program runs as administrator, so Windows doesn't let RustCord record it. RustCord can restart as administrator too, and then offers to reconnect you to the call. Or let your viewers hear everything this PC plays, except the call.": "Тази програма работи като администратор, затова Windows не позволява на RustCord да я записва. RustCord също може да се рестартира като администратор и после предлага да те свърже отново с разговора. Или нека зрителите ти чуват всичко, което компютърът възпроизвежда, освен разговора.",
   "This role is managed by an integration, so it can't be edited here.": "Тази роля се управлява от интеграция, така че не може да се редактира тук.",
-  "This run's log, and the one before it.": "Логът от това стартиране и от предишното.",
+  "This run's log, and those of the five before it.": "Логът от това стартиране и от предишните пет.",
   "This server has been removed from Discovery.": "Този сървър е премахнат от Откриване.",
   "This server has failed Discovery activity requirements for 1 week. If this server fails for 4 weeks in a row, it will be automatically removed from Discovery.": "Този сървър не е отговорил на изискванията за активност за Откриване за 1 седмица. Ако този сървър не отговаря на изискванията 4 седмици подред, той ще бъде автоматично премахнат от Откриване.",
   "This server has failed Discovery activity requirements for 3 weeks in a row. If this server fails for 1 more week, it will be removed from Discovery.": "Този сървър не е отговорил на изискванията за активност за Откриване за 3 седмици. Ако този сървър не отговаря на изискванията още 1 седмица, той ще бъде премахнат от Откриване.",
