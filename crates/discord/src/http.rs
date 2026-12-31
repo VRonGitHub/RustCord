@@ -68,6 +68,8 @@ impl ApiError {
         let message = match &answer {
             Value::Object(_) => Http::error_message(&answer),
             _ if text.trim_start().starts_with(['{', '[', '"']) => "its answer can't be read".into(),
+            // (A whole web page, from the network in front of Discord.)
+            _ if text.trim_start().starts_with('<') => "its network turned the request away".into(),
             _ => text,
         };
         ApiError { status: status.as_u16(), code: answer["code"].as_u64(), message, retry_after: None, answer: answer.into() }
@@ -786,6 +788,8 @@ pub fn rate_limit_count() -> u64 {
 /// ([`ApiError::final_429`]).
 async fn rate_limited(limits: &Limits, route: &str, resp: wreq::Response) -> std::result::Result<String, ApiError> {
     let header = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<f64>().ok());
+    // Whose limit it is: this account's ("user") or one all share ("shared").
+    let whose = resp.headers().get("x-ratelimit-scope").and_then(|v| v.to_str().ok()).map_or_else(String::new, |s| format!(" ({s} limit)"));
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     if let Some(refused) = ApiError::final_429(&v) {
         return Err(refused);
@@ -797,8 +801,8 @@ async fn rate_limited(limits: &Limits, route: &str, resp: wreq::Response) -> std
     let secs = v.get("retry_after").and_then(Value::as_f64).or(header).unwrap_or(if from_discord { 1.0 } else { 30.0 });
     let global = v.get("global").and_then(Value::as_bool).unwrap_or(!from_discord);
     RATE_LIMITED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    guard::rate_limited();
-    log::warn!("rate limited{} on {route}, retrying in {secs}s", if global { " (global)" } else { "" });
+    guard::rate_limited(route);
+    log::warn!("rate limited{} on {route}, retrying in {secs}s{whose}", if global { " (global)" } else { "" });
     limits.limited(route, secs, global);
     Ok(format!("rate limited{}: retry in {secs:.1} s", if global { " (everything)" } else { "" }))
 }
@@ -1036,6 +1040,10 @@ fn referer(page: &str) -> String {
     format!("https://discord.com{}", if page.is_empty() { "/channels/@me" } else { page })
 }
 
+/// How long a request waits that Discord's edge turned away, before it is sent
+/// once more.
+const TURNED_AWAY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
+
 /// The HTTP version of a request to discord.com. What differs between the two
 /// is written differently as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1046,6 +1054,13 @@ pub(crate) enum Wire {
 
 /// What a request goes out on, and how it is written there.
 pub(crate) type On = (wreq::Client, Wire);
+
+/// Whether Discord's edge gave this answer, before Discord saw the request.
+/// (Discord's own refusals are JSON with another code.)
+fn the_edges(status: StatusCode, answer: &str) -> bool {
+    const INTERNAL_NETWORK_ERROR: u64 = 40333;
+    status == StatusCode::FORBIDDEN && !answer.is_empty() && serde_json::from_str::<Value>(answer).ok().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR)
+}
 
 /// The connection to discord.com: over HTTP/2, as every browser's is, until
 /// Discord's edge turns that away; from then on over HTTP/1.1.
@@ -1089,7 +1104,6 @@ impl Line {
     /// follow: a request can be turned away for what is in it, and HTTP/1.1
     /// is what no browser speaks to discord.com.
     pub(crate) fn turned_away(&self, wire: Wire, status: StatusCode, answer: &str) -> Option<On> {
-        const INTERNAL_NETWORK_ERROR: u64 = 40333;
         /// How long after both were turned away HTTP/2 is all that is tried.
         const PAUSE: Duration = Duration::from_secs(600);
         // (Nearly always.)
@@ -1097,8 +1111,7 @@ impl Line {
             return None;
         }
         let said = serde_json::from_str::<Value>(answer).ok();
-        // (Discord's own refusals are JSON with another code.)
-        let edges = status == StatusCode::FORBIDDEN && !answer.is_empty() && said.as_ref().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR);
+        let edges = the_edges(status, answer);
         let mut over_neither = self.over_neither.lock().unwrap_or_else(|e| e.into_inner());
         match wire {
             Wire::Http2 if edges && over_neither.is_none_or(|at| at.elapsed() > PAUSE) => return Some(self.http1()),
@@ -1172,7 +1185,7 @@ pub fn keep_cookies(kept: &str, keep: fn(String)) {
 }
 
 /// A client that connects and writes its requests as the browser does.
-fn browser_client(wire: Wire) -> wreq::ClientBuilder {
+pub(crate) fn browser_client(wire: Wire) -> wreq::ClientBuilder {
     let mut builder = wreq::Client::builder().emulation(crate::fingerprint::browser_emulation(wire));
     // (Safari's order isn't known.)
     if !cfg!(target_os = "macos") {
@@ -1624,6 +1637,7 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let mut unreached = 0;
+        let mut turned_away = false;
         let mut on = self.line.now();
         for attempt in 0..5 {
             let waiting = Instant::now();
@@ -1687,6 +1701,14 @@ impl Http {
             Sent::done(&mut trace, Some(status.as_u16()), text.len(), None);
             if let Some(other) = self.line.turned_away(on.1, status, &text) {
                 on = other;
+                continue;
+            }
+            // (No way let it through to Discord. That mostly passes: once more, a little later.)
+            if the_edges(status, &text) && !std::mem::replace(&mut turned_away, true) {
+                log::warn!("{method} {}: Discord's edge turned it away, asking once more", log_path(path));
+                on = self.line.now();
+                drop(connection);
+                tokio::time::sleep(TURNED_AWAY).await;
                 continue;
             }
             if !status.is_success() {

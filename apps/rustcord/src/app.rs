@@ -145,13 +145,65 @@ fn ready_place(
 pub const REPLACE_RUNNING: &str = "--replace";
 
 /// Has OpenGL draw the windows where Direct3D would, for a graphics driver
-/// that gets Direct3D wrong. (Everywhere but on Windows OpenGL draws them
-/// anyway.)
+/// that gets Direct3D wrong, as Settings → System's switch does. (Everywhere
+/// but on Windows OpenGL draws them anyway.)
 pub const OPENGL: &str = "--opengl";
 
 /// Starts a RustCord with this one's command line, which takes over from it:
 /// it is passed [`REPLACE_RUNNING`], and `more`.
 pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut cmd = crate::linux::desktop_command(exe);
+    #[cfg(not(target_os = "linux"))]
+    let mut cmd = std::process::Command::new(exe);
+    #[cfg(windows)]
+    voice::tell_successor(&mut cmd);
+    cmd.args(successor_words(more)).spawn().map(drop)
+}
+
+/// [`start_successor`], but the new RustCord runs as administrator. Windows asks the person
+/// first, and this waits for the answer: an error if it was no.
+#[cfg(windows)]
+pub fn start_successor_as_administrator(exe: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    // (A test window's successor wouldn't know that it is one: what an administrator's
+    // program gets is its command line, not the environment of the one that asked for it.)
+    if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    let words: Vec<String> = successor_words(&[]).iter().map(|word| quoted(word)).collect();
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (verb, file, words) = (wide("runas".as_ref()), wide(exe.as_os_str()), wide(words.join(" ").as_ref()));
+    let (window, folder) = (std::ptr::null_mut(), std::ptr::null());
+    // SAFETY: strings that end in 0 and live as long as the call.
+    let started = unsafe { ShellExecuteW(window, verb.as_ptr(), file.as_ptr(), words.as_ptr(), folder, SW_SHOWNORMAL) };
+    // (More than 32 is a success; that is all its "handle" says.)
+    if started as isize > 32 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// A word of a command line, as Windows programs take it apart again.
+#[cfg(windows)]
+fn quoted(word: &str) -> String {
+    if !word.is_empty() && !word.contains([' ', '\t', '"']) {
+        return word.into();
+    }
+    let mut quoted = String::from("\"");
+    let mut backslashes = 0;
+    for c in word.chars() {
+        // Backslashes count double before a quotation mark, and only there.
+        if c == '"' {
+            quoted.extend(std::iter::repeat_n('\\', backslashes + 1));
+        }
+        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
+        quoted.push(c);
+    }
+    quoted.extend(std::iter::repeat_n('\\', backslashes));
+    quoted + "\""
+}
+
+/// This RustCord's command line as its successor gets it (see [`start_successor`]).
+fn successor_words(more: &[&str]) -> Vec<String> {
     // (A restart isn't a sign-in: the new window doesn't start in the tray.)
     // (Nor is it for the link this one was started with, whose words count for nothing.)
     let given: Vec<String> = if crate::deep_links::of_this_launch().is_some() { Vec::new() } else { std::env::args().skip(1).collect() };
@@ -164,13 +216,29 @@ pub fn start_successor(exe: std::path::PathBuf, more: &[&str]) -> std::io::Resul
         args.push(REPLACE_RUNNING.into());
     }
     args.extend(more.iter().map(|a| a.to_string()));
-    #[cfg(target_os = "linux")]
-    let mut cmd = crate::linux::desktop_command(exe);
-    #[cfg(not(target_os = "linux"))]
-    let mut cmd = std::process::Command::new(exe);
-    #[cfg(windows)]
-    voice::tell_successor(&mut cmd);
-    cmd.args(args).spawn().map(drop)
+    args
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn words_come_out_of_a_command_line_as_they_went_in() {
+    let words = ["--replace", "", "two words", r"C:\a folder\", r"C:\folder\", r#"a "b\" c"#, r#"\"#, r#"x\\" "#];
+    let line: Vec<u16> = std::iter::once("rustcord.exe").chain(words).map(quoted).collect::<Vec<_>>().join(" ").encode_utf16().chain([0]).collect();
+    let mut count = 0;
+    // SAFETY: Windows' own reader of command lines; what it returns is read and freed here.
+    let read: Vec<String> = unsafe {
+        let list = windows_sys::Win32::UI::Shell::CommandLineToArgvW(line.as_ptr(), &mut count);
+        assert!(!list.is_null());
+        let text = |at: usize| {
+            let start = *list.add(at);
+            let length = (0..).take_while(|&i| *start.add(i) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(start, length))
+        };
+        let read = (1..count as usize).map(text).collect();
+        windows_sys::Win32::Foundation::LocalFree(list.cast());
+        read
+    };
+    assert_eq!(read, words);
 }
 
 /// Whether this RustCord takes part in the single-instance hand-over (a
@@ -548,6 +616,8 @@ pub struct RustCord {
     pub account_alerts: crate::ui::account_alerts::AccountAlerts,
     /// Held while there is a video to watch (see `screens_on.rs`).
     pub screens_on: Option<crate::screens_on::ScreensOn>,
+    /// `LocalPrefs::opengl` as it was when RustCord started, which it goes by.
+    pub started_with_opengl: bool,
     /// When the login page opened (dev aid `RUSTCORD_DEV_VIEW=login-done`).
     pub login_opened_at: Option<Instant>,
     /// Login page after a successful login: hidden, destroyed a bit later.
@@ -857,6 +927,8 @@ pub struct RustCord {
     pub badge_window: Option<crate::ui::badges::BadgeWindow>,
     /// The Christmas greeting is up.
     pub christmas: bool,
+    /// The countdown to 2027 and its greeting (`ui::new_year`).
+    pub new_year: crate::ui::new_year::NewYear,
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
     /// The RustCord team's message (`team_message`), one being tried out here
@@ -1160,6 +1232,7 @@ impl RustCord {
         }
         // As main.rs made the window.
         let native_frame = cfg!(windows) && prefs.windows_title_bar == Some(true);
+        let started_with_opengl = prefs.opengl;
         // Recheck drivers previously cleared by PrintWindow alone (#440).
         let frame_check_key = format!("screen: {gpu}");
         let check_frame = cfg!(windows) && prefs.windows_title_bar.is_none() && !gpu.is_empty() && prefs.frame_checked != frame_check_key;
@@ -1288,6 +1361,7 @@ impl RustCord {
             checks: Default::default(),
             account_alerts: Default::default(),
             screens_on: None,
+            started_with_opengl,
             login_opened_at: None,
             retired_login_view: None,
             group_invite: None,
@@ -1476,6 +1550,7 @@ impl RustCord {
             badges_wanted: Default::default(),
             badge_window: None,
             christmas: false,
+            new_year: Default::default(),
             whats_new: false,
             team_messages,
             team_test: None,
@@ -1709,6 +1784,14 @@ impl RustCord {
         // waiting for Discord would be sent as the next account.
         self.uploads.clear();
         self.compose = Default::default();
+        // Half a friend request, what was looked for among your friends, and
+        // a favourite that waits for its DM.
+        self.add_friend_input.clear();
+        self.add_friend_note.clear();
+        self.friends_search.clear();
+        self.pending_favorite_dms.clear();
+        self.favorites_menu = None;
+        self.favorites_dialog = None;
         // Its notification (with its sender's avatar) goes too, those on
         // their way never show, and clicking one opens nothing.
         crate::tray::clear_notifications();
@@ -2169,6 +2252,7 @@ impl RustCord {
         self.group_admin = None;
         self.badge_window = None;
         self.christmas = false;
+        self.new_year = Default::default();
         self.whats_new = false;
         self.badges_view = None;
         self.forget_searches();
@@ -3418,6 +3502,9 @@ impl RustCord {
                 let (was_live, was_here) = (live(self), here(self));
                 self.store.voice_state_update(&d);
                 self.stage_voice_state(&d);
+                if let Some(user) = user.filter(|_| !live(self)) {
+                    self.plain_stream_ended(user);
+                }
                 if was_live != live(self) && (was_here || here(self)) {
                     self.voice_cue(if was_live { crate::audio::Cue::StreamEnded } else { crate::audio::Cue::StreamStarted });
                 }
@@ -4185,6 +4272,10 @@ impl RustCord {
                 self.christmas = true;
                 return;
             }
+            "new-year" => {
+                self.new_year.open(self.ctx.input(|i| i.time));
+                return;
+            }
             "whats-new" => {
                 self.whats_new = true;
                 return;
@@ -4287,12 +4378,11 @@ impl RustCord {
                 }
                 return;
             }
-            "full-profile" => {
-                // The first friend's full profile (the DM list order).
-                let friend = self.store.dm_list().iter().copied().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
-                    c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
-                });
-                if let Some(u) = friend {
+            "full-profile" | "full-profile-request" => {
+                // The first friend's full profile (the DM list order), or that of the first
+                // who sent a friend request.
+                let kind = if dev == "full-profile" { 1 } else { 3 };
+                if let Some((_, u)) = self.dev_person(kind) {
                     self.current_guild = None;
                     self.open_full_profile(u, None);
                     if let Some(fp) = self.full_profile.as_mut() {
@@ -4301,12 +4391,11 @@ impl RustCord {
                 }
                 return;
             }
-            "profile-friend" => {
-                // The first friend's popout (the DM list order).
-                let friend = self.store.dm_list().iter().copied().filter_map(|c| self.store.channels.get(&c)).find_map(|c| {
-                    c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == 1)).cloned()
-                });
-                if let Some(u) = friend {
+            "profile-friend" | "profile-request" => {
+                // The first friend's popout (the DM list order), or that of the first who sent a
+                // friend request.
+                let kind = if dev == "profile-friend" { 1 } else { 3 };
+                if let Some((_, u)) = self.dev_person(kind) {
                     self.current_guild = None;
                     self.open_profile(u, None, Pos2::new(self.ctx.screen_rect().center().x - 150.0, 60.0));
                     if let Some(p) = self.profile.as_mut() {
@@ -4342,12 +4431,13 @@ impl RustCord {
                 }
                 return;
             }
-            "dm" | "dm-game" | "dm-system" | "gif" => {}
+            "dm" | "dm-game" | "dm-system" | "dm-request" | "gif" => {}
             d if d.starts_with("inbox") => {}
             _ => return,
         }
         let dms: Vec<Id> = self.store.dm_list().to_vec();
-        let pick = dms.into_iter().find(|id| {
+        let request = (dev == "dm-request").then(|| self.dev_person(3)).flatten().map(|(dm, _)| dm);
+        let pick = request.or_else(|| dms.into_iter().find(|id| {
             let Some(c) = self.store.channels.get(id) else { return false };
             let Some(u) = c.recipients.first().filter(|_| c.kind == channel_kind::DM) else { return false };
             match dev.as_str() {
@@ -4355,7 +4445,7 @@ impl RustCord {
                 "dm-game" => self.store.presences.get(&u.id).is_some_and(|p| p.game().is_some()),
                 _ => true,
             }
-        });
+        }));
         self.current_guild = None;
         self.select_channel(pick);
         match dev.as_str() {
@@ -4382,6 +4472,17 @@ impl RustCord {
             }
             _ => {}
         }
+    }
+
+    /// Dev aid: the first person of this kind of relationship who has a DM with you (friends in
+    /// the DM list's order), and that DM.
+    fn dev_person(&self, kind: u8) -> Option<(Id, discord::model::User)> {
+        let listed = self.store.dm_list();
+        let listed = listed.iter().filter_map(|id| self.store.channels.get(id));
+        listed.chain(self.store.channels.private()).filter(|c| c.kind == channel_kind::DM).find_map(|c| {
+            let u = c.recipients.first().filter(|u| self.store.relationships.get(&u.id).is_some_and(|r| r.kind == kind))?;
+            Some((c.id, u.clone()))
+        })
     }
 
     /// The other person in the open 1:1 DM (not group DMs).
@@ -6584,12 +6685,104 @@ fn dev_synth(ctx: &egui::Context, hz: f32, secs: f32, events: impl Fn(u32) -> Ve
     });
 }
 
+/// A `rest` dev-input line at work: the pointer stands still on one point of the window after
+/// another, to find what goes on changing under it by itself. (A note that takes the hover from the
+/// row it is shown for goes, comes back, and goes again.)
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+struct DevRest {
+    /// The points still to go, the next one last.
+    points: Vec<egui::Pos2>,
+    at: egui::Pos2,
+    /// What was hovered and which areas were up, by name, for each frame since the pointer came.
+    seen: Vec<std::collections::BTreeMap<String, String>>,
+    found: String,
+    began: Instant,
+    file: String,
+}
+
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+impl DevRest {
+    /// `rest STEP FILE`: the middle and the edges of everything there is to
+    /// point at, no two points closer than STEP px; the answer in FILE.
+    fn new(ctx: &egui::Context, step: f32, file: &str) -> Self {
+        /// About a minute's worth.
+        const MOST: usize = 450;
+        // (Hover texts come at once, so that they are part of it.)
+        ctx.style_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let (window, step) = (ctx.screen_rect().shrink(3.0), step.max(4.0));
+        let seen = ctx.viewport(|v| v.this_pass.widgets.layers().flat_map(|(_, all)| all).map(|w| w.interact_rect.intersect(window)).collect::<Vec<_>>());
+        let things: Vec<egui::Rect> = seen.into_iter().filter(|r| r.is_positive() && r.area() < window.area() / 3.0).collect();
+        // (All the middles before any edge.)
+        let edge = |r: &egui::Rect, side: egui::Vec2| r.center() + side * (r.size() / 2.0 - egui::Vec2::splat(2.0)).max(egui::Vec2::ZERO);
+        let sides = [egui::vec2(0.0, 0.0), egui::vec2(-1.0, 0.0), egui::vec2(1.0, 0.0), egui::vec2(0.0, -1.0), egui::vec2(0.0, 1.0)];
+        let mut taken = std::collections::HashSet::new();
+        let mut points: Vec<egui::Pos2> = sides.iter().flat_map(|side| things.iter().map(|r| edge(r, *side))).filter(|p| taken.insert(((p.x / step) as i32, (p.y / step) as i32))).collect();
+        let found = format!("{} things, {} points, {} of them left out\n", things.len(), points.len(), points.len().saturating_sub(MOST));
+        points.truncate(MOST);
+        points.reverse();
+        Self { points, at: egui::Pos2::ZERO, seen: Vec::new(), found, began: Instant::now(), file: file.to_string() }
+    }
+
+    /// Before each frame, with what the last one saw. False once every point has had its turn.
+    fn frame(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) -> bool {
+        /// Frames for a point to settle in, to look at it, and to be sure about one that changes.
+        const SETTLE: usize = 4;
+        const LOOK: usize = 5;
+        const SURE: usize = 26;
+        let mut now = ctx.viewport(|v| {
+            let hovered = v.interact_widgets.hovered.iter().map(|id| {
+                let what = v.prev_pass.widgets.get(*id).map(|w| format!("{:?} {:?} in {}", w.rect, w.sense, w.layer_id.short_debug_format()));
+                (format!("hover {id:?}"), what.unwrap_or_default())
+            });
+            hovered.collect::<std::collections::BTreeMap<_, _>>()
+        });
+        for layer in ctx.memory(|m| m.areas().visible_layer_ids()) {
+            let place = egui::AreaState::load(ctx, layer.id).map(|a| format!("{:?}", a.rect()));
+            now.insert(format!("area {}", layer.short_debug_format()), place.unwrap_or_default());
+        }
+        self.seen.push(now);
+        let settled = self.seen.get(SETTLE..).unwrap_or_default();
+        let changes = settled.windows(2).filter(|two| !two[0].keys().eq(two[1].keys())).count();
+        if settled.len() < LOOK || changes >= 2 && settled.len() < SURE {
+            return true;
+        }
+        if changes >= 4 {
+            let all = settled.iter().flatten().collect::<std::collections::BTreeMap<_, _>>();
+            let some: Vec<String> = all.into_iter().filter(|(name, _)| !settled.iter().all(|one| one.contains_key(*name))).map(|(name, what)| format!("    {name} {what}")).collect();
+            self.found += &format!("{} {}: {changes} changes in {} frames\n{}\n", self.at.x, self.at.y, settled.len(), some.join("\n"));
+        }
+        self.seen.clear();
+        let Some(next) = self.points.pop() else {
+            let _ = std::fs::write(&self.file, format!("{}done in {:.0} s\n", self.found, self.began.elapsed().as_secs_f32()));
+            return false;
+        };
+        self.at = next;
+        raw.events.push(egui::Event::PointerMoved(next));
+        true
+    }
+}
+
 fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
     use std::sync::Mutex;
     static QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static PRESSED: Mutex<Option<egui::Pos2>> = Mutex::new(None);
     if crate::diagnostics::dev_var_os("RUSTCORD_DEV_INPUT").is_none() {
         return;
+    }
+    #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+    static REST: Mutex<Option<DevRest>> = Mutex::new(None);
+    #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+    if let Ok(mut rest) = REST.lock() {
+        if let Some(at_work) = rest.as_mut() {
+            if !at_work.frame(ctx, raw) {
+                *rest = None;
+            }
+            ctx.request_repaint();
+            return;
+        }
     }
     if let Ok(mut q) = DEV_SYNTH.lock() {
         raw.events.append(&mut q);
@@ -6741,6 +6934,14 @@ fn dev_input(ctx: &egui::Context, raw: &mut egui::RawInput) {
         // `globalkey 135`: F24 counts as held (in any app); `globalkey 0`: let go.
         #[cfg(any(debug_assertions, feature = "dev-hooks"))]
         ("globalkey", [vk, ..]) => crate::hotkey::DEV_KEY.store(*vk as u32, std::sync::atomic::Ordering::Release),
+        // `rest 24 C:\shots\rest.txt`: see [`DevRest`].
+        #[cfg(any(debug_assertions, feature = "dev-hooks"))]
+        ("rest", [step, ..]) => {
+            if let (Ok(mut to), Some((_, file))) = (REST.lock(), rest.split_once(' ')) {
+                *to = Some(DevRest::new(ctx, *step, file.trim()));
+            }
+            ctx.request_repaint();
+        }
         ("shot", _) => {
             if let Ok(mut to) = SHOT.lock() {
                 *to = Some(rest.trim().to_string());

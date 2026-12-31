@@ -537,13 +537,54 @@ const SCRIPT_HEADER_ORDER: [&str; 14] = [
     "Cookie",
 ];
 
-/// The request for one of Discord's pages, or for a script `of` one, the way
-/// a browser makes it.
-pub(crate) fn page_load((client, wire): &(wreq::Client, Wire), url: &str, of: Option<&str>) -> wreq::RequestBuilder {
+/// The same for a picture that a page shows from another site.
+const PICTURE_HEADER_ORDER: [&str; 16] = [
+    "Host",
+    "Connection",
+    "sec-ch-ua-platform",
+    "User-Agent",
+    "sec-ch-ua",
+    "sec-ch-ua-mobile",
+    "Accept",
+    "Sec-Fetch-Site",
+    "Sec-Fetch-Mode",
+    "Sec-Fetch-Dest",
+    "Sec-Fetch-Storage-Access",
+    "Referer",
+    "Accept-Encoding",
+    "Accept-Language",
+    "Cookie",
+    "Priority",
+];
+
+/// A request for `url` with what a browser says about itself in every one.
+fn as_browser(client: &wreq::Client, url: &str) -> wreq::RequestBuilder {
     let mut req = client.get(url).header("user-agent", user_agent()).header("accept-language", accept_language()).header("accept-encoding", accept_encoding());
     for (name, value) in client_hints().into_iter().flatten() {
         req = req.header(name, value);
     }
+    req
+}
+
+/// The request for a picture on one of Discord's own servers, the way the
+/// browser with Discord open makes it. (But for AVIF, which RustCord can't
+/// show: it isn't among the kinds this asks for.)
+pub(crate) fn picture_load(client: &wreq::Client, url: &str) -> wreq::RequestBuilder {
+    let mut req = as_browser(client, url);
+    let accept = if cfg!(target_os = "macos") { "image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5" } else { "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" };
+    for (name, value) in [("accept", accept), ("sec-fetch-site", "cross-site"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "image"), ("referer", "https://discord.com/")] {
+        req = req.header(name, value);
+    }
+    if cfg!(target_os = "macos") {
+        return req;
+    }
+    req.header("sec-fetch-storage-access", "active").header("priority", "i").orig_headers(header_order(&PICTURE_HEADER_ORDER))
+}
+
+/// The request for one of Discord's pages, or for a script `of` one, the way
+/// a browser makes it.
+pub(crate) fn page_load((client, wire): &(wreq::Client, Wire), url: &str, of: Option<&str>) -> wreq::RequestBuilder {
+    let mut req = as_browser(client, url);
     let what = match of {
         Some(page) => [("accept", "*/*"), ("sec-fetch-site", "same-origin"), ("sec-fetch-mode", "no-cors"), ("sec-fetch-dest", "script"), ("referer", page)],
         None => {

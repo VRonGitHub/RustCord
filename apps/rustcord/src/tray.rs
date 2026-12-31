@@ -2452,6 +2452,11 @@ mod win {
         QUIT.store(RegisterWindowMessageW(quit.as_ptr()) as isize, Ordering::Relaxed);
         let show = wide(SHOW_MESSAGE);
         SHOW.store(RegisterWindowMessageW(show.as_ptr()) as isize, Ordering::Relaxed);
+        // While RustCord runs as administrator, these come from programs that don't: the
+        // taskbar, a RustCord started again, the installer.
+        for message in [&TASKBAR_CREATED, &QUIT, &SHOW] {
+            ChangeWindowMessageFilterEx(hwnd, message.load(Ordering::Relaxed) as u32, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
         add_icon(hwnd);
         toast::forget_left_behind();
         let mut msg: MSG = std::mem::zeroed();

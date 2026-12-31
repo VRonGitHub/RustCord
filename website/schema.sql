@@ -31,8 +31,11 @@ CREATE TABLE IF NOT EXISTS ram (
   name     TEXT    NOT NULL, -- the account's name on Discord; empty for one that isn't shown
   picture  TEXT,             -- its picture's hash there
   secret   TEXT    NOT NULL UNIQUE, -- SHA-256 of what their RustCord reports with
-  mb       REAL,             -- its average memory; none until the first report
-  reported INTEGER,          -- when that came (Unix time)
+  mb       REAL,             -- its record: the lowest average memory from 10 MB on; none until the first report
+  recorded INTEGER,          -- when that was reported (Unix time)
+  low      REAL,             -- its lowest average below 10 MB, if there ever was one
+  low_at   INTEGER,          -- when that was
+  reported INTEGER,          -- when RustCord last reported
   joined   INTEGER NOT NULL, -- when they joined
   checked  INTEGER NOT NULL, -- when the name and the picture came from Discord
   PRIMARY KEY (discord, system)

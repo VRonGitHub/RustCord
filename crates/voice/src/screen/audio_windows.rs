@@ -21,7 +21,7 @@ use tokio::sync::mpsc::Sender;
 #[cfg(target_os = "windows")]
 pub(super) use native::process_parents;
 #[cfg(target_os = "windows")]
-pub use native::note_what_started_this;
+pub use native::{note_what_started_this, runs_above};
 
 /// The environment variable in which a RustCord tells the one that takes over from it what had
 /// started it (see [`native::ABOVE`]).
@@ -214,6 +214,7 @@ mod native {
                 E_ACCESSDENIED, E_FAIL, ERROR_NO_MORE_FILES, FILETIME, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
             },
             Media::Audio::{Endpoints::IAudioMeterInformation, *},
+            Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
             System::{
                 Com::{
                     BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
@@ -227,7 +228,7 @@ mod native {
                     TH32CS_SNAPPROCESS,
                 },
                 Threading::{
-                    CreateEventW, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+                    CreateEventW, GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
                     WaitForSingleObject,
                 },
@@ -477,11 +478,15 @@ mod native {
         looked: Cell<Instant>,
         /// Looks in a row at which it played and nothing had been heard yet.
         unheard: Cell<u32>,
+        /// How many of them say that it can't be heard.
+        enough: u32,
     }
 
     impl Hearing {
         fn of(app: u32) -> Self {
-            Self { app, heard: Cell::new(false), looked: Cell::new(Instant::now()), unheard: Cell::new(0) }
+            // (Of a program that runs as administrator nothing is going to come.)
+            let enough = if runs_above(app) { 1 } else { DEAF_AFTER };
+            Self { app, heard: Cell::new(false), looked: Cell::new(Instant::now()), unheard: Cell::new(0), enough }
         }
 
         /// What the loopback brought.
@@ -497,12 +502,12 @@ mod native {
             if self.heard.get() {
                 return false;
             }
-            if self.unheard.get() < DEAF_AFTER && self.looked.get().elapsed() >= Duration::from_secs(1) {
+            if self.unheard.get() < self.enough && self.looked.get().elapsed() >= Duration::from_secs(1) {
                 self.looked.set(Instant::now());
                 let plays = plays(self.app).unwrap_or(false);
                 self.unheard.set(if plays { self.unheard.get() + 1 } else { 0 });
             }
-            self.unheard.get() >= DEAF_AFTER
+            self.unheard.get() >= self.enough
         }
     }
 
@@ -824,6 +829,38 @@ mod native {
         let [mut born, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
         unsafe { GetProcessTimes(HANDLE(process.as_raw_handle()), &mut born, &mut ended, &mut kernel, &mut user) }.ok()?;
         Some(u64::from(born.dwHighDateTime) << 32 | u64::from(born.dwLowDateTime))
+    }
+
+    /// Whether `pid` runs as administrator and RustCord doesn't: Windows keeps its sound from
+    /// RustCord then. (Windows shows such a program's rights to nobody below it, so one that
+    /// doesn't show them counts as well.)
+    pub fn runs_above(pid: u32) -> bool {
+        let elevated = |process: HANDLE| {
+            let mut token = HANDLE::default();
+            // SAFETY: the pointer is valid for the call, and the owned handle closes the token.
+            let token = unsafe {
+                OpenProcessToken(process, TOKEN_QUERY, &mut token)?;
+                OwnedHandle::from_raw_handle(token.0)
+            };
+            let (mut elevation, mut size) = (TOKEN_ELEVATION::default(), size_of::<TOKEN_ELEVATION>() as u32);
+            // SAFETY: as large as Windows is told.
+            unsafe {
+                let answer = Some((&raw mut elevation).cast());
+                GetTokenInformation(HANDLE(token.as_raw_handle()), TokenElevation, answer, size, &mut size)?;
+            }
+            Ok::<_, windows::core::Error>(elevation.TokenIsElevated != 0)
+        };
+        // SAFETY: the pseudo handle of this process needs no closing.
+        if elevated(unsafe { GetCurrentProcess() }).unwrap_or(true) {
+            return false;
+        }
+        // SAFETY: a plain call; the owned handle closes the process handle.
+        let other = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+            .map(|process| unsafe { OwnedHandle::from_raw_handle(process.0) });
+        match other.and_then(|process| elevated(HANDLE(process.as_raw_handle()))) {
+            Ok(elevated) => elevated,
+            Err(error) => error.code() == E_ACCESSDENIED,
+        }
     }
 
     /// What of [`ABOVE`] still runs.

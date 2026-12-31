@@ -512,6 +512,12 @@ impl ContextImpl {
                 }
             });
 
+            // RustCord: an area that takes no part in interaction hides nothing under it either,
+            // as `Areas::layer_id_at` has it. The texts in one used to take the hover away from
+            // the very thing it was shown for: a note about a row went, came back, and went again
+            // while the pointer was on it.
+            layers.retain(|layer| !self.memory.areas().lets_through(layer));
+
             viewport.hits = if let Some(pos) = viewport.input.pointer.interact_pos() {
                 let interact_radius = self.memory.options.style().interaction.interact_radius;
 

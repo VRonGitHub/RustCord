@@ -955,6 +955,38 @@ impl RustCord {
         }
     }
 
+    /// Discord's box on the profile of somebody whose friend request waits for
+    /// your answer (web module 477534): that `name` sent it, 14 px on 18, and
+    /// 8 px under it Accept and Ignore, 32 px high. 12 px in, 10 from above.
+    fn request_box(&self, ui: &mut Ui, t: &crate::style::Theme, user: Id, name: &str, kind: CardKind, themed: bool, out: &mut CardOut) {
+        // (--user-profile-overlay-background, a surface of its own on a theme.)
+        let (fill, edge) = match (themed, t.light) {
+            (true, false) => (crate::style::rgba(151, 151, 159, 41), Color32::TRANSPARENT),
+            (true, true) => (crate::style::rgba(255, 255, 255, 61), t.border_subtle),
+            (false, light) => (surface_highest(&self.theme), if light { t.border_subtle } else { Color32::TRANSPARENT }),
+        };
+        let said = crate::i18n::trf("{username} sent you a friend request.", &[("username", &name)]);
+        Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, edge)).rounding(8.0).inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let text = super::button::wrapped(ui, &said, FontId::proportional(14.0), 18.0, t.text_normal, ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), text.size().y), Sense::hover());
+            ui.painter().galley(r.min, text, t.text_normal);
+            ui.horizontal_wrapped(|ui| {
+                use super::button::{Button, Look, Size};
+                let live = !self.relationship_pending(user);
+                // (The full profile's Accept isn't coloured: its Message button is.)
+                let accept = Button::new(if kind == CardKind::Full { Look::Secondary } else { Look::Primary }, "Accept");
+                if accept.size(Size::Sm).enabled(live).show(ui, t).clicked() {
+                    out.friend = Some(true);
+                }
+                if Button::secondary("Ignore").size(Size::Sm).enabled(live).show(ui, t).clicked() {
+                    out.friend = Some(false);
+                }
+            });
+        });
+    }
+
     /// Background of the 300 px cards (popout, your account card, the DM
     /// panel): Discord's --background-surface-high, or the theme's top.
     fn popout_background(&self, user: Id, guild: Option<Id>) -> Color32 {
@@ -2021,6 +2053,15 @@ impl RustCord {
                 });
             }
 
+            // Their friend request, to answer: right under the name, or under the
+            // mutuals beside a DM.
+            let asked = !is_me && edit.is_none() && self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 3);
+            let themed = self.theme_colors(user.id, guild).is_some();
+            if asked && kind != CardKind::Panel {
+                ui.add_space(if kind == CardKind::Full { 16.0 } else { 12.0 });
+                self.request_box(ui, t, user.id, &display, kind, themed, &mut out);
+            }
+
             // "1 Mutual Friend • 6 Mutual Servers" under the badges.
             if expandable && !is_me {
                 if let Some(p) = profile {
@@ -2034,6 +2075,10 @@ impl RustCord {
                         }
                     }
                 }
+            }
+            if asked && kind == CardKind::Panel {
+                ui.add_space(16.0);
+                self.request_box(ui, t, user.id, &display, kind, themed, &mut out);
             }
 
             // An app's popout offers "Add App": Discord's 32 px secondary
@@ -2704,8 +2749,10 @@ impl RustCord {
 
     /// A card's friend button: adding goes out at once; removing asks first.
     fn friend_click(&mut self, user: &User, add: bool) {
-        if add {
-            self.relationship(user.id, true, "User Profile");
+        // (Turning a request down asks nothing first, as on Discord.)
+        let asked = self.store.relationships.get(&user.id).is_some_and(|r| r.kind == 3);
+        if add || asked {
+            self.relationship(user.id, add, "User Profile");
         } else {
             self.remove_friend = Some((user.id, user.username.clone()));
         }

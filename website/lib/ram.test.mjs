@@ -55,11 +55,11 @@ const seen = async () => {
 const secret = (n) => String(n).padStart(64, "0");
 const person = (n, more = {}) => (people[`code-number-${n}`] = { id: String(100000000000000000n + BigInt(n)), username: `user${n}`, global_name: `User ${n}`, avatar: "0123456789abcdef0123456789abcdef", ...more });
 const add = (n, system = "windows") => post(joins, { code: `code-number-${n}`, secret: secret(n), system });
-const tell = (n, mb) => post(onRequestPost, { secret: secret(n), mb });
+const tell = (n, mb, low) => post(onRequestPost, { secret: secret(n), mb, low });
 const names = (list) => list.top.map((row) => row.name);
 
 const none = { people: 0, top: [], marks: [] };
-const nobody = { ...none, low: none };
+const nobody = { ...none, low: { ...none, also: [] } };
 assert.deepEqual(await seen(), { made: now, windows: nobody, macos: nobody, linux: nobody });
 
 // Only whom Discord confirms, and their permission goes back at once.
@@ -92,7 +92,7 @@ assert.deepEqual(first.windows, {
     { id: "100000000000000003", name: "User 3", picture: "0123456789abcdef0123456789abcdef", mb: 71, at },
   ],
   marks: [[48, 2], [60, 1], [71, 1]],
-  low: none,
+  low: { ...none, also: [] },
 });
 assert.deepEqual([names(first.linux), first.macos], [["User 4"], nobody]);
 
@@ -104,8 +104,28 @@ assert.equal(await tell(1, 30), 204);
 now += 601;
 assert.deepEqual(names((await seen()).windows), ["User 1", "User 2", "User 5", "User 3"]);
 
+// The list has records: more memory later doesn't change one, nor does the same number again.
+const record = async (n) => {
+  const { windows } = await seen();
+  const of = (list) => list.top.filter((row) => row.name === `User ${n}`).map((row) => [row.mb, row.at]);
+  return [of(windows), of(windows.low)];
+};
+const set = now - 601;
+for (const mb of [300, 30, 30.04, 95.5]) {
+  now += 3601;
+  assert.equal(await tell(1, mb), 204);
+  now += 601;
+  assert.deepEqual(await record(1), [[[30, set]], []], String(mb));
+}
+now += 3601;
+// (Two reports at the same moment: the first one counts, and the other doesn't undo it.)
+assert.deepEqual(await Promise.all([tell(1, 29.9), tell(1, 88)]), [204, 204]);
+now += 601;
+assert.deepEqual(await record(1), [[[29.9, now - 601]], []]);
+
 // Nothing but what RustCord sends.
 for (const mb of [0, 0.04, 100001, -1, "60", null, undefined, [60], {}, true]) assert.equal(await tell(1, mb), 400, String(mb));
+for (const low of [0, -1, "9", null, 100001, [9]]) assert.equal(await tell(1, 60, low), 400, String(low));
 assert.equal(await post(onRequestPost, '{"secret":"' + secret(1) + '","mb":1e999}'), 400);
 for (const wrong of ["", "x".repeat(64), "A".repeat(64), secret(1) + "0", 5, null, { a: 1 }, [secret(1)]]) {
   assert.equal(await post(onRequestPost, { secret: wrong, mb: 60 }), 404);
@@ -155,7 +175,38 @@ const low = (await seen()).windows;
 assert.deepEqual([names(low.low), low.low.top.map((row) => row.mb), low.low.people, low.low.marks], [["User 16", "User 14"], [3.2, 9.9], 2, [[3, 1], [9, 1]]]);
 assert.ok(low.top.every((row) => row.mb >= 10) && names(low).includes("User 15") && low.marks.every(([mb]) => mb >= 10));
 assert.equal(low.people, low.top.length);
+
+// One of each: they stay on the usual list with their record there, and RustCord is told that they
+// are on both. It can send the two at once.
+const day = now - 601;
+now += 3601;
+assert.equal(await tell(14, 55), 204);
+assert.equal(await tell(15, 12, 8), 204);
+now += 601;
+const twice = (await seen()).windows;
+assert.deepEqual(await record(14), [[[55, now - 601]], [[9.9, day]]]);
+assert.deepEqual(await record(15), [[[10, day]], [[8, now - 601]]], "10 MB was the lower one from there on");
+assert.deepEqual([twice.low.people, twice.low.also], [3, [[10, 1], [55, 1]]]);
+assert.equal(twice.people, low.people + 1);
 for (const n of [14, 15, 16]) assert.equal(await post(leaves, { secret: secret(n) }), 204);
+
+// Rows from before records were kept: their last average, whichever list it is for, with the date
+// of the last report.
+for (const [n, mb] of [[17, 44], [18, 6.5]]) {
+  person(n);
+  assert.equal(await add(n), 204);
+  assert.equal(await tell(n, 70), 204);
+  db.prepare("UPDATE ram SET mb = ?, recorded = NULL, low = NULL, low_at = NULL WHERE name = ?").run(mb, `User ${n}`);
+}
+const old = now;
+now += 601;
+assert.deepEqual([await record(17), await record(18)], [[[[44, old]], []], [[], [[6.5, old]]]]);
+now += 3601;
+assert.equal(await tell(17, 61), 204);
+assert.equal(await tell(18, 61), 204);
+now += 601;
+assert.deepEqual([await record(17), await record(18)], [[[[44, old]], []], [[[61, now - 601]], [[6.5, old]]]]);
+for (const n of [17, 18]) assert.equal(await post(leaves, { secret: secret(n) }), 204);
 
 // Another computer takes the place over; another system has its own.
 assert.equal(await post(joins, { code: "code-number-2", secret: secret(22), system: "windows" }), 204);
@@ -179,11 +230,11 @@ assert.deepEqual([names(without.windows).includes("User 2"), without.macos], [fa
 person(1, { global_name: "New name", avatar: null });
 person(3, { id: "100000000000009999" });
 now += 8 * 24 * 3600;
-assert.equal(await tell(1, 31), 204);
+assert.equal(await tell(1, 29), 204);
 assert.equal(await tell(3, 70), 204);
 now += 601;
 const renamed = (await seen()).windows.top;
-assert.deepEqual(renamed.find((row) => row.mb === 31), { id: "100000000000000001", name: "New name", picture: null, mb: 31, at: now - 601 });
+assert.deepEqual(renamed.find((row) => row.mb === 29), { id: "100000000000000001", name: "New name", picture: null, mb: 29, at: now - 601 });
 assert.equal(renamed.find((row) => row.mb === 70).name, "User 3");
 
 // Leaving is at once, and only one's own place.

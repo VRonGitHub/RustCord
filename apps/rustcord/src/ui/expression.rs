@@ -970,15 +970,21 @@ pub(super) fn tile_frame(ui: &Ui, rect: Rect, moving: &str, scrolling: bool, pla
     frame
 }
 
+/// A list of the GIF tab's, scrolled back to its top if asked.
+fn gif_list(id: impl std::hash::Hash, from_top: bool) -> egui::ScrollArea {
+    let area = crate::ui::scroll::vertical().id_salt(id).auto_shrink([false, false]);
+    if from_top { area.vertical_scroll_offset(0.0) } else { area }
+}
+
 /// Two-column masonry of GIFs. With Discord's "Play GIFs when Discord is
 /// focused" every tile in view plays, as in Discord; otherwise (or in High
 /// Performance Mode) tiles show a still and the hovered one plays once the
 /// pointer rests on it. The hovered tile gets a star (favourite) when `favs`
-/// is loaded.
+/// is loaded. `from_top`: another list than the last one drawn.
 #[allow(clippy::too_many_arguments)]
-fn masonry(ui: &mut Ui, t: &Theme, salt: &str, tiles: &[Tile], mut library: Option<&mut super::gif_folders::Library>, favs: Option<&Frecency>, action: &mut Option<GifAction>, played: &mut Vec<String>) {
+fn masonry(ui: &mut Ui, t: &Theme, salt: &str, from_top: bool, tiles: &[Tile], mut library: Option<&mut super::gif_folders::Library>, favs: Option<&Frecency>, action: &mut Option<GifAction>, played: &mut Vec<String>) {
     let autoplay = super::gif_plays_now(false);
-    crate::ui::scroll::vertical().id_salt(("gif_grid", salt)).auto_shrink([false, false]).show(ui, |ui| {
+    gif_list(("gif_grid", salt), from_top).show(ui, |ui| {
         let gap = 6.0;
         let col_w = ((ui.available_width() - gap) / 2.0).floor();
         let origin = ui.cursor().min;
@@ -1053,8 +1059,8 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
 
 /// The GIF picker's first page: Favourites, Trending and Discord's categories,
 /// each over a clip (`(still, clip)`) that plays like the grid's tiles.
-fn gif_home(ui: &mut Ui, t: &Theme, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], action: &mut Option<GifAction>, played: &mut Vec<String>) {
-    crate::ui::scroll::vertical().id_salt("gif_home").auto_shrink([false, false]).show(ui, |ui| {
+fn gif_home(ui: &mut Ui, t: &Theme, from_top: bool, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], action: &mut Option<GifAction>, played: &mut Vec<String>) {
+    gif_list("gif_home", from_top).show(ui, |ui| {
         let gap = 8.0;
         let w = ((ui.available_width() - gap) / 2.0).floor();
         let th = 110.0;
@@ -1491,7 +1497,9 @@ impl RustCord {
                             let note = if !f.favorite_gifs.is_empty() && q.is_empty() { crate::i18n::tr("This folder is empty.") } else if q.is_empty() { crate::i18n::tr("No favourites yet: hover a GIF and click its star.") } else { crate::i18n::tr("No favourites match that search.") };
                             centred_note(ui, t, body, note);
                         } else {
-                            masonry(&mut bui, t, "favourites", &tiles, library, favs, &mut action, &mut played);
+                            let folder = library.as_ref().and_then(|lib| lib.open_folder()).unwrap_or_default();
+                            let from_top = g.goes_to((page, format!("{folder}/{q}")));
+                            masonry(&mut bui, t, "favourites", from_top, &tiles, library, favs, &mut action, &mut played);
                         }
                     }
                 }
@@ -1503,12 +1511,14 @@ impl RustCord {
                     Some(Ok(list)) => {
                         let tiles: Vec<Tile> = list.iter().map(Tile::from_gif).collect();
                         let salt = if searching { "results" } else { "trending" };
-                        masonry(&mut bui, t, salt, &tiles, None, favs, &mut action, &mut played);
+                        let from_top = g.goes_to((page, format!("{salt}/{}", g.query.as_deref().unwrap_or_default())));
+                        masonry(&mut bui, t, salt, from_top, &tiles, None, favs, &mut action, &mut played);
                     }
                 }
             } else {
                 let fav_bg = favs.and_then(|f| f.favorite_gifs.first()).map(|g| (poster(&playable(&g.src)), format!("{}#anim", playable(&g.src))));
-                gif_home(&mut bui, t, fav_bg, trending_bg, &cats, &mut action, &mut played);
+                let from_top = g.goes_to((page, String::new()));
+                gif_home(&mut bui, t, from_top, fav_bg, trending_bg, &cats, &mut action, &mut played);
             }
         }
 
@@ -1781,7 +1791,7 @@ impl RustCord {
             let active: usize = ui.ctx().data(|d| d.get_temp(mem.with("active"))).unwrap_or(0);
             let mut rui = ui.new_child(UiBuilder::new().max_rect(rail_r));
             // (A new search starts at the top.)
-            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or(changed.then_some(0));
+            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or((changed || focus).then_some(0));
             let layout = grid_layout(&sections, grid_r.width(), STICKER_COLS, &collapsed);
             let reveal = mark.walk(&keys, &items_shown(&sections, &collapsed), STICKER_COLS);
             let mut fill = Fill::default();
@@ -2146,8 +2156,9 @@ impl RustCord {
             let mut rui = ui.new_child(UiBuilder::new().max_rect(rail_r));
             // (The "standard emoji" button below the rail was pressed last frame.)
             let pending: Option<usize> = ui.ctx().data_mut(|d| d.remove_temp(mem.with("jump")));
-            // (A new search starts at the best answer, at the top.)
-            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or(pending).or(changed.then_some(0));
+            // (A new search starts at the best answer, at the top; so does the
+            // picker each time it opens.)
+            let jump = rail(&mut rui, t, mem.with("rail"), &sections, active).or(pending).or((changed || focus).then_some(0));
             let cols = ((grid_r.width() / CELL).floor() as usize).max(6);
             let layout = grid_layout(&sections, grid_r.width(), cols, &collapsed);
             let reveal = mark.walk(&keys, &items_shown(&sections, &collapsed), cols);

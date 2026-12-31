@@ -40,6 +40,7 @@ mod onboarding;
 pub mod boosts;
 pub mod button;
 mod christmas;
+pub mod new_year;
 pub mod interactions;
 pub(crate) mod lock_window;
 mod login;
@@ -750,6 +751,7 @@ impl RustCord {
         self.stranger_confirm_ui(ctx);
         self.call_refused_ui(ctx);
         self.sound_question_ui(ctx);
+        self.plain_question_ui(ctx);
         self.message_too_long_ui(ctx);
         self.channel_topic_ui(ctx);
         self.follow_ui(ctx);
@@ -830,6 +832,7 @@ impl RustCord {
         self.add_server_ui(ctx);
         self.badges_ui(ctx);
         self.christmas_ui(ctx);
+        self.new_year_ui(ctx);
         self.whats_new_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();

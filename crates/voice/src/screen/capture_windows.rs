@@ -50,7 +50,7 @@ mod follow;
 #[path = "fullscreen_windows.rs"]
 mod fullscreen;
 
-pub use audio::{note_what_started_this, tell_successor};
+pub use audio::{note_what_started_this, runs_above, tell_successor};
 pub(crate) use audio::{playing as playing_apps, OneApp};
 pub(crate) use cursor::Pointer;
 pub(crate) use follow::Followed;

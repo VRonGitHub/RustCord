@@ -1,9 +1,10 @@
 //! What the "What's New" window (`ui::whats_new`) says about this version.
 //!
 //! Rewritten for every release, betas too, in the commit that raises the
-//! version (a test fails until it is). Keep it short: the three to six changes
-//! people will notice, one plain sentence each. Everything else, and who made
-//! it, belongs in the release notes on GitHub, which the window links to.
+//! version (a test fails until it is). Everything people can notice is in it,
+//! the most important first, one plain sentence each: the window scrolls. More
+//! about a change, and who made it, belongs in the release notes on GitHub,
+//! which the window links to.
 //!
 //! The texts go through `i18n::tr`: with an entry in `i18n/<locale>.json` they
 //! are shown in that language, and in English without one.
@@ -32,26 +33,39 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.66",
+    version: "0.4.67",
     date: (2026, 12, 31),
     sections: &[
         Section {
             kind: Kind::New,
             changes: &[
-                ("Quests from start to finish.", "Claim rewards, codes and Orbs in RustCord. The new plugin QuestHelper plays the videos and claims for you."),
-                ("Report to Discord.", "Messages and profiles can be reported from their menus, with Discord's own form."),
-                ("Hebrew and Arabic.", "Right-to-left messages read the right way round, also while you write them."),
+                ("Happy New Year!", "A countdown to midnight in your own time zone, and a card on New Year's Day."),
+                ("Streams without end-to-end encryption.", "RustCord asks whether you want to watch one anyway, instead of turning it away."),
+                ("Friend requests where you see the person.", "Accept or ignore one in the direct message or on the profile."),
             ],
         },
         Section {
             kind: Kind::Improved,
-            changes: &[("Connects like today's browsers.", "That may help against accounts being suspended for no reason, but it isn't proven.")],
+            changes: &[
+                ("RAM leaderboard.", "Everybody stays listed with their record, even if their RustCord uses more later."),
+                ("Plugins.", "Tags such as \"Vencord port\" stand above the name, so that the credits fit."),
+                ("GIFs, stickers and emoji.", "The picker starts at the top each time you open it or search."),
+                ("This window.", "It shows everything that changed, and scrolls."),
+                ("Log files.", "The last five runs are kept, which helps to find the cause of a problem."),
+            ],
         },
         Section {
             kind: Kind::Fixed,
             changes: &[
-                ("Sound of streams.", "Streams you watch no longer stutter, and sharing a program run as administrator has sound or says why not."),
-                ("Calls without a microphone.", "You hear everyone in a call, even when your microphone can't be opened."),
+                ("Pictures that stayed blurred.", "They load the way a browser loads them, and from a second server where the first is blocked."),
+                ("Sound of programs run as administrator.", "RustCord can restart as administrator, so that your viewers hear the program you share."),
+                ("Scrambled shapes and text.", "Some graphics drivers cause them. A switch in Settings → System helps: Draw with OpenGL."),
+                ("Messages that failed with 403.", "When Discord's network turns one away, RustCord sends it once more by itself."),
+                ("\"Too many requests\".", "Skipping through SoundCloud songs no longer sets this notice off: RustCord waits until you stay on one."),
+                ("Flashing notes.", "The note under the mouse no longer flashes, in the RAM leaderboard or anywhere else."),
+                ("Installer.", "It no longer waits five seconds at the end, which some antivirus programs held against it."),
+                ("Save Video.", "A download that breaks off no longer replaces a file you already had."),
+                ("Switching accounts.", "What you typed on the Friends page doesn't stay for the next account."),
             ],
         },
     ],
@@ -70,9 +84,9 @@ mod tests {
     }
 
     #[test]
-    fn they_stay_short() {
+    fn each_change_stays_short() {
         let changes = || NOTES.sections.iter().flat_map(|s| s.changes);
-        assert!((1..=7).contains(&changes().count()), "only the most important changes");
+        assert!(changes().count() > 0);
         for (what, about) in changes() {
             assert!(!what.is_empty() && what.len() <= 50, "{what}");
             assert!(about.len() <= 120, "{about}");

@@ -82,7 +82,7 @@ mod pulse;
 mod rows;
 
 #[cfg(target_os = "windows")]
-pub use capture::{note_what_started_this, tell_successor};
+pub use capture::{note_what_started_this, runs_above, tell_successor};
 /// The desktop's own choice of screen or window, approved before going live (Linux's
 /// screen-sharing portal, macOS' chooser).
 #[cfg(target_os = "macos")]

@@ -147,19 +147,23 @@ or gives them the role if they are in it already. A payment without a code count
 
 ## The RAM leaderboard
 
-Settings → RAM Leaderboard in RustCord shows who runs it with the least memory, one list per
-system. Nobody is on it who didn't join there. It uses the Discord application above.
+Settings → RAM Leaderboard in RustCord shows who runs it with the least memory, everybody with
+their record, one list per system. Nobody is on it who didn't join there. It uses the Discord
+application above.
 
 - `POST /api/ram/join` puts somebody on it. RustCord asks Discord to confirm the account to the
   application (scope `identify`) and passes Discord's code on with a random secret of its own. The
   name and the picture come from Discord, so nobody can choose what shows, and the site hands
   Discord's permission back at once. Only the secret's SHA-256 is kept.
-- `POST /api/ram` brings an average with that secret, a few times a day at most. One within 50
-  minutes of the last changes nothing.
+- `POST /api/ram` brings somebody's lowest average with that secret, a few times a day (`mb`, and
+  `low` for one below 10 MB besides). A lower one than the last takes its place, a higher one only
+  says that they are still there, so versions of RustCord that send their latest average instead
+  lose no record either. One within 50 minutes of the last changes nothing.
 - `POST /api/ram/leave` deletes the row.
-- `GET /api/ram` is the list: the best 100 of each system with when their average came, and how
-  many people use each whole number of megabytes, from which everybody else's RustCord works out
-  their place. Who is below 10 MB comes apart (`low`) and only shows under "Any number". It's made
+- `GET /api/ram` is the list: the best 100 of each system with when their record came, and how
+  many people have each whole number of megabytes, from which everybody else's RustCord works out
+  their place. Records below 10 MB come apart (`low`) and only show under "Any number". Somebody
+  can have one of each, and `also` counts them, so that nobody counts twice there. It's made
   at most every ten minutes and kept in one row, and Cloudflare keeps the answer for five.
 - IDs, hashes and numbers each have to match exactly, only small JSON posts are read, a name
   that is an address or an advert stays off it, and an account has to be 30 days old. RustCord
@@ -168,7 +172,11 @@ system. Nobody is on it who didn't join there. It uses the Discord application a
   a wrong one. To take an account off the list, which keeps working after they join again: `npx
   wrangler d1 execute rustcord-donations --remote --command "INSERT INTO ram_hidden VALUES
   ('<their user ID>')"`. It's gone within a quarter of an hour.
-- Somebody who doesn't send an average for 14 days is off the list, and deleted after 30.
+- Somebody whose RustCord sends nothing for 14 days is off the list, and deleted after 30.
+- The database from before 0.4.67 needs three more columns: `npx wrangler d1 execute
+  rustcord-donations --remote --command "ALTER TABLE ram ADD COLUMN recorded INTEGER; ALTER TABLE
+  ram ADD COLUMN low REAL; ALTER TABLE ram ADD COLUMN low_at INTEGER"`, before this version of the
+  site is deployed. The old one doesn't mind them.
 
 `node --no-warnings lib/ram.test.mjs` tests it.
 

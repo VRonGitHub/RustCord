@@ -4,8 +4,9 @@
 //! When you join, Discord confirms once that the account is yours, as for any
 //! app you authorise there, and rustcord.app takes your name and picture from
 //! Discord. After that RustCord measures itself once a minute while its window
-//! is open, and sends the average a few times a day, with a secret of this
-//! install's in place of a login. The site's side is `website/lib/ram.js`.
+//! is open, keeps the lowest average there was (your record), and sends that a
+//! few times a day, with a secret of this install's in place of a login. The
+//! site's side is `website/lib/ram.js`.
 //!
 //! What comes back is the same for everybody and partly about strangers, so
 //! none of it is trusted: it's read into numbers, an ID, a picture's hash and
@@ -28,8 +29,10 @@ pub const CALLBACK: &str = "https://rustcord.app/api/discord/callback";
 pub const ENOUGH: u32 = 30;
 /// The average goes over about this many minutes with the window open.
 const SPAN: u32 = 8 * 60;
-/// Seconds between two reports.
+/// Seconds between two reports, and until a new record may go out. (The site
+/// counts one an hour.)
 const EVERY: u64 = 6 * 3600;
+const SOON: u64 = 3600;
 /// Averages from here on count in the usual list, in MB (`LEAST` on the site).
 const LEAST: f32 = 10.0;
 /// The most people a list shows, and the longest answer that is read (a full
@@ -73,6 +76,13 @@ impl System {
     }
 }
 
+/// The lowest average there was, in MB, and when (Unix seconds).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub mb: f32,
+    pub at: u64,
+}
+
 /// An account of yours that is on the leaderboard, as RustCord's settings
 /// keep it. (On this PC only: a backup of the settings leaves it out.)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,45 +93,75 @@ pub struct Own {
     pub mb: f32,
     #[serde(default)]
     pub minutes: u32,
-    /// When it last went out (Unix seconds), and what it was then: that is
-    /// the one on the list.
+    /// The records among the averages from 10 MB on, and among those below.
+    #[serde(default)]
+    best: Option<Record>,
+    #[serde(default)]
+    low: Option<Record>,
+    /// When they last went out (Unix seconds).
     #[serde(default)]
     pub sent: u64,
-    #[serde(default)]
+    /// What went out then, in settings from before there were records.
+    /// (Kept until this account measures again, which makes a record of it.)
+    #[serde(default, skip_serializing_if = "nothing")]
     listed: f32,
+}
+
+fn nothing(mb: &f32) -> bool {
+    *mb <= 0.0
 }
 
 impl Own {
     pub fn new(id: Id) -> Own {
-        Own { id, mb: 0.0, minutes: 0, sent: 0, listed: 0.0 }
+        Own { id, mb: 0.0, minutes: 0, best: None, low: None, sent: 0, listed: 0.0 }
     }
 
-    /// The site took `mb` just now.
-    pub fn reported(&mut self, mb: f32, now: u64) {
-        (self.listed, self.sent) = (mb, now);
+    /// The record: among the averages from 10 MB on, or (`any`) among all.
+    pub fn record(&self, any: bool) -> Option<Record> {
+        let before = (self.listed > 0.0).then_some(Record { mb: self.listed, at: self.sent });
+        let all = [self.best, self.low, before].into_iter().flatten();
+        all.filter(|record| any || !is_low(record.mb)).min_by(|a, b| a.mb.total_cmp(&b.mb))
     }
 
-    /// The average as the list has it. (Settings from 0.4.64 don't say.)
-    pub fn listed(&self) -> f32 {
+    /// What goes out: the record, and the one below 10 MB if there are both.
+    pub fn records(&self) -> Option<(f32, Option<f32>)> {
+        let low = self.low.map(|record| record.mb);
+        self.best.map(|record| (record.mb, low)).or(low.map(|low| (low, None)))
+    }
+
+    /// Another minute's figure. Old ones fade once there are enough, and then
+    /// the average can be a record.
+    pub fn add(&mut self, mb: f32, now: u64) {
+        if !mb.is_finite() || mb <= 0.0 {
+            return;
+        }
         if self.listed > 0.0 {
-            self.listed
-        } else {
-            self.mb
+            let before = Record { mb: self.listed, at: self.sent };
+            self.listed = 0.0;
+            self.keep(before);
+        }
+        self.minutes = self.minutes.saturating_add(1).min(SPAN);
+        self.mb += (mb - self.mb) / self.minutes as f32;
+        if self.minutes >= ENOUGH {
+            self.keep(Record { mb: self.mb, at: now });
         }
     }
 
-    /// Another minute's figure. Old ones fade once there are enough.
-    pub fn add(&mut self, mb: f32) {
-        if mb.is_finite() && mb > 0.0 {
-            self.minutes = self.minutes.saturating_add(1).min(SPAN);
-            self.mb += (mb - self.mb) / self.minutes as f32;
+    /// Takes a lower average than the one so far, going by what is shown.
+    fn keep(&mut self, new: Record) {
+        let record = if is_low(new.mb) { &mut self.low } else { &mut self.best };
+        if record.is_none_or(|old| tenths(new.mb) < tenths(old.mb)) {
+            *record = Some(new);
         }
     }
 
-    /// Whether the average goes out now. (A clock that was put back doesn't
-    /// hold it up.)
+    /// Whether the record goes out now: again after a while, so that the site
+    /// knows you're still there, and sooner if it's new. (A clock that was put
+    /// back doesn't hold it up.)
     pub fn due(&self, now: u64) -> bool {
-        self.minutes >= ENOUGH && (now < self.sent || now - self.sent >= EVERY)
+        let new = [self.best, self.low].into_iter().flatten().any(|record| record.at > self.sent);
+        let wait = if new { SOON } else { EVERY };
+        self.minutes >= ENOUGH && (now < self.sent || now - self.sent >= wait)
     }
 }
 
@@ -133,7 +173,7 @@ pub struct Person {
     pub name: String,
     picture: Option<String>,
     pub mb: f32,
-    /// When that average came (Unix seconds; 0: not known).
+    /// When that record came (Unix seconds; 0: not known).
     pub at: i64,
 }
 
@@ -158,7 +198,7 @@ pub struct List {
     /// Everybody on it, also those below the shown ones.
     pub people: u32,
     pub top: Vec<Person>,
-    /// How many people use each whole number of MB.
+    /// How many people have each whole number of MB.
     pub marks: Vec<(u32, u32)>,
 }
 
@@ -169,24 +209,33 @@ pub enum Place {
     About(u32),
 }
 
-/// An average that only counts under "Any number". (Rounded, as the site
-/// keeps them and as they are shown.)
+/// As the site keeps averages, and as they are shown.
+fn tenths(mb: f32) -> f32 {
+    (mb * 10.0).round()
+}
+
+/// An average that only counts under "Any number".
 pub fn is_low(mb: f32) -> bool {
-    (mb * 10.0).round() < LEAST * 10.0
+    tenths(mb) < LEAST * 10.0
 }
 
 impl List {
-    /// This list with those below 10 MB in front. (Unless some of those aren't listed: they
-    /// would be missing in between.)
-    fn with(&self, low: List) -> List {
+    /// This list with the records below 10 MB in front (unless some of those aren't listed: they
+    /// would be missing in between), and everybody once. `also`: how many people have each whole
+    /// number of MB here besides one of those.
+    fn with(&self, low: List, also: Vec<(u32, u32)>) -> List {
         let mut top = low.top;
         if low.people as usize <= top.len() {
-            top.extend(self.top.iter().cloned());
+            let below: Vec<Id> = top.iter().map(|p| p.id).collect();
+            top.extend(self.top.iter().filter(|p| !below.contains(&p.id)).cloned());
             top.truncate(TOP);
         }
+        let also: std::collections::HashMap<u32, u32> = also.into_iter().collect();
         let mut marks = low.marks;
-        marks.extend(&self.marks);
-        List { people: low.people.saturating_add(self.people), top, marks }
+        marks.extend(self.marks.iter().map(|(mb, n)| (*mb, n.saturating_sub(also.get(mb).copied().unwrap_or(0)))).filter(|(_, n)| *n > 0));
+        let twice = also.values().fold(0, |sum: u32, n| sum.saturating_add(*n));
+        let people = low.people.saturating_add(self.people).saturating_sub(twice).max(top.len() as u32);
+        List { people, top, marks }
     }
 
     pub fn place(&self, who: Id, mb: f32) -> Option<Place> {
@@ -210,9 +259,10 @@ pub struct Board {
 }
 
 impl Board {
-    /// `lists`: each system's from 10 MB on, and those below.
-    pub fn new(lists: [(List, List); 3]) -> Board {
-        Board { lists: lists.map(|(usual, low)| [usual.with(low), usual]).map(|[any, usual]| [usual, any]) }
+    /// `lists`: each system's records from 10 MB on, those below, and how many people have each
+    /// whole number of MB in the first list besides one in the second.
+    pub fn new(lists: [(List, List, Vec<(u32, u32)>); 3]) -> Board {
+        Board { lists: lists.map(|(usual, low, also)| [usual.with(low, also), usual]).map(|[any, usual]| [usual, any]) }
     }
 
     /// The list from 10 MB on, or (`any`) the one everybody is on.
@@ -245,8 +295,11 @@ impl Board {
             people: u32,
             top: Vec<Row>,
             marks: Vec<(u32, u32)>,
-            /// Those below 10 MB.
+            /// The records below 10 MB, and how many people have each whole number of MB in the
+            /// usual list `also`.
             low: Option<Box<Rows>>,
+            #[serde(default)]
+            also: Vec<(u32, u32)>,
         }
         let person = |row: Row| {
             let number = (15..=20).contains(&row.id.len()) && row.id.bytes().all(|b| b.is_ascii_digit());
@@ -260,11 +313,12 @@ impl Board {
             List { people: rows.people.max(top.len() as u32), top, marks: rows.marks }
         };
         let mut all: std::collections::HashMap<String, Value> = serde_json::from_slice(answer).ok()?;
-        let mut lists: [(List, List); 3] = Default::default();
+        let mut lists: [(List, List, Vec<(u32, u32)>); 3] = Default::default();
         for system in System::ALL {
             let mut rows: Rows = serde_json::from_value(all.remove(system.key())?).ok()?;
-            let low = rows.low.take().map(|low| *low).unwrap_or_default();
-            lists[system as usize] = (list(rows), list(low));
+            let mut low = rows.low.take().map(|low| *low).unwrap_or_default();
+            let also = std::mem::take(&mut low.also);
+            lists[system as usize] = (list(rows), list(low), also);
         }
         Some(Board::new(lists))
     }
@@ -292,8 +346,8 @@ pub enum Ask {
     Join { me: Id, code: String },
     /// What RustCord and its helpers use right now, for this account's average.
     Measure { me: Id },
-    /// Your average goes out.
-    Report { me: Id, mb: f32 },
+    /// Your record goes out ([`Own::records`]).
+    Report { me: Id, mb: f32, low: Option<f32> },
     /// Off the leaderboard, everything about you deleted.
     Leave { me: Id },
 }
@@ -304,8 +358,8 @@ pub enum Told {
     Board(Result<Board, String>),
     Joined(Id, Result<(), String>),
     Measured(Id, f32),
-    /// The average the site took. (None: it doesn't know you any more.)
-    Reported(Id, Result<Option<f32>, String>),
+    /// The site took it. (False: it doesn't know you any more.)
+    Reported(Id, Result<bool, String>),
     Left(Id, Result<bool, String>),
 }
 
@@ -317,7 +371,13 @@ pub async fn answer(ask: Ask) -> Told {
             let known = tell("/join", me, json!({ "code": code, "system": System::HERE.key() })).await;
             Told::Joined(me, known.and_then(|known| known.then_some(()).ok_or_else(|| "rustcord.app didn't accept Discord's answer".into())))
         }
-        Ask::Report { me, mb } => Told::Reported(me, tell("", me, json!({ "mb": mb })).await.map(|known| known.then_some(mb))),
+        Ask::Report { me, mb, low } => {
+            let mut body = json!({ "mb": mb });
+            if let Some(low) = low {
+                body["low"] = json!(low);
+            }
+            Told::Reported(me, tell("", me, body).await)
+        }
         Ask::Leave { me } => Told::Left(me, tell("/leave", me, json!({})).await),
     }
 }
@@ -376,32 +436,63 @@ mod tests {
     }
 
     #[test]
-    fn the_average_needs_half_an_hour_and_follows_what_changes() {
+    fn the_average_needs_half_an_hour_and_its_lowest_stays_the_record() {
+        const START: u64 = 1_000_000;
         let mut saved = Own::new(Id(1));
         // "Free unused memory" and a screenshot: a moment doesn't count for much.
-        saved.add(1.0);
+        saved.add(1.0, START);
         for _ in 0..28 {
-            saved.add(59.0);
+            saved.add(59.0, START);
         }
-        assert!(!saved.due(1_000_000));
-        saved.add(59.0);
-        assert!(saved.due(1_000_000) && saved.mb > 57.0, "{saved:?}");
-        saved.reported(57.5, 1_000_000);
-        assert!(!saved.due(1_000_000 + EVERY - 1) && saved.due(1_000_000 + EVERY));
-        // The list goes on having that one, whatever is measured now.
-        saved.add(90.0);
-        assert!(saved.mb > 57.5 && saved.listed() == 57.5);
-        assert!(saved.due(999_000), "the clock was put back");
+        assert!(!saved.due(START) && saved.records().is_none());
+        saved.add(59.0, START);
+        assert!(saved.due(START) && saved.mb > 57.0, "{saved:?}");
+        let record = Record { mb: saved.mb, at: START };
+        assert_eq!((saved.record(false), saved.records()), (Some(record), Some((record.mb, None))));
+        saved.sent = START;
+        assert!(!saved.due(START + EVERY - 1) && saved.due(START + EVERY));
+        assert!(saved.due(START - 1000), "the clock was put back");
+        // More memory later moves the average, and leaves the record alone.
+        for _ in 0..3 * SPAN {
+            saved.add(120.0, START + 60);
+        }
+        assert!((saved.mb - 120.0).abs() < 5.0 && saved.minutes == SPAN, "{saved:?}");
+        assert_eq!((saved.record(false), saved.record(true)), (Some(record), Some(record)));
+        assert!(!saved.due(START + SOON), "nothing new");
+        // A lower one goes out within the hour.
+        while saved.mb > 40.0 {
+            saved.add(30.0, START + 90);
+        }
+        assert!(saved.record(false).is_some_and(|record| record.mb < 40.1 && record.at == START + 90));
+        assert!(!saved.due(START + SOON - 1) && saved.due(START + SOON));
+        // Below 10 MB there is a record of its own, and the other one stays.
+        let usual = saved.record(false);
+        while saved.mb > 6.0 {
+            saved.add(4.0, START + 120);
+        }
+        let (usual_now, low) = (saved.record(false).unwrap(), saved.record(true).unwrap());
+        assert!(usual_now.mb < usual.unwrap().mb && !is_low(usual_now.mb) && low.mb < 6.1, "{saved:?}");
+        assert_eq!(saved.records(), Some((usual_now.mb, Some(low.mb))));
         // Nothing that isn't a figure.
         let before = saved.clone();
         for odd in [0.0, -5.0, f32::NAN, f32::INFINITY] {
-            saved.add(odd);
+            saved.add(odd, START + 180);
         }
         assert_eq!(saved, before);
-        for _ in 0..3 * SPAN {
-            saved.add(120.0);
-        }
-        assert!((saved.mb - 120.0).abs() < 5.0 && saved.minutes == SPAN, "{saved:?}");
+    }
+
+    #[test]
+    fn settings_from_before_records_start_with_what_is_on_the_list() {
+        let mut saved: Own = serde_json::from_value(json!({ "id": "1", "mb": 80.0, "minutes": 480, "sent": 500, "listed": 52.5 })).unwrap();
+        assert_eq!(saved.record(false), Some(Record { mb: 52.5, at: 500 }));
+        saved.add(81.0, 900);
+        assert_eq!(saved.record(false), Some(Record { mb: 52.5, at: 500 }));
+        assert!(!saved.due(500 + SOON));
+        let kept: Own = serde_json::from_value(serde_json::to_value(&saved).unwrap()).unwrap();
+        assert_eq!(kept, saved);
+        // Joined, and nothing sent yet.
+        let saved: Own = serde_json::from_value(json!({ "id": "1", "mb": 80.0, "minutes": 12, "sent": 0, "listed": 0.0 })).unwrap();
+        assert_eq!(saved.record(true), None);
     }
 
     #[test]
@@ -454,6 +545,13 @@ mod tests {
         let mut left = board.clone();
         left.forget(System::Windows, Id(100000000000000003));
         assert_eq!((left.of(System::Windows, true).people, left.of(System::Windows, false).people), (3, 2));
+        // With a record on each side of 10 MB, somebody is on both lists, and counts once.
+        let low = json!({ "people": 1, "top": [row(2, 4.2, 30)], "marks": [[4, 1]], "also": [[48, 1]] });
+        let board = Board::parse(&answer(json!({ "people": 3, "top": [row(1, 10.0, 10), row(2, 48.0, 20), row(5, 48.9, 20)], "marks": [[10, 1], [48, 2]], "low": low }))).unwrap();
+        let ids = |any: bool| board.of(System::Windows, any).top.iter().map(|p| (p.id.0 % 10, p.at)).collect::<Vec<_>>();
+        assert_eq!((ids(false), ids(true)), (vec![(1, 10), (2, 20), (5, 20)], vec![(2, 30), (1, 10), (5, 20)]));
+        let any = board.of(System::Windows, true);
+        assert_eq!((any.people, any.marks.clone()), (3, vec![(4, 1), (10, 1), (48, 1)]));
     }
 
     #[test]

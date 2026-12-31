@@ -610,7 +610,7 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - A game overlay like Discord's desktop app's: voice, chat, notifications and quick actions over
   your game, in see-through windows of RustCord's own, nothing added to the game (Windows; new on
   Linux and macOS)
-- End-to-end encrypted calls (Discord's DAVE protocol)
+- End-to-end encrypted calls (Discord's DAVE protocol). RustCord asks before it shows a stream that isn't
 
 </details>
 
@@ -666,8 +666,9 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   stickers move only while you point at them); Battery Saver does so while a laptop runs on its
   battery. The Process Viewer shows what RustCord uses of the memory, the processor and the
   graphics card
-- RAM Leaderboard (Settings → RAM Leaderboard): who runs RustCord with the least memory, the first
-  three in gold, silver and bronze, from 10 MB on or with any number. You're only on it if you join
+- RAM Leaderboard (Settings → RAM Leaderboard): who runs RustCord with the least memory, everybody
+  with their record, the first three in gold, silver and bronze, from 10 MB on or with any number.
+  You're only on it if you join
 - Settings backed up to a file, without logins or keys, and restored from it (Settings → System)
 - Safe Mode: hold Shift while RustCord starts (or start it with `--safe-mode`) to leave out
   plugins, themes and see-through windows once, when something isn't working
@@ -857,8 +858,8 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   RustCord keeps it in Windows Credential Manager, your Linux desktop's keyring or the macOS
   Keychain, and only ever sends it to discord.com.
 - **No telemetry:** RustCord sends none and doesn't call Discord's tracking endpoints. The one
-  number it can send, your average memory use for the RAM leaderboard, only goes out if you join
-  that.
+  number it can send, your lowest average memory use for the RAM leaderboard, only goes out if you
+  join that.
 - **Blending in:** it presents itself to Discord as Discord's own web client, opens its
   connections as a current browser does, and paces its requests like it, because clients that
   stand out risk being flagged by Discord's anti-spam.
@@ -920,9 +921,11 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
 - rustcord.app, for the RAM leaderboard (Settings → RAM Leaderboard), **only when you open that
   page**, which reads the list, and **only if you join it** beyond that. Joining authorises
   RustCord's Discord application (scope `identify`, nothing more), so your name and picture come
-  from Discord. RustCord then sends its average memory use at most every six hours, with a random
-  secret and nothing else. The site keeps your user ID, name, picture's hash, system, average and
-  when it came, and shows them to everybody. **Leave** deletes them at once. What comes
+  from Discord. RustCord then sends your record, the lowest its average memory use has been (from
+  10 MB on, and below that if there was one), every six hours, or an hour after the last time if
+  it's a new one, with a random secret and nothing else. The site keeps your user ID, name,
+  picture's hash, system and records with when they came, and shows them to everybody, and when it
+  last heard from your RustCord, which it doesn't show. **Leave** deletes them at once. What comes
   back is checked in RustCord before it's shown: names are plain text, pictures only load from
   Discord's own server, and nothing in it is a link ([how that works](apps/rustcord/src/ram_board.rs)).
 - GitHub (api.github.com and its release downloads), for automatic updates: an installed
@@ -1028,11 +1031,11 @@ a server, in some reports just after Discord had asked for a captcha.
    trying in RustCord: repeated logins make it worse. If the account is suspended for a time,
    stay out of RustCord until that is over.
 4. To help find the cause, [open an issue](https://github.com/VRonGitHub/RustCord/issues) with
-   your version, your system, what you did just before, and the files `rustcord.log` and
-   `rustcord-previous.log`. On Windows they're in `%APPDATA%\RustCord\RustCord\config`, on Linux in
-   `~/.config/rustcord` and on macOS in `~/Library/Application Support/dev.RustCord.RustCord`.
-   Copy them before RustCord starts again, as it keeps only the last two runs. They never
-   contain your token, but can name servers, channels and people.
+   your version, your system, what you did just before, and the log files: `rustcord.log` is this
+   run's, and `rustcord-previous.log` and the ones with a number are from the five before it. On
+   Windows they're in `%APPDATA%\RustCord\RustCord\config`, on Linux in `~/.config/rustcord` and on
+   macOS in `~/Library/Application Support/dev.RustCord.RustCord`. They never contain your token,
+   but can name servers, channels and people.
 
 That usually ends it. If it doesn't, only [Discord's support](https://dis.gd/contact) can help.
 RustCord can't see or change what Discord decides about an account. For friend requests and

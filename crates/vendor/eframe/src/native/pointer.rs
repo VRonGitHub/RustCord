@@ -72,7 +72,11 @@ pub(crate) fn touched(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>) ->
         sum ^= sum >> 29;
     };
 
-    let (top, moved) = ctx.memory(|m| (m.layer_id_at(pos), m.layer_transforms.clone()));
+    let layers: Vec<LayerId> = ctx.viewport_for(viewport, |v| v.prev_pass.widgets.layer_ids().collect());
+    let (top, moved, through) = ctx.memory(|m| {
+        let through: Vec<LayerId> = layers.into_iter().filter(|layer| m.areas().lets_through(layer)).collect();
+        (m.layer_id_at(pos), m.layer_transforms.clone(), through)
+    });
     let in_layer = |layer: &LayerId| moved.get(layer).map_or(pos, |t| t.inverse() * pos);
     if let Some(top) = top {
         add(top.id.value());
@@ -84,7 +88,7 @@ pub(crate) fn touched(ctx: &Context, viewport: ViewportId, pos: Option<Pos2>) ->
         let mut click = (radius * radius, 0);
         let mut drag = (radius * radius, 0);
         for (layer, widgets) in v.prev_pass.widgets.layers() {
-            if !layer.order.allow_interaction() {
+            if !layer.order.allow_interaction() || through.contains(layer) {
                 continue;
             }
             let pos = in_layer(layer);

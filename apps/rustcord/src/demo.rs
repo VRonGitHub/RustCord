@@ -320,13 +320,14 @@ fn ram_board(ask: crate::ram_board::Ask) -> crate::ram_board::Told {
             windows.push((11 << 22, "a name that goes on 🎉 and on 🎉🎉", 55.0));
             windows.extend((0..40).map(|n| ((12 + n) << 22, ["nina", "Mika", "tokio", "serde", "rayon"][n as usize % 5], 58.0 + 3.7 * n as f32)));
             let mac = [(CLIPPY, "Clippy", 96.0), (CORRO, "Corro", 121.5), (SUGGESTED, "gopher", 133.0), (BOT, "Crab Bot", 180.0)];
-            let low = [(70 << 22, "nap time", 2.4), (71 << 22, "featherweight", 8.9)];
+            // (One of them is on the usual list as well.)
+            let low = [(70 << 22, "nap time", 2.4), (CORRO, "Corro the Unsafe", 8.9)];
             let linux = [(FERRIS, "Ferris 🦀", 61.2)];
-            Told::Board(Ok(Board::new([(list(&windows), list(&low)), (list(&mac), List::default()), (list(&linux), List::default())])))
+            Told::Board(Ok(Board::new([(list(&windows), list(&low), vec![(44, 1)]), (list(&mac), List::default(), Vec::new()), (list(&linux), List::default(), Vec::new())])))
         }
         Ask::Join { me, .. } => Told::Joined(me, Ok(())),
         Ask::Measure { me } => Told::Measured(me, 52.3),
-        Ask::Report { me, mb } => Told::Reported(me, Ok(Some(mb))),
+        Ask::Report { me, .. } => Told::Reported(me, Ok(true)),
         Ask::Leave { me } => Told::Left(me, Ok(true)),
     }
 }

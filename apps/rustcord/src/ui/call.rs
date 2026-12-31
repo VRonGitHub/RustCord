@@ -193,7 +193,7 @@ fn member_strip_layout(area: Rect, hidden: bool) -> (Rect, Rect, Rect) {
 
 /// A rounded rectangle with a vertical gradient: a fan mesh over the rounded
 /// outline (the tile's 1px edge stroke smooths the mesh's unfeathered rim).
-fn gradient_rrect(p: &egui::Painter, rect: Rect, r: f32, top: Color32, bottom: Color32) {
+pub(super) fn gradient_rrect(p: &egui::Painter, rect: Rect, r: f32, top: Color32, bottom: Color32) {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0);
     let at = |y: f32| top.lerp_to_gamma(bottom, ((y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0));
     let mut mesh = egui::Mesh::default();

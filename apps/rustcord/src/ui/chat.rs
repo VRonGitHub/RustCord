@@ -3089,6 +3089,25 @@ impl RustCord {
                 });
                 let Some(u) = user.filter(|u| !u.system) else { return };
                 ui.add_space(10.0);
+                // Friendship: 1 friend, 2 blocked, 3 incoming request, 4 outgoing.
+                let relation = self.store.relationships.get(&u.id).map(|r| r.kind);
+                let asked = relation == Some(3);
+                let small = |look: Look, label| Button::new(look, label).size(Size::Sm);
+                let (brand, grey) = (Look::Primary, Look::Secondary);
+                // Blocking asks twice (Discord asks in a dialog).
+                let block = |ui: &mut Ui, actions: &mut Vec<UiAction>| {
+                    let sure_id = egui::Id::new(("dm_block_sure", u.id.0));
+                    let now = ui.input(|i| i.time);
+                    let sure = ui.data(|d| d.get_temp::<f64>(sure_id)).is_some_and(|at| now - at < 4.0);
+                    if small(if sure { Look::Critical } else { grey }, if sure { "Click again to block" } else { "Block" }).show(ui, t).clicked() {
+                        if sure {
+                            ui.data_mut(|d| d.remove::<f64>(sure_id));
+                            actions.push(UiAction::Block(u.id));
+                        } else {
+                            ui.data_mut(|d| d.insert_temp(sure_id, now));
+                        }
+                    }
+                };
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.spacing_mut().button_padding = vec2(12.0, 4.0);
@@ -3099,6 +3118,10 @@ impl RustCord {
                     let profile = self.profiles.get(&(u.id, None)).and_then(|r| r.as_ref().ok());
                     let mutual = profile.map(|p| p.shared_guilds().to_vec()).unwrap_or_default();
                     let divider = |ui: &mut Ui| {
+                        // (Nothing follows it when they asked: the answers have a row below.)
+                        if asked {
+                            return;
+                        }
                         let (d, _) = ui.allocate_exact_size(vec2(12.0, 32.0), Sense::hover());
                         ui.painter().circle_filled(d.center(), 2.0, crate::style::rgba(151, 151, 159, 112));
                     };
@@ -3131,10 +3154,9 @@ impl RustCord {
                         }
                         divider(ui);
                     }
-                    // Friendship: 1 friend, 2 blocked, 3 incoming request, 4 outgoing.
-                    let relation = self.store.relationships.get(&u.id).map(|r| r.kind);
-                    let small = |look: Look, label| Button::new(look, label).size(Size::Sm);
-                    let (brand, grey) = (Look::Primary, Look::Secondary);
+                    if asked {
+                        return;
+                    }
                     match relation {
                         Some(1) => {
                             if small(grey, "Remove Friend").show(ui, t).clicked() {
@@ -3142,11 +3164,6 @@ impl RustCord {
                             }
                         }
                         Some(2) => {}
-                        Some(3) => {
-                            if small(brand, "Accept").show(ui, t).clicked() {
-                                actions.push(UiAction::Relationship { user: u.id, add: true });
-                            }
-                        }
                         Some(4) => {
                             let _ = small(brand, "Friend Request Sent").enabled(false).show(ui, t);
                         }
@@ -3161,20 +3178,25 @@ impl RustCord {
                             actions.push(UiAction::Relationship { user: u.id, add: false });
                         }
                     } else {
-                        // Blocking asks twice (Discord asks in a dialog).
-                        let sure_id = egui::Id::new(("dm_block_sure", u.id.0));
-                        let now = ui.input(|i| i.time);
-                        let sure = ui.data(|d| d.get_temp::<f64>(sure_id)).is_some_and(|at| now - at < 4.0);
-                        if small(if sure { Look::Critical } else { grey }, if sure { "Click again to block" } else { "Block" }).show(ui, t).clicked() {
-                            if sure {
-                                ui.data_mut(|d| d.remove::<f64>(sure_id));
-                                actions.push(UiAction::Block(u.id));
-                            } else {
-                                ui.data_mut(|d| d.insert_temp(sure_id, now));
-                            }
-                        }
+                        block(ui, actions);
                     }
                 });
+                // Their friend request: that they sent one, 4 px above the answers to it.
+                if asked {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(crate::i18n::trf("{username} sent you a friend request.", &[("username", &name)])).size(14.0).color(t.text_normal));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let live = !self.relationship_pending(u.id);
+                        for (look, label, add) in [(brand, "Accept Request", true), (grey, "Ignore Request", false)] {
+                            if small(look, label).enabled(live).show(ui, t).clicked() {
+                                actions.push(UiAction::Relationship { user: u.id, add });
+                            }
+                        }
+                        block(ui, actions);
+                    });
+                }
             });
         });
         ui.add_space(12.0);
@@ -8175,6 +8197,7 @@ impl RustCord {
             || self.thread_dialog_open()
             || self.compose.too_long.is_some()
             || self.christmas
+            || self.new_year.up()
             || self.whats_new
             || super::translate_send::modal_open(ui.ctx());
         if nothing_focused && !overlay && self.editing.is_none() && self.context_menu.is_none() && self.msg_focus.msg.is_none() && !super::shortcuts::other_dialog_up(ui.ctx()) {
