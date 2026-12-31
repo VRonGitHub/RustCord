@@ -572,8 +572,13 @@ impl<'t> TextEdit<'t> {
                     && ui.input(|i| i.pointer.is_moving())
                 {
                     // text cursor preview:
-                    let cursor_rect =
-                        cursor_rect(rect.min, &galley, &cursor_at_pointer, row_height);
+                    // RustCord: the galley's origin, not the box's, where it was scrolled or aligned.
+                    let cursor_rect = cursor_rect(
+                        rect.min - singleline_offset,
+                        &galley,
+                        &cursor_at_pointer,
+                        row_height,
+                    );
                     text_selection::visuals::paint_cursor_end(&painter, ui.visuals(), cursor_rect);
                 }
 
@@ -633,6 +638,9 @@ impl<'t> TextEdit<'t> {
             .align_size_within_rect(galley.size(), rect)
             .intersect(rect) // limit pos to the response rect area
             .min;
+        // RustCord: with `halign = RIGHT` (or `Center`), epaint lays rows out
+        // left of the galley's origin, so its box starts at `galley.rect.min`.
+        galley_pos -= galley.rect.min.to_vec2();
         let align_offset = rect.left() - galley_pos.x;
 
         // Visual clipping for singleline text editor with text larger than width

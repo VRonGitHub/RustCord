@@ -11,6 +11,34 @@ use super::{
 use crate::{Color32, FontId, Mesh, Stroke};
 use emath::{pos2, vec2, Align, NumExt, OrderedFloat, Pos2, Rect, Vec2};
 
+/// RustCord: the base direction of a [`LayoutJob`]'s paragraphs, as CSS's
+/// `direction` gives it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum TextDirection {
+    /// Like HTML's `dir="auto"`: the direction of the job's first strong
+    /// character (Unicode rules P2/P3), left to right when it has none.
+    Auto,
+    #[default]
+    Ltr,
+    Rtl,
+}
+
+/// RustCord: how the characters of a picture ([`TextFormat::picture`])
+/// count in the bidi algorithm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum PictureBidi {
+    /// One neutral object each (U+FFFC), as a browser counts a replaced
+    /// element: an emoji.
+    #[default]
+    Neutral,
+    /// Left-to-right text: a chip whose text starts left to right.
+    Ltr,
+    /// Right-to-left text: a chip whose text starts right to left.
+    Rtl,
+}
+
 /// Describes the task of laying out text.
 ///
 /// This supports mixing different fonts, color and formats (underline etc).
@@ -75,6 +103,10 @@ pub struct LayoutJob {
     /// How to horizontally align the text (`Align::LEFT`, `Align::Center`, `Align::RIGHT`).
     pub halign: Align,
 
+    /// RustCord: the base direction of the paragraphs (CSS `direction`).
+    /// Default: left to right.
+    pub direction: TextDirection,
+
     /// Justify text so that word-wrapped rows fill the whole [`TextWrapping::max_width`].
     pub justify: bool,
 
@@ -93,6 +125,7 @@ impl Default for LayoutJob {
             first_row_min_height: 0.0,
             break_on_newline: true,
             halign: Align::LEFT,
+            direction: TextDirection::Ltr,
             justify: false,
             round_output_size_to_nearest_ui_point: true,
         }
@@ -199,6 +232,7 @@ impl std::hash::Hash for LayoutJob {
             first_row_min_height,
             break_on_newline,
             halign,
+            direction,
             justify,
             round_output_size_to_nearest_ui_point,
         } = self;
@@ -209,6 +243,7 @@ impl std::hash::Hash for LayoutJob {
         emath::OrderedFloat(*first_row_min_height).hash(state);
         break_on_newline.hash(state);
         halign.hash(state);
+        direction.hash(state);
         justify.hash(state);
         round_output_size_to_nearest_ui_point.hash(state);
     }
@@ -293,6 +328,9 @@ pub struct TextFormat {
     /// first character is as wide as the picture and the others have no
     /// width, as with emoji (see [`crate::emoji`]). 0 (the default): text.
     pub picture: f32,
+
+    /// RustCord: how a picture's characters count in the bidi algorithm.
+    pub picture_bidi: PictureBidi,
 }
 
 impl Default for TextFormat {
@@ -309,6 +347,7 @@ impl Default for TextFormat {
             strikethrough: Stroke::NONE,
             valign: Align::BOTTOM,
             picture: 0.0,
+            picture_bidi: PictureBidi::Neutral,
         }
     }
 }
@@ -327,6 +366,7 @@ impl std::hash::Hash for TextFormat {
             strikethrough,
             valign,
             picture,
+            picture_bidi,
         } = self;
         font_id.hash(state);
         emath::OrderedFloat(*extra_letter_spacing).hash(state);
@@ -340,6 +380,7 @@ impl std::hash::Hash for TextFormat {
         strikethrough.hash(state);
         valign.hash(state);
         emath::OrderedFloat(*picture).hash(state);
+        picture_bidi.hash(state);
     }
 }
 
@@ -552,6 +593,10 @@ pub struct Galley {
 pub struct Row {
     /// This is included in case there are no glyphs
     pub section_index_at_start: u32,
+
+    /// RustCord: the paragraph's base level (0 left to right, 1 right to
+    /// left); rule L1 resets trailing whitespace to it.
+    pub base_level: u8,
 
     /// One for each `char`.
     pub glyphs: Vec<Glyph>,

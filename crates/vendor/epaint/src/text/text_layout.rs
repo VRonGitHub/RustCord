@@ -9,7 +9,7 @@ use crate::{
     Color32, Mesh, Stroke, Vertex,
 };
 
-use super::{FontsImpl, Galley, Glyph, LayoutJob, LayoutSection, Row, RowVisuals};
+use super::{FontsImpl, Galley, Glyph, LayoutJob, LayoutSection, PictureBidi, Row, RowVisuals, TextDirection};
 
 // ----------------------------------------------------------------------------
 
@@ -56,6 +56,10 @@ struct Paragraph {
 
     /// In case of an empty paragraph ("\n"), use this as height.
     pub empty_paragraph_height: f32,
+
+    /// RustCord: the paragraph's base direction level (0 left to right, 1
+    /// right to left), for rule L1 and the rows it makes.
+    pub base_level: u8,
 }
 
 impl Paragraph {
@@ -65,6 +69,7 @@ impl Paragraph {
             section_index_at_start,
             glyphs: vec![],
             empty_paragraph_height: 0.0,
+            base_level: 0,
         }
     }
 }
@@ -97,8 +102,16 @@ pub fn layout(fonts: &mut FontsImpl, job: Arc<LayoutJob>) -> Galley {
     for (section_index, section) in job.sections.iter().enumerate() {
         layout_section(fonts, &job, section_index as u32, section, &mut paragraphs, &mut shaped_end);
     }
+    // RustCord: the job's base direction, the same for all its paragraphs
+    // (HTML's `dir="auto"` is the first strong character of the whole text,
+    // a picture counting as its `PictureBidi` text).
+    let base_level = match job.direction {
+        TextDirection::Ltr => unicode_bidi::Level::ltr(),
+        TextDirection::Rtl => unicode_bidi::Level::rtl(),
+        TextDirection::Auto => auto_base_level(&job),
+    };
     for paragraph in &mut paragraphs {
-        resolve_bidi_levels(fonts, &job, paragraph);
+        resolve_bidi_levels(fonts, &job, paragraph, base_level);
     }
 
     let point_scale = PointScale::new(fonts.pixels_per_point());
@@ -395,7 +408,12 @@ fn layout_shaped_run(
         }
         end = limit;
         let same_font = |s: &&LayoutSection| {
-            s.byte_range.start == limit && s.leading_space == 0.0 && s.format.font_id == format.font_id && s.format.line_height == format.line_height
+            s.byte_range.start == limit
+                && s.leading_space == 0.0
+                && s.format.font_id == format.font_id
+                && s.format.line_height == format.line_height
+                // (A picture is not a letter to join: its room is its own width.)
+                && s.format.picture == 0.0
         };
         match sections.get(next).filter(same_font) {
             Some(section) => {
@@ -493,18 +511,34 @@ fn push_shaped_clusters(
     }
 }
 
-/// RustCord: the Unicode bidirectional algorithm over a paragraph that has
-/// right-to-left text, with a left-to-right base direction as Discord's
-/// messages have (no `dir`): each glyph gets its level, for
+/// RustCord: the Unicode bidirectional algorithm over one paragraph, with the
+/// job's base direction (`TextDirection`): each glyph gets its level, for
 /// [`reorder_bidi_row`], and brackets inside right-to-left text are drawn
-/// mirrored, as browsers do (rule L4). Other paragraphs keep level 0 and cost
-/// one compare per character.
-fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph) {
-    if !paragraph.glyphs.iter().any(|g| turns_right_to_left(g.chr)) {
+/// mirrored, as browsers do (rule L4). A picture's characters count as one
+/// neutral object each (`U+FFFC`), as a browser counts a replaced element:
+/// the name and ID in a custom emoji's `<:name:id>` would run left to right
+/// and split the right-to-left text around it. Left-to-right paragraphs with
+/// no right-to-left characters keep level 0 and cost one compare each.
+fn resolve_bidi_levels(fonts: &mut FontsImpl, job: &LayoutJob, paragraph: &mut Paragraph, base: unicode_bidi::Level) {
+    paragraph.base_level = base.number();
+    if paragraph.glyphs.is_empty() {
         return;
     }
-    let text: String = paragraph.glyphs.iter().map(|g| g.chr).collect();
-    let info = unicode_bidi::BidiInfo::new(&text, Some(unicode_bidi::Level::ltr()));
+    if base.is_ltr() && !paragraph.glyphs.iter().any(|g| turns_right_to_left(g.chr)) {
+        return;
+    }
+    let text: String = paragraph
+        .glyphs
+        .iter()
+        .map(|glyph| {
+            let Some(section) = job.sections.get(glyph.section_index as usize).filter(|s| 0.0 < s.format.picture) else {
+                return glyph.chr;
+            };
+            picture_bidi_char(section.format.picture_bidi)
+        })
+        .collect();
+    let info = unicode_bidi::BidiInfo::new(&text, Some(base));
+    paragraph.base_level = info.paragraphs.first().map_or(base, |p| p.level).number();
     for (glyph, (byte, _)) in paragraph.glyphs.iter_mut().zip(text.char_indices()) {
         glyph.bidi_level = info.levels[byte].number();
         let Some(mirrored) = mirror(glyph.chr).filter(|_| glyph.is_rtl()) else { continue };
@@ -528,11 +562,84 @@ fn turns_right_to_left(c: char) -> bool {
     c >= '\u{590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLO | RLI)
 }
 
+/// RustCord: how a picture's characters count in the bidi algorithm: one
+/// neutral object each (`U+FFFC`), or text of the picture's strong direction.
+fn picture_bidi_char(bidi: PictureBidi) -> char {
+    match bidi {
+        PictureBidi::Neutral => '\u{FFFC}',
+        PictureBidi::Ltr => 'A',
+        PictureBidi::Rtl => '\u{627}',
+    }
+}
+
+/// RustCord: the base level of a job with `direction = Auto`, from its
+/// sections' text, pictures counting as their [`PictureBidi`].
+fn auto_base_level(job: &LayoutJob) -> unicode_bidi::Level {
+    use unicode_bidi::BidiClass::{AL, FSI, L, LRI, PDI, R, RLI};
+    let mut isolated = 0usize;
+    for section in &job.sections {
+        if 0.0 < section.format.picture {
+            if isolated == 0 {
+                match section.format.picture_bidi {
+                    PictureBidi::Neutral => {}
+                    PictureBidi::Ltr => return unicode_bidi::Level::ltr(),
+                    PictureBidi::Rtl => return unicode_bidi::Level::rtl(),
+                }
+            }
+            continue;
+        }
+        for c in job.text.get(section.byte_range.clone()).unwrap_or_default().chars() {
+            match unicode_bidi::bidi_class(c) {
+                LRI | RLI | FSI => isolated += 1,
+                PDI => isolated = isolated.saturating_sub(1),
+                L if isolated == 0 => return unicode_bidi::Level::ltr(),
+                R | AL if isolated == 0 => return unicode_bidi::Level::rtl(),
+                _ => {}
+            }
+        }
+    }
+    unicode_bidi::Level::ltr()
+}
+
+/// RustCord: the bidi class a picture takes from its visible text (see
+/// [`first_strong_direction`]).
+pub fn picture_bidi(text: &str) -> PictureBidi {
+    match first_strong_direction(text) {
+        Some(TextDirection::Rtl) => PictureBidi::Rtl,
+        Some(_) => PictureBidi::Ltr,
+        None => PictureBidi::Neutral,
+    }
+}
+
 /// RustCord: whether anything in `text` runs right to left (see
 /// [`bidi_levels`]); a byte compare for most text.
 pub fn has_right_to_left(text: &str) -> bool {
     // (Characters from U+0580 on start with a byte from 0xD6 on in UTF-8.)
     text.bytes().any(|b| b >= 0xD6) && text.chars().any(turns_right_to_left)
+}
+
+/// RustCord: the base direction HTML's `dir="auto"` gives `text`: the
+/// direction of its first strong character, skipping isolated runs (Unicode
+/// rules P2/P3). `None` when `text` has no strong character.
+pub fn first_strong_direction(text: &str) -> Option<TextDirection> {
+    use unicode_bidi::BidiClass::{AL, FSI, L, LRI, PDI, R, RLI};
+    let mut isolated = 0usize;
+    for c in text.chars() {
+        match unicode_bidi::bidi_class(c) {
+            LRI | RLI | FSI => isolated += 1,
+            PDI => isolated = isolated.saturating_sub(1),
+            L if isolated == 0 => return Some(TextDirection::Ltr),
+            R | AL if isolated == 0 => return Some(TextDirection::Rtl),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// RustCord: [`first_strong_direction`], left to right when `text` has no
+/// strong character (HTML's `dir="auto"` default).
+pub fn auto_direction(text: &str) -> TextDirection {
+    first_strong_direction(text).unwrap_or(TextDirection::Ltr)
 }
 
 /// RustCord: each character's level in the bidirectional algorithm (odd:
@@ -544,8 +651,26 @@ pub fn bidi_levels(text: &str) -> Option<Vec<u8>> {
     if !has_right_to_left(text) {
         return None;
     }
-    let info = unicode_bidi::BidiInfo::new(text, Some(unicode_bidi::Level::ltr()));
-    Some(text.char_indices().map(|(byte, _)| info.levels[byte].number()).collect())
+    Some(bidi_levels_with_base(text, unicode_bidi::Level::ltr()))
+}
+
+/// RustCord: [`bidi_levels`] with the base direction HTML's `dir="auto"`
+/// picks for `text` (see [`auto_direction`]).
+pub fn bidi_levels_auto(text: &str) -> Option<Vec<u8>> {
+    if !has_right_to_left(text) {
+        return None;
+    }
+    let base = if auto_direction(text) == TextDirection::Rtl {
+        unicode_bidi::Level::rtl()
+    } else {
+        unicode_bidi::Level::ltr()
+    };
+    Some(bidi_levels_with_base(text, base))
+}
+
+fn bidi_levels_with_base(text: &str, base: unicode_bidi::Level) -> Vec<u8> {
+    let info = unicode_bidi::BidiInfo::new(text, Some(base));
+    text.char_indices().map(|(byte, _)| info.levels[byte].number()).collect()
 }
 
 /// RustCord: the order to draw runs at `levels` in, left to right (rule L2
@@ -582,12 +707,13 @@ fn mirror(c: char) -> Option<char> {
 /// glyphs go one after another, shaped clusters to the nearest third of a
 /// pixel so joined letters meet.
 fn reorder_bidi_row(point_scale: PointScale, row: &mut Row) {
+    // L1: whitespace that ends the row takes the paragraph's level.
+    let base = row.base_level;
+    for glyph in row.glyphs.iter_mut().rev().take_while(|g| g.chr.is_whitespace()) {
+        glyph.bidi_level = base;
+    }
     if !row.glyphs.iter().any(Glyph::is_rtl) {
         return;
-    }
-    // L1: whitespace that ends the row takes the paragraph's level.
-    for glyph in row.glyphs.iter_mut().rev().take_while(|g| g.chr.is_whitespace()) {
-        glyph.bidi_level = 0;
     }
     let levels: Vec<unicode_bidi::Level> = row
         .glyphs
@@ -641,10 +767,12 @@ fn rows_from_paragraphs(
         }
 
         let is_last_paragraph = (i + 1) == num_paragraphs;
+        let base_level = paragraph.base_level;
 
         if paragraph.glyphs.is_empty() {
             rows.push(Row {
                 section_index_at_start: paragraph.section_index_at_start,
+                base_level,
                 glyphs: vec![],
                 visuals: Default::default(),
                 rect: Rect::from_min_size(
@@ -660,6 +788,7 @@ fn rows_from_paragraphs(
                 let paragraph_min_x = paragraph.glyphs[0].pos.x;
                 rows.push(Row {
                     section_index_at_start: paragraph.section_index_at_start,
+                    base_level,
                     glyphs: paragraph.glyphs,
                     visuals: Default::default(),
                     rect: rect_from_x_range(paragraph_min_x..=paragraph_max_x),
@@ -677,6 +806,7 @@ fn rows_from_paragraphs(
 
 fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, elided: &mut bool) {
     let wrap_width = job.effective_wrap_width();
+    let base_level = paragraph.base_level;
 
     // Keeps track of good places to insert row break if we exceed `wrap_width`.
     let mut row_break_candidates = RowBreakCandidates::default();
@@ -703,6 +833,7 @@ fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, e
                 // TODO(emilk): this records the height of this first row as zero, though that is probably fine since first_row_indentation usually comes with a first_row_min_height.
                 out_rows.push(Row {
                     section_index_at_start: paragraph.section_index_at_start,
+                    base_level,
                     glyphs: vec![],
                     visuals: Default::default(),
                     rect: rect_from_x_range(first_row_indentation..=first_row_indentation),
@@ -727,6 +858,7 @@ fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, e
 
                 out_rows.push(Row {
                     section_index_at_start,
+                    base_level,
                     glyphs,
                     visuals: Default::default(),
                     rect: rect_from_x_range(paragraph_min_x..=paragraph_max_x),
@@ -769,6 +901,7 @@ fn line_break(paragraph: &Paragraph, job: &LayoutJob, out_rows: &mut Vec<Row>, e
 
             out_rows.push(Row {
                 section_index_at_start,
+                base_level,
                 glyphs,
                 visuals: Default::default(),
                 rect: rect_from_x_range(paragraph_min_x..=paragraph_max_x),
