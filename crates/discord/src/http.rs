@@ -66,10 +66,11 @@ impl ApiError {
         // (What it says without a message can be a captcha's or a verification's
         // tickets, and errors are shown and logged. So can half an answer.)
         let message = match &answer {
+            // (It calls that "internal network error", or sends a whole web page.)
+            Value::Object(_) if the_edges(status, &text) => TURNED_AWAY.into(),
             Value::Object(_) => Http::error_message(&answer),
             _ if text.trim_start().starts_with(['{', '[', '"']) => "its answer can't be read".into(),
-            // (A whole web page, from the network in front of Discord.)
-            _ if text.trim_start().starts_with('<') => "its network turned the request away".into(),
+            _ if text.trim_start().starts_with('<') => TURNED_AWAY.into(),
             _ => text,
         };
         ApiError { status: status.as_u16(), code: answer["code"].as_u64(), message, retry_after: None, answer: answer.into() }
@@ -1040,10 +1041,6 @@ fn referer(page: &str) -> String {
     format!("https://discord.com{}", if page.is_empty() { "/channels/@me" } else { page })
 }
 
-/// How long a request waits that Discord's edge turned away, before it is sent
-/// once more.
-const TURNED_AWAY: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(3) };
-
 /// The HTTP version of a request to discord.com. What differs between the two
 /// is written differently as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1055,8 +1052,12 @@ pub(crate) enum Wire {
 /// What a request goes out on, and how it is written there.
 pub(crate) type On = (wreq::Client, Wire);
 
+/// What a refusal of Discord's edge is shown as.
+const TURNED_AWAY: &str = "its network turned the request away";
+
 /// Whether Discord's edge gave this answer, before Discord saw the request.
-/// (Discord's own refusals are JSON with another code.)
+/// (Discord's own refusals are JSON with another code.) It means to: the same
+/// request isn't sent again by itself, as in Discord's client.
 fn the_edges(status: StatusCode, answer: &str) -> bool {
     const INTERNAL_NETWORK_ERROR: u64 = 40333;
     status == StatusCode::FORBIDDEN && !answer.is_empty() && serde_json::from_str::<Value>(answer).ok().is_none_or(|v| v["code"] == INTERNAL_NETWORK_ERROR)
@@ -1637,7 +1638,6 @@ impl Http {
         let url = format!("{}{path}", self.base);
         let route = ratelimit::route_key(method, path);
         let mut unreached = 0;
-        let mut turned_away = false;
         let mut on = self.line.now();
         for attempt in 0..5 {
             let waiting = Instant::now();
@@ -1703,13 +1703,9 @@ impl Http {
                 on = other;
                 continue;
             }
-            // (No way let it through to Discord. That mostly passes: once more, a little later.)
-            if the_edges(status, &text) && !std::mem::replace(&mut turned_away, true) {
-                log::warn!("{method} {}: Discord's edge turned it away, asking once more", path_shape(path));
-                on = self.line.now();
-                drop(connection);
-                tokio::time::sleep(TURNED_AWAY).await;
-                continue;
+            // (So that the log of somebody it happens to says it.)
+            if the_edges(status, &text) {
+                log::warn!("{method} {}: Discord's network turned it away", path_shape(path));
             }
             if !status.is_success() {
                 let refusal = ApiError::refusal(status, text);
@@ -3025,6 +3021,36 @@ mod tests {
         assert_eq!(over(&line, Wire::Http1, StatusCode::FORBIDDEN, "<html>"), None);
         assert_eq!(line.now().1, Wire::Http2);
         assert_eq!(over(&line, Wire::Http2, StatusCode::FORBIDDEN, "<html>"), None, "not every time");
+    }
+
+    /// What Discord's edge or Discord itself refuses stays refused: a message
+    /// goes out over the other way once, and never again by itself.
+    #[tokio::test]
+    async fn a_refused_message_is_not_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = Http::at(format!("http://{}/api/v9", listener.local_addr().unwrap()), "TOKEN");
+        let sent = std::cell::RefCell::new(Vec::new());
+        let refuse = |answer: &str| format!("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n{answer}");
+        let (edge, page, own) = (r#"{"message":"internal network error","code":40333}"#, "<!DOCTYPE html>", r#"{"message":"Missing Permissions","code":50013}"#);
+        let answers = async {
+            // (The first is tried both ways. After that both are known not to help.)
+            for answer in [edge, edge, edge, page, own] {
+                let head = answer_one(&listener, &refuse(answer)).await;
+                sent.borrow_mut().push(head.split(' ').nth(1).unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string());
+            }
+            // Anything more would be one too many.
+            let head = answer_one(&listener, "").await;
+            panic!("sent again: {head}");
+        };
+        let messages = async {
+            for (path, says) in [("/1", TURNED_AWAY), ("/2", TURNED_AWAY), ("/3", TURNED_AWAY), ("/4", "Missing Permissions")] {
+                let refused = http.request(Method::POST, path, Some(json!({ "content": "hi" }))).await.unwrap_err();
+                assert_eq!(refused.to_string(), format!("Discord returned 403: {says}"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        tokio::select! { _ = answers => {}, _ = messages => {} }
+        assert_eq!(*sent.borrow(), ["1", "1", "2", "3", "4"]);
     }
 
     /// So are the page and the script of it that the build number is looked up in.
