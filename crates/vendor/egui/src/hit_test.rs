@@ -505,16 +505,34 @@ mod notes {
         assert_eq!(hovered, [true; 10]);
     }
 
+    /// The pointer goes from a row down to the button in its tooltip, which waits for it.
     #[test]
     fn a_tooltip_with_a_button_can_still_be_used() {
-        let mut on_button = Vec::new();
-        rest_on_a_row(|ui| {
-            let above = POINTER - vec2(0.0, 12.0);
-            let button = show_tooltip_at(ui.ctx(), ui.layer_id(), Id::new("tip"), above, |ui| {
-                ui.add_sized([80.0, 40.0], crate::Button::new("Open"))
-            });
-            on_button.push(button.hovered());
+        let ctx = Context::default();
+        ctx.style_mut(|style| {
+            style.interaction.tooltip_delay = 0.0;
+            style.interaction.show_tooltips_only_when_still = false;
         });
-        assert!(on_button.contains(&true), "{on_button:?}");
+        let mut on_button = Vec::new();
+        for frame in 0..40u8 {
+            let down = 1.5 * f32::from(frame.saturating_sub(10));
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                time: Some(f64::from(frame) / 60.0),
+                events: vec![Event::PointerMoved(POINTER + vec2(-60.0, down))],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let row = Rect::from_center_size(POINTER, vec2(200.0, 40.0));
+                    let row = ui.interact(row, Id::new("row"), Sense::hover());
+                    row.on_hover_ui(|ui| {
+                        let button = ui.add_sized([80.0, 40.0], crate::Button::new("Open"));
+                        on_button.push(button.hovered());
+                    });
+                });
+            });
+        }
+        assert!(on_button.ends_with(&[true; 3]), "{on_button:?}");
     }
 }
