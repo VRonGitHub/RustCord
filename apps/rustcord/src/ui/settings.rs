@@ -447,7 +447,7 @@ pub(super) fn button_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, label:
 
 /// A radio choice (Discord's: a ring, filled blurple when picked, the label
 /// and an optional description). True when clicked.
-fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) -> bool {
+pub(super) fn radio_row(ui: &mut Ui, t: &Theme, title: &str, desc: &str, selected: bool) -> bool {
     let (title, desc) = (crate::i18n::tr(title), crate::i18n::tr(desc));
     // (The description may wrap: the row is as tall as it needs.)
     let desc_galley = (!desc.is_empty()).then(|| ui.painter().layout(desc.to_string(), FontId::proportional(14.0), t.text_muted, ui.available_width() - 32.0));
@@ -1200,6 +1200,7 @@ impl RustCord {
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.settings_tab = p.tab;
                             super::standing::close_page(ui.ctx());
+                            self.mfa_leave_page(ui.ctx());
                             ui.data_mut(|d| d.insert_temp(active_id, 0usize));
                         }
                         // Its sections: all of them while the page is open,
@@ -1229,6 +1230,8 @@ impl RustCord {
                             }
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 self.settings_tab = p.tab;
+                                super::standing::close_page(ui.ctx());
+                                self.mfa_leave_page(ui.ctx());
                                 if at < sections {
                                     jump_to(ui.ctx(), *i);
                                 } else {
@@ -1276,8 +1279,11 @@ impl RustCord {
             let title = NAV.iter().flat_map(|(_, pages)| pages.iter()).find(|p| p.tab == self.settings_tab).map_or("Profiles", |p| p.label);
             let title = crate::i18n::tr(title);
             let standing = self.settings_tab == SettingsTab::Account && super::standing::page_open(ui.ctx());
+            let mfa = self.settings_tab == SettingsTab::Account && !standing && super::mfa::page_open(ui.ctx());
             if standing {
                 self.standing_breadcrumb(ui, &t, pos2(side.right() + 16.0, modal.top() + 25.0));
+            } else if mfa {
+                self.mfa_breadcrumb(ui, &t, pos2(side.right() + 16.0, modal.top() + 25.0));
             } else {
                 ui.painter().text(pos2(side.right() + 16.0, modal.top() + 25.0), Align2::LEFT_CENTER, title, crate::style::medium(16.0), t.header_primary);
             }
@@ -1293,8 +1299,9 @@ impl RustCord {
             let content = Rect::from_min_max(pos2(side.right(), modal.top() + 50.0), pos2(modal.right() - 4.0, modal.bottom() - 1.0));
             ui.data_mut(|d| d.insert_temp(tops_id(), Vec::<f32>::new()));
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(Layout::top_down(Align::Min)));
-            // (Account Standing's page scrolls on its own, from the top.)
-            crate::ui::scroll::vertical().id_salt(("settings_content", self.settings_tab as u8, standing)).auto_shrink([false, false]).show(&mut cui, |ui| {
+            // (Account Standing's and Multi-Factor Authentication's pages scroll on their own, from the top.)
+            let subpage = if standing { 1 } else if mfa { 2 } else { 0 };
+            crate::ui::scroll::vertical().id_salt(("settings_content", self.settings_tab as u8, subpage)).auto_shrink([false, false]).show(&mut cui, |ui| {
                 let col = 696.0_f32.min(content.width() - 56.0);
                 let pad = ((content.width() - 12.0 - col) / 2.0).max(16.0);
                 ui.horizontal_top(|ui| {
@@ -1306,6 +1313,7 @@ impl RustCord {
                         match self.settings_tab {
                             tab if self.streamer_covers(tab) => self.streamer_page(ui, &t),
                             SettingsTab::Account if standing => self.standing_page(ui, &t),
+                            SettingsTab::Account if mfa => self.mfa_page(ui, &t),
                             SettingsTab::Account => self.account_tab(ui, &t),
                             SettingsTab::Profiles => self.profiles_tab(ui, &t),
                             SettingsTab::DataPrivacy => self.data_privacy_tab(ui, &t),
@@ -1377,6 +1385,7 @@ impl RustCord {
         self.settings_open = false;
         crate::keybinds::stop_recording(ctx);
         super::standing::close_page(ctx);
+        self.mfa_leave_page(ctx);
         self.let_go_of_nitro_pictures(ctx);
         ctx.data_mut(|d| {
             d.remove::<String>(egui::Id::new("settings_search"));
@@ -1538,9 +1547,10 @@ impl RustCord {
         if let Some(kind) = toggle {
             self.account_edit = crate::features::AccountEdit { kind: if editing == kind { 0 } else { kind }, ..Default::default() };
         }
-        let mfa = me.get("mfa_enabled").and_then(Value::as_bool).unwrap_or(false);
-        // (Discord opens its MFA settings here; RustCord leaves them to discord.com.)
-        let open_mfa = nav_row(ui, "Multi-Factor Authentication", crate::i18n::tr(if mfa { "Enabled" } else { "Set up" }), false);
+        let mfa = super::mfa::mfa_enabled(self);
+        if nav_row(ui, "Multi-Factor Authentication", crate::i18n::tr(if mfa { "Enabled" } else { "Set up" }), false) {
+            self.mfa_open_page(ui.ctx());
+        }
         let sessions = match self.api_results.get("us:sessions") {
             Some(Ok(v)) => v["user_sessions"].as_array().cloned(),
             _ => None,
@@ -1615,9 +1625,6 @@ impl RustCord {
         }
         if open_web {
             self.open_discord(ui, "your phone number is changed");
-        }
-        if open_mfa {
-            self.open_discord(ui, "manage multi-factor authentication");
         }
     }
 

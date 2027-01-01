@@ -943,6 +943,8 @@ pub struct RustCord {
     pub client_theme: crate::features::AccountTheme,
     /// Settings → Account: a username / email / password change in progress.
     pub account_edit: crate::features::AccountEdit,
+    /// Settings → Account → Multi-Factor Authentication: the flows in progress.
+    pub mfa: crate::ui::mfa::MfaState,
     /// User Settings → Profiles.
     pub profile_editor: crate::ui::profile_editor::ProfileEditor,
     /// Your Discord settings (settings-proto), for Settings to read and change.
@@ -1561,6 +1563,7 @@ impl RustCord {
             client_theme: Default::default(),
             account_proto: Default::default(),
             account_edit: Default::default(),
+            mfa: Default::default(),
             profile_editor: Default::default(),
             hwnd: 0,
             badge: crate::tray::Badge::None,
