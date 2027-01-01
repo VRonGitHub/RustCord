@@ -3330,6 +3330,15 @@ impl RustCord {
             "USER_APPLICATION_UPDATE" | "USER_APPLICATION_REMOVE" => self.forget_commands(|tag| tag == "apps:me"),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.store.upsert_role(&d),
             "GUILD_ROLE_DELETE" => self.store.remove_role(&d),
+            // You joined a server (Discord tells an account of nobody else's):
+            // your roles there. The server itself can come without them, or
+            // was here already, in a preview.
+            "GUILD_MEMBER_ADD" => {
+                if let Some(g) = Id::from_value(&d["guild_id"]) {
+                    self.store.remember_member(g, &d);
+                }
+                self.store.member_update(&d);
+            }
             "GUILD_MEMBER_UPDATE" => {
                 if let Some(g) = Id::from_value(&d["guild_id"]) {
                     let held = self.held_by_timeout(g).is_some();
