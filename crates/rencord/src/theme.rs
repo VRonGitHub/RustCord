@@ -31,6 +31,7 @@ pub type Rgba = [u8; 4];
 /// names; `--text-brand`, Discord's brand-coloured text, is the accent's last
 /// resort (Translucence's accent is only there). The message slot has no
 /// variable of Discord's: only a theme's rules for Discord's classes set it.
+/// The Home button's are RustCord's own, as no variable of Discord's is for it.
 /// A theme that sets no colour for cards gives them its menus'.
 pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("bg_primary", "Chat background", &["--background-primary", "--background-base-lower", "--bg-base-primary"]),
@@ -59,6 +60,8 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("text_link", "Links", &["--text-link", "--main-color"]),
     ("accent", "Accent", &["--brand-experiment", "--brand-500", "--bg-brand", "--brand-experiment-500", "--main-color", "--main-theme-color", "--text-brand"]),
     ("danger", "Danger", &["--status-danger", "--text-danger", "--red-400", "--danger-color"]),
+    ("home_button", "Home button", &["--rustcord-home-button"]),
+    ("home_button_active", "Hovered or selected Home button", &["--rustcord-home-button-active"]),
 ];
 
 #[derive(Clone, Debug, Default)]
@@ -929,6 +932,13 @@ mod tests {
         assert_eq!(t.palette.get("bg_tertiary"), Some([1, 2, 3, 255]));
         assert_eq!(t.palette.get("bg_secondary"), None, "light-only rules are ignored");
         assert_eq!(t.fonts, Fonts::default(), "no font named");
+    }
+
+    #[test]
+    fn a_theme_can_colour_the_home_button() {
+        let t = translate(":root { --pink: #5a4a52; --rustcord-home-button-active: var(--pink); }");
+        assert_eq!(t.palette.get("home_button_active"), Some([0x5a, 0x4a, 0x52, 255]));
+        assert_eq!(t.palette.get("home_button"), None);
     }
 
     #[test]

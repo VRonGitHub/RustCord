@@ -230,6 +230,35 @@ impl RustCord {
         });
     }
 
+    /// Under the app icons: the Home button's tile, for any icon on it.
+    pub(super) fn home_colors_ui(&mut self, ui: &mut Ui, t: &Theme) {
+        ui.add_space(16.0);
+        subheading(ui, t, "Home Button Colour");
+        note(ui, t, "The background of the button at the top of the server list.");
+        let mut changed = false;
+        for (i, label) in ["Inactive", "Hovered or Selected"].into_iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.set_height(40.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let own = &mut self.prefs.home_tile[i];
+                let mut c = own.unwrap_or_else(|| super::home_button::seen(t, i == 1));
+                if color_button(ui, &mut c) {
+                    *own = Some(c);
+                    changed = true;
+                }
+                ui.label(egui::RichText::new(tr(label)).size(14.0).color(t.text_normal));
+                if own.is_some() && icon_button(ui, t, icon::X_SMALL, Size::Xs, "Reset").on_hover_text(tr("Reset")).clicked() {
+                    *own = None;
+                    changed = true;
+                }
+            });
+        }
+        if changed {
+            self.apply_theme();
+        }
+        self.save_after_drag(ui, "home_tile", changed);
+    }
+
     /// Your picture behind RustCord.
     pub(super) fn background_ui(&mut self, ui: &mut Ui, t: &Theme) {
         ui.add_space(16.0);

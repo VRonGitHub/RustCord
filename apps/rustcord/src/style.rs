@@ -59,6 +59,9 @@ pub struct Theme {
     pub bg_message: Color32,
     /// A CSS theme's embed cards (None: Discord's).
     pub card: Option<Color32>,
+    /// The Home button's tile, inactive and hovered or selected (None:
+    /// RustCord's own, see `ui::home_button`).
+    pub home_tile: [Option<Color32>; 2],
     /// Code-block highlighting colours (Discord's --text-code-*).
     pub syntax: Syntax,
     /// Button colours that differ by theme (Discord's --control-*).
@@ -565,6 +568,7 @@ impl Theme {
             theme_glass: None,
             bg_message: Color32::TRANSPARENT,
             card: None,
+            home_tile: [None; 2],
             syntax: Syntax::for_theme(name),
             controls: Controls { hover: modc(k.mod_normal), active: modc(k.mod_strong), border: modc(k.control_border), critical_text: rgb(k.critical_text), brand_text: rgb(k.brand_text) },
             toast: ToastColors {
@@ -733,7 +737,7 @@ impl Theme {
         ] {
             f(c);
         }
-        if let Some(c) = &mut self.card {
+        for c in self.card.iter_mut().chain(self.home_tile.iter_mut().flatten()) {
             f(c);
         }
         if let Some(g) = &mut self.theme_glass {
@@ -863,6 +867,7 @@ impl Theme {
             t.surface_high = laid_over(t.surface_high, c);
         }
         t.card = get("bg_card");
+        t.home_tile = [get("home_button"), get("home_button_active")];
         t
     }
 

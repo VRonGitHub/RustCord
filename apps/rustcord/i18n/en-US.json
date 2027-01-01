@@ -102,6 +102,7 @@
   "Hide {count} messages from ignored users": {"plural": "count", "one": "Hide {count} message from ignored users", "other": "Hide {count} messages from ignored users"},
   "Highlights provide occasional updates when your friends are chatting in busy servers and more.": "Highlights provide occasional updates when your friends are chatting in busy servers, and more.",
   "Hm, that didn't work. Double-check that the username is correct.": "Hm, didn’t work. Double check that the username is correct.",
+  "Home Button Colour": "Home Button Color",
   "How did your server get started? Why should people join?": "How did your server get started? Why should people join?",
   "How light the colours are, in percent.": "How light the colors are, in percent.",
   "How loud sounds sent through your mic are, in percent. The sound's own volume and your Soundboard Volume apply too.": "How loud sounds sent through your mic are, in percent. The sound's own volume and your Soundboard Volume apply too.",

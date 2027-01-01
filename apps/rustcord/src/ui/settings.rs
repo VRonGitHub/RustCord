@@ -2896,6 +2896,7 @@ impl RustCord {
             self.save_prefs();
             super::home_button::show_icon(ui.ctx(), v.then(|| self.prefs.app_icon.spec()));
         }
+        self.home_colors_ui(ui, t);
 
         section(ui, t, 3, "Messages");
         subheading(ui, t, "Show images, videos and lolcats...");

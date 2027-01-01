@@ -650,7 +650,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
   colour, a background picture with blur and brightness, single colours, any installed font, and
   how round corners are. Copy Look and Paste Look share it as text
 - App Icon (Settings → Appearance): five icons, or one in your own colours or from your own
-  picture, for the window, the tray, the taskbar or Dock, RustCord's shortcuts and the Home button
+  picture, for the window, the tray, the taskbar or Dock, RustCord's shortcuts and the Home button,
+  whose background can have colours of your own
 - Window Layouts (Settings → System): the window's place, size, zoom and lists under a name, to
   switch between
 - Discord's font (gg sans, downloaded from Discord at the first start), icons and layout sizes, including a resizable sidebar
@@ -800,8 +801,9 @@ text before it is sent. Only enable code you trust.
 QuickCSS, and lists the `.css` files in RustCord's themes folder (Open Themes Folder, Add a Theme
 File…, or drop one onto the page), one switched on at a time. Rencord follows a theme's `@import`s
 (https only), resolves its CSS variables (ClearVision's and CSS's relative colours too) and maps
-its colours onto RustCord. A wallpaper the theme names (`--background-image`, https only) shows
-behind see-through panels, with a Transparency slider. A theme made for a see-through window
+its colours onto RustCord. `--rustcord-home-button` and `--rustcord-home-button-active` (hovered or
+selected) colour the Home button's background. A wallpaper the theme names (`--background-image`,
+https only) shows behind see-through panels, with a Transparency slider. A theme made for a see-through window
 (Discord Mica and others that clear the page's background) gets one with Windows 11's Mica behind
 its panels; elsewhere its see-through colours lie over the base theme's. The font a theme names
 (`font-family` on `*`, `body` or `:root`, or `--font-primary` / `--font-code`) is used when it's
