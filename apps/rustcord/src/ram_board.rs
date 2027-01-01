@@ -4,9 +4,9 @@
 //! When you join, Discord confirms once that the account is yours, as for any
 //! app you authorise there, and rustcord.app takes your name and picture from
 //! Discord. After that RustCord measures itself once a minute while its window
-//! is open, keeps the lowest average there was (your record), and sends that a
-//! few times a day, with a secret of this install's in place of a login. The
-//! site's side is `website/lib/ram.js`.
+//! is open, keeps the lowest average there was (your record), and sends that
+//! minutes after it was set and a few times a day, with a secret of this
+//! install's in place of a login. The site's side is `website/lib/ram.js`.
 //!
 //! What comes back is the same for everybody and partly about strangers, so
 //! none of it is trusted: it's read into numbers, an ID, a picture's hash and
@@ -14,8 +14,10 @@
 //! together here, from Discord's own server. Nothing in it is a link, and
 //! nothing in it is ever opened or run.
 
+use std::borrow::Cow;
+
 use crate::registry;
-use discord::model::Id;
+use discord::model::{Id, User};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -30,9 +32,9 @@ pub const ENOUGH: u32 = 30;
 /// The average goes over about this many minutes with the window open.
 const SPAN: u32 = 8 * 60;
 /// Seconds between two reports, and until a new record may go out. (The site
-/// counts one an hour.)
+/// takes one from nine minutes after the last report.)
 const EVERY: u64 = 6 * 3600;
-const SOON: u64 = 3600;
+const SOON: u64 = 600;
 /// Averages from here on count in the usual list, in MB (`LEAST` on the site).
 const LEAST: f32 = 10.0;
 /// The most people a list shows, and the longest answer that is read (a full
@@ -190,6 +192,12 @@ impl Person {
     pub fn new(id: Id, name: &str, mb: f32, at: i64) -> Person {
         Person { id, name: plain(name), picture: None, mb, at }
     }
+
+    /// You, as others see you once the list has your record.
+    pub fn you(user: &User, record: Record) -> Person {
+        let picture = user.avatar.clone().filter(|hash| is_hash(hash));
+        Person { picture, ..Person::new(user.id, user.real_name(), record.mb, record.at as i64) }
+    }
 }
 
 /// One system's list, the least memory first.
@@ -238,6 +246,32 @@ impl List {
         List { people, top, marks }
     }
 
+    /// This list with you where your record belongs: the site's can be from before it. (Unchanged
+    /// if it has that one, or a lower one from another PC, and if you're below the shown ones.)
+    pub fn with_you(&self, you: Person) -> Cow<'_, List> {
+        let before = self.top.iter().position(|p| p.id == you.id);
+        // (The last of those with the same number: theirs came first.)
+        let place = self.top.iter().filter(|p| p.id != you.id).take_while(|p| tenths(p.mb) <= tenths(you.mb)).count();
+        let all = self.people as usize <= self.top.len();
+        let belongs = match before {
+            Some(i) => tenths(you.mb) < tenths(self.top[i].mb),
+            None => all || place < self.top.len(),
+        };
+        if !belongs {
+            return Cow::Borrowed(self);
+        }
+        let mut list = self.clone();
+        match before {
+            Some(i) => drop(list.top.remove(i)),
+            None => list.people += u32::from(all),
+        }
+        list.top.insert(place, you);
+        list.top.truncate(TOP);
+        Cow::Owned(list)
+    }
+
+    /// Where `who` stands with `mb`, in a list that has them if they belong on it
+    /// ([`List::with_you`]).
     pub fn place(&self, who: Id, mb: f32) -> Option<Place> {
         if let Some(i) = self.top.iter().position(|p| p.id == who) {
             return Some(Place::At(i as u32 + 1));
@@ -459,7 +493,7 @@ mod tests {
         assert!((saved.mb - 120.0).abs() < 5.0 && saved.minutes == SPAN, "{saved:?}");
         assert_eq!((saved.record(false), saved.record(true)), (Some(record), Some(record)));
         assert!(!saved.due(START + SOON), "nothing new");
-        // A lower one goes out within the hour.
+        // A lower one goes out within minutes.
         while saved.mb > 40.0 {
             saved.add(30.0, START + 90);
         }
@@ -562,12 +596,45 @@ mod tests {
         assert_eq!(list.place(Id(7), 60.0), Some(Place::About(221)));
         assert_eq!(list.place(Id(7), 41.0), Some(Place::About(121)));
         assert_eq!(list.place(Id(7), 55.75), Some(Place::About(196)));
-        // (Below the shown ones, whatever the figure is by now.)
-        assert_eq!(list.place(Id(7), 12.0), Some(Place::About(101)));
         assert_eq!(list.place(Id(7), 900.0), Some(Place::About(340)));
         // Not on it yet.
         assert_eq!(List { people: 2, top: vec![Person::new(Id(100000000000000001), "a", 40.0, 0)], marks: vec![] }.place(Id(7), 50.0), Some(Place::About(2)));
         assert_eq!(List::default().place(Id(7), 50.0), None);
+    }
+
+    /// Somebody with 11.6 MB was told "~ #101 of 789" under a list with 11.5 MB at #4 and 11.9 at #5.
+    #[test]
+    fn a_record_the_list_doesnt_have_yet_has_its_place_already() {
+        let person = |id: u64, mb: f32| Person::new(Id(id), "a", mb, 0);
+        let figures = [10.3, 10.5, 10.8, 11.5, 11.9].into_iter().chain((0..95).map(|n| 12.0 + n as f32 / 10.0));
+        let list = List { people: 789, top: figures.zip(1..).map(|(mb, id)| person(id, mb)).collect(), marks: vec![(10, 3), (11, 2), (12, 20), (30, 764)] };
+        let place = |list: &List, mb: f32| {
+            let list = list.with_you(person(500, mb));
+            assert!(list.top.len() <= TOP && list.top.iter().filter(|p| p.id == Id(500)).count() <= 1);
+            assert!(list.top.windows(2).all(|two| tenths(two[0].mb) <= tenths(two[1].mb)));
+            (list.place(Id(500), mb), list.people)
+        };
+        assert_eq!(place(&list, 11.62), (Some(Place::At(5)), 789));
+        assert_eq!(place(&list, 10.0), (Some(Place::At(1)), 789));
+        // (As low as somebody who was there first.)
+        assert_eq!(place(&list, 11.86), (Some(Place::At(6)), 789));
+        // Below the shown ones.
+        assert_eq!(place(&list, 30.5), (Some(Place::About(408)), 789));
+        // On it with an older record, or with a lower one from another PC.
+        let mut listed = list.clone();
+        listed.top[99] = person(500, 21.4);
+        assert_eq!([21.35, 21.3, 11.62].map(|mb| place(&listed, mb).0), [100, 100, 5].map(|n| Some(Place::At(n))));
+        listed.top[1] = person(500, 10.5);
+        listed.top[99] = person(99, 21.4);
+        assert!(matches!(listed.with_you(person(500, 11.62)), Cow::Borrowed(_)));
+        // Everybody is listed, and you're new.
+        let few = List { people: 2, top: vec![person(1, 40.0), person(2, 50.0)], marks: vec![] };
+        assert_eq!([45.0, 60.0].map(|mb| place(&few, mb)), [(Some(Place::At(2)), 3), (Some(Place::At(3)), 3)]);
+        assert_eq!(place(&List::default(), 60.0), (Some(Place::At(1)), 1));
+        // More people below 10 MB than are listed: the rest of them are in between.
+        let low = List { people: 60, top: (1..=50).map(|id| person(id, 5.0)).collect(), marks: vec![(5, 50), (8, 10)] };
+        let any = Board::new([(list, low, vec![]), Default::default(), Default::default()]).of(System::Windows, true).clone();
+        assert_eq!(place(&any, 11.62), (Some(Place::About(65)), 849));
     }
 
     #[test]

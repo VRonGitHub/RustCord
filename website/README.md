@@ -47,8 +47,9 @@ message. A running RustCord that looks for updates reads it every 5 minutes, so 
 file (those don't count towards the Functions' daily limit), keep its two keys, `stable` and
 `beta`, and keep it under 4 KB, which is all RustCord reads.
 
-A message, and the invite its "Join Server" button opens, if it has one, is written, signed and
-sent from the maintainer's RustCord, which starts the Website workflow with it. The build
+A message, the invite its "Join Server" button opens, if it has one, and the server it asks
+about, if it's a question, are written, signed and sent from the maintainer's RustCord, which
+starts the Website workflow with them. The build
 publishes it only if the signatures are right (`lib/team-message.js`; `node
 lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from the live
 site, and drops it once it has ended.
@@ -158,7 +159,8 @@ application above.
 - `POST /api/ram` brings somebody's lowest average with that secret, a few times a day (`mb`, and
   `low` for one below 10 MB besides). A lower one than the last takes its place, a higher one only
   says that they are still there, so versions of RustCord that send their latest average instead
-  lose no record either. One within 50 minutes of the last changes nothing.
+  lose no record either. One within 50 minutes of the last changes nothing, unless it's a new
+  record: that counts after nine minutes, and the answer before is 429, so that it's sent again.
 - `POST /api/ram/leave` deletes the row.
 - `GET /api/ram` is the list: the best 100 of each system with when their record came, and how
   many people have each whole number of megabytes, from which everybody else's RustCord works out

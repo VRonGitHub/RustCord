@@ -33,39 +33,22 @@ pub struct ReleaseNotes {
 }
 
 pub const NOTES: ReleaseNotes = ReleaseNotes {
-    version: "0.4.67",
-    date: (2026, 12, 31),
+    version: "0.4.68-beta.1",
+    date: (2027, 1, 1),
     sections: &[
         Section {
-            kind: Kind::New,
+            kind: Kind::Fixed,
             changes: &[
-                ("Happy New Year!", "A countdown to midnight in your own time zone, and a card on New Year's Day."),
-                ("Streams without end-to-end encryption.", "RustCord asks whether you want to watch one anyway, instead of turning it away."),
-                ("Friend requests where you see the person.", "Accept or ignore one in the direct message or on the profile."),
+                ("A freeze while typing.", "Backspace and Delete no longer freeze RustCord when the message has an animated emoji in it."),
+                ("Messages that failed with 403.", "When Discord's network turns one away, RustCord no longer sends it again three seconds later."),
+                ("Stickers.", "They load from a second server where the first is blocked, as other pictures do."),
             ],
         },
         Section {
             kind: Kind::Improved,
             changes: &[
-                ("RAM leaderboard.", "Everybody stays listed with their record, even if their RustCord uses more later."),
-                ("Plugins.", "Tags such as \"Vencord port\" stand above the name, so that the credits fit."),
-                ("GIFs, stickers and emoji.", "The picker starts at the top each time you open it or search."),
-                ("This window.", "It shows everything that changed, and scrolls."),
-                ("Log files.", "The last five runs are kept, which helps to find the cause of a problem."),
-            ],
-        },
-        Section {
-            kind: Kind::Fixed,
-            changes: &[
-                ("Pictures that stayed blurred.", "They load the way a browser loads them, and from a second server where the first is blocked."),
-                ("Sound of programs run as administrator.", "RustCord can restart as administrator, so that your viewers hear the program you share."),
-                ("Scrambled shapes and text.", "Some graphics drivers cause them. A switch in Settings → System helps: Draw with OpenGL."),
-                ("Messages that failed with 403.", "When Discord's network turns one away, RustCord sends it once more by itself."),
-                ("\"Too many requests\".", "Skipping through SoundCloud songs no longer sets this notice off: RustCord waits until you stay on one."),
-                ("Flashing notes.", "The note under the mouse no longer flashes, in the RAM leaderboard or anywhere else."),
-                ("Installer.", "It no longer waits five seconds at the end, which some antivirus programs held against it."),
-                ("Save Video.", "A download that breaks off no longer replaces a file you already had."),
-                ("Switching accounts.", "What you typed on the Friends page doesn't stay for the next account."),
+                ("RAM leaderboard.", "You see your real place as soon as you set a record, and the list has it within half an hour."),
+                ("The official server.", "Its button is in Settings → About, and RustCord may ask you once whether you want to join."),
             ],
         },
     ],

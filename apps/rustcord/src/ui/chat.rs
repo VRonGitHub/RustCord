@@ -474,12 +474,6 @@ const COMPOSER_EMOJI: f32 = 22.0;
 /// Temp data: the open composer's (channel, expression picker anchor, pass).
 pub(super) const EXPRESSION_ANCHOR: &str = "composer_expression_anchor";
 
-/// `<:name:id>` / `<a:name:id>` at the start of `chars`: (length, image URL).
-fn custom_emoji_token(chars: &[char]) -> Option<(usize, String)> {
-    let (n, id, animated) = custom_emoji_parts(chars)?;
-    Some((n, super::emoji_img(id, animated, 48)))
-}
-
 /// `text` with each custom emoji (`<:name:id>`) as `:name:`.
 pub(super) fn emoji_names(text: &str) -> String {
     if !text.contains('<') {
@@ -518,8 +512,9 @@ pub(super) fn custom_emoji_parts(chars: &[char]) -> Option<(usize, Id, bool)> {
     Some((end + 1, Id(id), animated))
 }
 
-/// Emoji in message-box text: (first char, char count, image URL).
-fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
+/// Emoji in message-box text: (first char, char count). Only where they are:
+/// their pictures are asked for as they're painted ([`composer_emoji_picture`]).
+fn composer_emoji_spans(text: &str) -> Vec<(usize, usize)> {
     // (The legacy chat input shows what you typed, as text.)
     if super::LEGACY_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
         return Vec::new();
@@ -529,21 +524,29 @@ fn composer_emoji_spans(text: &str) -> Vec<(usize, usize, String)> {
     let mut i = 0;
     while i < chars.len() {
         if chars[i] == '<' {
-            if let Some((n, url)) = custom_emoji_token(&chars[i..]) {
-                out.push((i, n, url));
+            if let Some((n, ..)) = custom_emoji_parts(&chars[i..]) {
+                out.push((i, n));
                 i += n;
                 continue;
             }
         }
         if let Some(n) = crate::emoji::emoji_len(&chars, i) {
-            let seq: String = chars[i..i + n].iter().collect();
-            out.push((i, n, twemoji_url(&seq)));
+            out.push((i, n));
             i += n;
             continue;
         }
         i += 1;
     }
     out
+}
+
+/// The picture of an emoji in message-box text; a moving one's as it is now.
+/// That asks egui for the time, so never from inside a question to egui.
+fn composer_emoji_picture(emoji: &[char]) -> String {
+    match custom_emoji_parts(emoji) {
+        Some((_, id, animated)) => super::emoji_img(id, animated, 48),
+        None => twemoji_url(&emoji.iter().collect::<String>()),
+    }
 }
 
 /// The selection on the message box's right-to-left rows. egui highlights a
@@ -595,9 +598,9 @@ const PILL_PAD: f32 = 2.0;
 
 /// The mention pills in message-box text (see [`super::mentions::pill_spans`]),
 /// less any with an edge inside one of the `emoji`.
-fn composer_pills(text: &str, picked: &[crate::features::PickedMention], emoji: &[(usize, usize, String)]) -> Vec<(usize, usize, u32)> {
+fn composer_pills(text: &str, picked: &[crate::features::PickedMention], emoji: &[(usize, usize)]) -> Vec<(usize, usize, u32)> {
     let mut pills = super::mentions::pill_spans(text, picked);
-    let inside = |i: usize| emoji.iter().any(|&(s, n, _)| s < i && i < s + n);
+    let inside = |i: usize| emoji.iter().any(|&(s, n)| s < i && i < s + n);
     pills.retain(|&(s, n, _)| !inside(s) && !inside(s + n));
     pills
 }
@@ -607,7 +610,7 @@ fn composer_pills(text: &str, picked: &[crate::features::PickedMention], emoji: 
 fn composer_atoms(text: &str, picked: &[crate::features::PickedMention]) -> Vec<(usize, usize)> {
     let emoji = composer_emoji_spans(text);
     let mut atoms: Vec<(usize, usize)> = composer_pills(text, picked, &emoji).iter().map(|&(s, n, _)| (s, n)).collect();
-    atoms.extend(emoji.iter().map(|&(s, n, _)| (s, n)));
+    atoms.extend(emoji);
     // (A pill before an emoji in it, so the whole pill is what's found.)
     atoms.sort_unstable_by_key(|&(s, n)| (s, std::cmp::Reverse(n)));
     atoms
@@ -882,7 +885,7 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
     let emoji = composer_emoji_spans(text);
     let pills = composer_pills(text, picked, &emoji);
     // Runs end at every emoji's and pill's edges.
-    let mut cuts: Vec<usize> = emoji.iter().map(|&(s, n, _)| [s, s + n]).chain(pills.iter().map(|&(s, n, _)| [s, s + n])).flatten().collect();
+    let mut cuts: Vec<usize> = emoji.iter().map(|&(s, n)| [s, s + n]).chain(pills.iter().map(|&(s, n, _)| [s, s + n])).flatten().collect();
     let small = subtext_runs(text);
     cuts.extend(small.iter().flat_map(|r| [r.start, r.end]));
     // ("@silent" at the start, in the colour of a link.)
@@ -899,7 +902,7 @@ fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate
             continue;
         }
         let run: String = chars[i..end].iter().collect();
-        if emoji.iter().any(|&(s, _, _)| s == i) {
+        if emoji.iter().any(|&(s, _)| s == i) {
             job.append(&run, pad(i), picture.clone());
         } else if let Some(&(_, _, c)) = pills.iter().find(|&&(s, n, _)| s <= i && i < s + n) {
             let format = egui::TextFormat { isolate: true, font_id: crate::style::medium(font.size), color: pill_colors(t, c).0, line_height: Some(row_h), ..Default::default() };
@@ -1029,13 +1032,15 @@ fn paint_composer_emoji(ui: &Ui, out: &egui::text_edit::TextEditOutput, text: &s
         }
     }
     let painter = ui.painter().with_clip_rect(out.text_clip_rect.intersect(ui.clip_rect()));
-    for (start, _, url) in spans {
+    let chars: Vec<char> = text.chars().collect();
+    for (start, n) in spans {
         let Some(&(x, row)) = glyphs.get(start) else { continue };
         let size = COMPOSER_EMOJI - 2.0;
         let r = Rect::from_min_size(out.galley_pos + vec2(x + 1.0, row.center().y - size / 2.0) + shift(start), vec2(size, size));
         if !painter.clip_rect().intersects(r) {
             continue;
         }
+        let url = composer_emoji_picture(&chars[start..start + n]);
         if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), r.size()) {
             painter.image(texture.id, super::contained(r, texture.size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         }
@@ -9522,6 +9527,40 @@ mod tests {
         assert!(pasted_as_file(&"😀".repeat(2001)));
         assert!(!pasted_as_file(&"a\r\n".repeat(2000)));
         assert!(pasted_as_file(&"ab\r\n".repeat(2000)));
+    }
+
+    /// In 0.4.62 to 0.4.67 this froze RustCord: to find the emoji in the text, the picture a
+    /// moving one shows right now was asked for too, inside the question to egui for the keys.
+    /// (egui says so in tests: see `Asking` in its context.rs.)
+    #[test]
+    fn backspace_in_a_message_with_a_moving_emoji() {
+        let ctx = crate::video::context_for_tests();
+        let id = egui::Id::new("message box");
+        let press = |text: &str, at: usize, key: Key| {
+            let mut text = text.to_owned();
+            let mut state = egui::text_edit::TextEditState::default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+            state.store(&ctx, id);
+            let events = vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }];
+            let mut left = 0;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
+                CentralPanel::default().show(ctx, |ui| delete_whole_atom(ui, id, &mut text, &[]));
+                left = ctx.input(|i| i.events.len());
+            });
+            let at = TextEdit::load_state(&ctx, id).and_then(|s| s.cursor.char_range()).unwrap().primary.index;
+            (text, at, left)
+        };
+        let text = "hi <a:party:123> yes";
+        // Beside the emoji: all of it goes.
+        assert_eq!(press(text, 16, Key::Backspace), ("hi  yes".into(), 3, 0));
+        assert_eq!(press(text, 3, Key::Delete), ("hi  yes".into(), 3, 0));
+        // Anywhere else: the text box's own rule, so the key is still there for it.
+        assert_eq!(press(text, 20, Key::Backspace), (text.into(), 20, 1));
+        assert_eq!(press(text, 2, Key::Backspace), (text.into(), 2, 1));
+        // And it is a moving one that the text has.
+        let emoji: Vec<char> = text.chars().skip(3).take(13).collect();
+        assert_eq!(custom_emoji_parts(&emoji), Some((13, Id(123), true)));
+        assert!(composer_emoji_picture(&emoji).contains("/emojis/123"));
     }
 
     #[test]

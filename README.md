@@ -922,8 +922,8 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   page**, which reads the list, and **only if you join it** beyond that. Joining authorises
   RustCord's Discord application (scope `identify`, nothing more), so your name and picture come
   from Discord. RustCord then sends your record, the lowest its average memory use has been (from
-  10 MB on, and below that if there was one), every six hours, or an hour after the last time if
-  it's a new one, with a random secret and nothing else. The site keeps your user ID, name,
+  10 MB on, and below that if there was one), every six hours, or ten minutes after the last
+  time if it's a new one, with a random secret and nothing else. The site keeps your user ID, name,
   picture's hash, system and records with when they came, and shows them to everybody, and when it
   last heard from your RustCord, which it doesn't show. **Leave** deletes them at once. What comes
   back is checked in RustCord before it's shown: names are plain text, pictures only load from
@@ -942,8 +942,9 @@ hover bar with `hover_bar`), `start` and `stop`. Settings are declared with
   The file can also hold a short message from the RustCord team, such as news of an outage, shown
   in an orange bar at the top (**Show RustCord team messages** in Settings → About turns that off).
   It is plain text without links; at most it has a button to a Discord server, which asks before
-  you join. RustCord shows it only with the signature of a key that isn't on GitHub or the website
-  ([how that works](apps/rustcord/src/team_message.rs)).
+  you join, or it is a question whether you want to join one, which comes up once and not if you
+  are in that server. RustCord shows it only with the signature of a key that isn't on GitHub or
+  the website ([how that works](apps/rustcord/src/team_message.rs)).
 - Mozilla's download server (firefox-settings-attachments.cdn.mozilla.net), **only if you turn on**
   the Translate plugin, the first time you translate from or into a language: it downloads that
   language's Firefox Translations model (and, once, Firefox's 0.9 MB language identification

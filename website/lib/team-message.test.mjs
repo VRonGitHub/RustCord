@@ -21,6 +21,15 @@ const withButton = {
       "bcb5e6dc9ea1137a7e6c13bc00800154e19f37111704742b70823a7a00935cc11d3294da928fbce8048eab828c32263748a96b7baf1f6adf6098a39005e6e40e",
   },
 };
+// The same as a question, whether you want to join that server.
+const withQuestion = {
+  ...withButton,
+  question: {
+    server: "123456789012345678",
+    signature:
+      "3fbcac1de4d032e390c22dabd1abc8b9925c9469a4a8084f9f974a79713e26f377f7b9bdffedd8e127e52622bc3adf1330c32054b17f4189eed65658abe4460e",
+  },
+};
 const published = (message, now = NOW) => newestMessage([null, message], now, KEY);
 
 assert.deepEqual(published({ ...good, extra: "left out" }), good);
@@ -56,5 +65,20 @@ for (const changed of [
   { signature: withButton.invite.signature },
 ]) {
   assert.equal(published({ ...withButton, ...changed }), null, JSON.stringify(changed));
+}
+
+assert.deepEqual(published({ ...withQuestion, question: { ...withQuestion.question, extra: "left out" } }), withQuestion);
+for (const changed of [
+  { question: { ...withQuestion.question, server: "123456789012345679" } },
+  { question: { ...withQuestion.question, server: 123456789012345678n } },
+  { question: { ...withQuestion.question, server: "0123456789012345678" } },
+  { question: { ...withQuestion.question, signature: withButton.invite.signature } },
+  { question: { server: withQuestion.question.server } },
+  { question: withQuestion.question.server },
+  { question: null },
+  { invite: undefined },
+  { invite: { ...withButton.invite, signature: withQuestion.question.signature } },
+]) {
+  assert.equal(published({ ...withQuestion, ...changed }), null, Object.keys(changed)[0]);
 }
 console.log("team-message: ok");

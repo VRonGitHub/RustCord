@@ -1,19 +1,22 @@
 //! The RustCord team's message (see `crate::team_message`): an orange bar across the top, in the
-//! place of Discord's notices, and, on the PC that can send one, Settings → Team Messages.
+//! place of Discord's notices, or a question in a window, and, on the PC that can send one,
+//! Settings → Team Messages.
 
 use super::button::{Alert, Button};
 use super::select::{self, Select};
 use super::settings::{heading, note, subheading, COMMUNITY_INVITE};
 use super::voice_notice::{button_size, notice_button, notice_dismiss, notice_row, Nagbar, BUTTON_GAP, HEIGHT};
-use crate::app::{RustCord, Screen};
+use crate::app::{ConnState, RustCord, Screen};
 use crate::backend::Command;
 use crate::i18n::{tr, trf};
 use crate::invites::{self, State};
 use crate::style::{bold_font, medium, rgba, Theme};
 use crate::team_message::send::{stay, Invite, Progress, TIMES};
-use crate::team_message::{check, now, Refused, MAX_CHARS};
+use crate::team_message::{check, now, Refused, TeamMessage, MAX_CHARS};
+use discord::model::Id;
 use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{self, pos2, vec2, Align, Color32, FontId, Frame, Layout, Margin, Order, Response, RichText, Stroke, TextEdit, TextFormat, TopBottomPanel, Ui};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The orange of RustCord's logo.
@@ -22,6 +25,39 @@ const ORANGE: Color32 = Color32::from_rgb(0xf7, 0x4c, 0x00);
 const MAX_ROWS: usize = 10;
 /// How long nothing is typed before a link is looked up.
 const TYPING: Duration = Duration::from_secs(1);
+/// How long nobody uses RustCord before a question comes up.
+const QUIET: Duration = Duration::from_secs(5 * 60);
+/// With no frame for this long, the window was out of sight, or in Game Mode, or the PC asleep.
+/// (One comes every 4 seconds otherwise.)
+const GONE: Duration = Duration::from_secs(30);
+/// What the page asks by itself. (Of a question only this wording is translated.)
+const COMMUNITY_QUESTION: &str = "Do you want to join the official community server?";
+
+/// The message that is a question, on its way to its window.
+#[derive(Default)]
+pub struct Question {
+    up: Option<Arc<TeamMessage>>,
+    /// Since when nothing has stood in its way, and when that was last looked at.
+    quiet: Option<(Instant, Instant)>,
+}
+
+impl Question {
+    /// How long it still waits, if something is `in_the_way` right now or not.
+    fn wait(&mut self, in_the_way: bool, now: Instant) -> Duration {
+        let (since, looked) = self.quiet.unwrap_or((now, now));
+        let since = if in_the_way || now.saturating_duration_since(looked) > GONE { now } else { since };
+        self.quiet = Some((since, now));
+        QUIET.saturating_sub(now.saturating_duration_since(since))
+    }
+}
+
+/// An invite that works, and the server it leads to.
+#[derive(Clone)]
+struct Lead {
+    invite: String,
+    server: Id,
+    name: String,
+}
 
 /// The bar with `text`, as tall as the text needs, and "Join Server" beside it with `button`.
 ///
@@ -95,15 +131,16 @@ impl RustCord {
             return false;
         }
         let t = self.theme.clone();
-        if let Some((text, invite)) = &self.team_test {
-            let answer = bar(ctx, &t, text, invite.is_some());
+        // (A question has a window of its own.)
+        if let Some(m) = self.team_test.clone().filter(|m| m.question.is_none()) {
+            let answer = bar(ctx, &t, &m.text, m.invite.is_some());
             if answer.action || answer.dismiss {
-                let invite = self.team_test.take().and_then(|(_, invite)| invite);
-                self.team_message_join(invite.filter(|_| answer.action));
+                self.team_test = None;
+                self.team_message_join(m.invite.clone().filter(|_| answer.action));
             }
             return true;
         }
-        let Some(m) = newest.filter(|_| free) else { return false };
+        let Some(m) = newest.filter(|m| free && m.question.is_none()) else { return false };
         if !self.prefs.team_messages || m.text.is_empty() || m.sent <= self.prefs.team_message_closed || now() >= m.until {
             return false;
         }
@@ -119,7 +156,81 @@ impl RustCord {
         true
     }
 
-    /// "Join Server" was clicked: to the server, or to the question whether you want to join it.
+    /// The question's window, from the next good moment until it's answered.
+    pub(super) fn team_question_ui(&mut self, ctx: &egui::Context) {
+        let Some(m) = self.team_question.up.clone() else {
+            self.team_question.up = self.team_question_due(ctx);
+            if self.team_question.up.is_some() {
+                ctx.request_repaint();
+            }
+            return;
+        };
+        // (One that is only tried out was never sent.)
+        if m.sent > 0 {
+            // (You're in a call or in the server by now, it was taken back, or its time is up.)
+            let open = self.team_messages.newest().is_some_and(|newest| newest == m) && now() < m.until && self.prefs.team_messages;
+            if !open || self.in_call() || m.question.is_some_and(|server| self.in_server(server)) {
+                self.team_question = Question::default();
+                return;
+            }
+            // (Nor does it lie over the window of a call that rings.)
+            if self.incoming_call().is_some() {
+                return;
+            }
+        }
+        let t = self.theme.clone();
+        let window = Alert::new("team_question", tr(&m.text), Button::primary("Yes")).cancel("No").subtitle(tr("From the RustCord team"));
+        let answer = window.show(ctx, &t, |_| {});
+        if answer.confirm || answer.cancel {
+            self.team_question = Question::default();
+            self.team_message_join(m.invite.clone().filter(|_| answer.confirm));
+        }
+    }
+
+    /// The question that comes up now, if there is one: once for each server, and not for those
+    /// who are in it. It waits until nobody has used RustCord for [`QUIET`], with the window in
+    /// sight, no call, no video and nothing else open.
+    fn team_question_due(&mut self, ctx: &egui::Context) -> Option<Arc<TeamMessage>> {
+        if let Some(test) = self.team_test.take_if(|m| m.question.is_some()) {
+            return Some(test);
+        }
+        let m = self.team_messages.newest().filter(|m| self.prefs.team_messages && now() < m.until)?;
+        let server = m.question.filter(|server| !self.prefs.team_questions.contains(server))?;
+        if self.conn != ConnState::Online {
+            // (Your servers aren't known for certain yet.)
+            self.team_question = Question::default();
+            return None;
+        }
+        let member = self.in_server(server);
+        if !member {
+            let video = self.video_player.as_ref().is_some_and(|p| !p.is_suspended()) || self.embed_view.as_ref().is_some_and(|v| v.playing.is_some());
+            let in_the_way = self.in_call()
+                || self.incoming_call().is_some()
+                || video
+                || self.is_out_of_sight(ctx)
+                || super::shortcuts::other_dialog_up(ctx)
+                // (Also what a shortcut has taken out of the events by now.)
+                || ctx.input(|i| !i.raw.events.is_empty());
+            let wait = self.team_question.wait(in_the_way, Instant::now());
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+                return None;
+            }
+        }
+        // (Before it shows, so that it never comes twice, whatever happens then. Members aren't
+        // asked with another account of theirs either, or after leaving the server.)
+        self.prefs.team_questions.push(server);
+        self.save_prefs();
+        (!member).then_some(m)
+    }
+
+    /// Whether you're in `server`. (One you only look at isn't.)
+    fn in_server(&self, server: Id) -> bool {
+        self.store.guilds.contains_key(&server) && !self.store.lurking.contains(&server) || self.store.unavailable_guilds.contains(&server)
+    }
+
+    /// "Join Server" or the question's "Yes" was clicked: to the server, or to the question
+    /// whether you want to join it.
     fn team_message_join(&mut self, invite: Option<String>) {
         if let Some(invite) = invite {
             log::info!("team message: its button was used");
@@ -166,19 +277,46 @@ impl RustCord {
         time
     }
 
-    /// "Invite link": the server the message's "Join Server" button leads to, RustCord's own or
-    /// that of a link. The invite and its server's name, once Discord has said that it works;
-    /// an error while it can't be sent like this.
-    fn team_message_invite(&mut self, ui: &mut Ui, t: &Theme) -> Result<Option<(String, String)>, ()> {
+    /// "Show it as": the orange bar, or a question in a window.
+    fn team_message_shape(&mut self, ui: &mut Ui, t: &Theme) {
+        let names = ["Orange bar", "Pop-up with Yes and No"];
+        let desk = &mut self.team_desk;
+        row(ui, t, "Show it as", |ui| {
+            Select::from_id_salt("team_message_shape").width(280.0).selected_text(names[usize::from(desk.question)]).show_ui(ui, |ui| {
+                for (question, name) in [false, true].into_iter().zip(names) {
+                    // (What a pop-up is there for stands in it already.)
+                    if select::option_value(ui, &mut desk.question, question, name).changed() && question {
+                        if desk.draft.trim().is_empty() {
+                            desk.draft = COMMUNITY_QUESTION.into();
+                        }
+                        if desk.invite == Invite::None {
+                            desk.invite = Invite::Community;
+                        }
+                    }
+                }
+            });
+        });
+        if desk.question {
+            let about = "Everyone gets it once, even if you send it again, when they haven't used RustCord for 5 minutes and aren't in a call. Yes opens the invite. Whoever is in the server already doesn't get it. Give it a day or longer, so that it finds its moment.";
+            ui.add(egui::Label::new(RichText::new(about).size(13.0).color(t.text_muted)).wrap());
+        }
+    }
+
+    /// "Invite link": the server the message's "Join Server" button (or a question's "Yes") leads
+    /// to, RustCord's own or that of a link, once Discord has said that it works; an error while
+    /// it can't be sent like this.
+    fn team_message_invite(&mut self, ui: &mut Ui, t: &Theme) -> Result<Option<Lead>, ()> {
         let desk = &mut self.team_desk;
         let name = |invite: &Invite| match invite {
             Invite::None => tr("None"),
-            Invite::Community => tr("Join the RustCord community"),
+            Invite::Community => tr("Join The Official Server"),
             Invite::Typed => tr("Custom"),
         };
+        // (A question's Yes has to lead somewhere.)
+        let choices = [Invite::None, Invite::Community, Invite::Typed].into_iter().skip(usize::from(desk.question));
         row(ui, t, "Invite link", |ui| {
             Select::from_id_salt("team_message_invite").width(280.0).height(200.0).selected_text(name(&desk.invite)).show_ui(ui, |ui| {
-                for invite in [Invite::None, Invite::Community, Invite::Typed] {
+                for invite in choices {
                     if select::option(ui, desk.invite == invite, name(&invite)).clicked() {
                         if invite == Invite::Typed {
                             ui.memory_mut(|m| m.request_focus(egui::Id::new("team_message_link")));
@@ -202,7 +340,7 @@ impl RustCord {
         // friend's is none.)
         let state = invite.as_deref().map(|key| self.invites.resolver.state(key));
         let server = match state {
-            Some(Some(State::Resolved(i))) => i.guild.as_ref().map(|g| (g.name.clone(), i.members)),
+            Some(Some(State::Resolved(i))) => i.guild.as_ref().map(|g| (g.id, g.name.clone(), i.members)),
             _ => None,
         };
         let wrong = match state {
@@ -223,22 +361,24 @@ impl RustCord {
             _ => {}
         }
         let (under, color) = match (&server, wrong) {
-            (Some((name, Some(members))), _) => (format!("{}: {name} ({})", tr("Join Server"), super::invite_card::members_text(*members)), t.text_muted),
-            (Some((name, None)), _) => (format!("{}: {name}", tr("Join Server")), t.text_muted),
+            (Some((_, name, Some(members))), _) => (format!("{}: {name} ({})", tr("Join Server"), super::invite_card::members_text(*members)), t.text_muted),
+            (Some((_, name, None)), _) => (format!("{}: {name}", tr("Join Server")), t.text_muted),
             (None, Some(wrong)) if typing.is_none() => (tr(wrong).to_string(), t.danger),
             _ => ("\u{2026}".into(), t.text_muted),
         };
         ui.label(RichText::new(under).size(13.0).color(color));
-        server.zip(invite).map(|((name, _), key)| Some((key, name))).ok_or(())
+        server.zip(invite).map(|((server, name, _), invite)| Some(Lead { invite, server, name })).ok_or(())
     }
 
     /// Settings → Team Messages, on the PC that has the key.
     pub(super) fn team_messages_tab(&mut self, ui: &mut Ui, t: &Theme) {
         heading(ui, t, "Team Messages");
-        note(ui, t, "An orange bar at the top of everyone's RustCord, until its time is up or they close it. Plain text only: no links, no emoji.");
+        note(ui, t, "Shows in everyone's RustCord, until its time is up or they close it. Plain text only: no links, no emoji.");
         let progress = self.team_desk.progress();
         let sending = progress == Progress::Sending;
 
+        self.team_message_shape(ui, t);
+        ui.add_space(12.0);
         let field = Frame::none().fill(t.input_bg).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::symmetric(12.0, 10.0));
         field.show(ui, |ui| {
             let edit = TextEdit::multiline(&mut self.team_desk.draft).id(egui::Id::new("team_message_draft")).frame(false).desired_rows(3).desired_width(f32::INFINITY);
@@ -257,14 +397,20 @@ impl RustCord {
         ui.add_space(12.0);
         let time = self.team_message_time(ui, t);
         ui.add_space(12.0);
-        let invite = self.team_message_invite(ui, t);
+        let lead = self.team_message_invite(ui, t);
         ui.add_space(16.0);
+        let question = self.team_desk.question;
+        let message = lead.clone().ok().filter(|_| refused.is_none()).map(|lead| TeamMessage {
+            text: text.clone(),
+            question: lead.as_ref().filter(|_| question).map(|lead| lead.server),
+            invite: lead.map(|lead| lead.invite),
+            ..Default::default()
+        });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let ready = refused.is_none() && invite.is_ok();
-            self.team_desk.confirm |= Button::primary("Send").enabled(ready && time.is_some() && !sending).show(ui, t).clicked();
-            if Button::secondary("Test").enabled(ready).show(ui, t).on_hover_text(tr("Shows the bar here, and to nobody else")).clicked() {
-                self.team_test = Some((text.clone(), invite.clone().ok().flatten().map(|(key, _)| key)));
+            self.team_desk.confirm |= Button::primary("Send").enabled(message.is_some() && time.is_some() && !sending).show(ui, t).clicked();
+            if Button::secondary("Test").enabled(message.is_some()).show(ui, t).on_hover_text(tr("Shows it here, and to nobody else")).clicked() {
+                self.team_test = message.clone().map(Arc::new);
                 self.settings_open = false;
             }
         });
@@ -290,18 +436,18 @@ impl RustCord {
             ui.label(RichText::new(trf("Until {time}", &[("time", &when(m.until))])).size(13.0).color(t.text_muted));
             ui.add_space(8.0);
             if Button::secondary("Take Back").enabled(!sending).show(ui, t).clicked() {
-                self.team_desk.send("", None, 0, &self.team_messages, ui.ctx());
+                self.team_desk.send(TeamMessage::default(), 0, &self.team_messages, ui.ctx());
             }
         }
 
         if self.team_desk.confirm {
             let ends = time.map(|s| trf("Until {time}", &[("time", &when(now() + s))])).unwrap_or_default();
-            let button = invite.iter().flatten().map(|(_, server)| format!("{}: {server}\n", tr("Join Server"))).collect::<String>();
-            let whole = format!("{text}\n\n{button}{ends}");
+            let button = lead.iter().flatten().map(|lead| format!("{}: {}\n", tr("Join Server"), lead.name)).collect::<String>();
+            let whole = format!("{text}\n\n{}{button}{ends}", if question { "Pop-up with Yes and No\n" } else { "" });
             let alert = Alert::new("team_message_send", tr("Send this to everyone?"), Button::primary("Send")).order(Order::Tooltip).subtitle(&whole);
             let answer = alert.show(ui.ctx(), t, |_| {});
-            if let (true, Some(time), None, Ok(invite)) = (answer.confirm, time, &refused, invite) {
-                self.team_desk.send(&text, invite.map(|(key, _)| key), time, &self.team_messages, ui.ctx());
+            if let (true, Some(time), Some(message)) = (answer.confirm, time, message) {
+                self.team_desk.send(message, time, &self.team_messages, ui.ctx());
             }
             if answer.confirm || answer.cancel {
                 self.team_desk.confirm = false;
@@ -355,6 +501,56 @@ mod tests {
             assert!(words.left() > 0.0 && words.right() < button.left() && button.right() < close.left(), "{width}: {words:?}, {button:?}, {close:?}");
             assert!((words.center().y - button.center().y).abs() < 3.0, "{width}: {words:?}, {button:?}");
         }
+    }
+
+    #[test]
+    fn a_question_waits_until_nobody_has_used_rustcord_for_five_minutes() {
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut question = Question::default();
+        // (A frame every 4 seconds from one moment to another: how long it still waits then.)
+        let mut frames = |from: u64, to: u64, in_the_way| (from..=to).step_by(4).map(|secs| question.wait(in_the_way, at(secs))).last().unwrap();
+        assert_eq!(frames(0, 0, false), QUIET);
+        assert_eq!(frames(4, 296, false), Duration::from_secs(4));
+        // A key, or a call: from the start, once that's over.
+        assert_eq!(frames(300, 300, true), QUIET);
+        assert_eq!(frames(304, 4000, true), QUIET);
+        assert_eq!(frames(4004, 4296, false), Duration::from_secs(4));
+        // So does a while without any frame (Game Mode, say, or the notification area).
+        assert_eq!(frames(9000, 9000, false), QUIET);
+        assert_eq!(frames(9004, 9296, false), Duration::from_secs(4));
+        assert_eq!(frames(9300, 9300, false), Duration::ZERO);
+    }
+
+    /// Enter is for the message somebody writes, not for a question that came up meanwhile.
+    #[test]
+    fn a_question_is_answered_with_a_click() {
+        let ctx = context();
+        let show = |events: Vec<Event>| {
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0))), events, ..Default::default() };
+            let mut answer = (false, false);
+            let _ = ctx.run(input, |ctx| {
+                let window = Alert::new("question", COMMUNITY_QUESTION, Button::primary("Yes")).cancel("No").show(ctx, &Theme::default(), |_| {});
+                answer = (window.confirm, window.cancel);
+            });
+            answer
+        };
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let click = |button: &str| {
+            let pos = ctx.read_response(Id::new(("question", button))).unwrap().rect.center();
+            let press = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            show(vec![Event::PointerMoved(pos), press(true)]);
+            show(vec![press(false)])
+        };
+        show(vec![]);
+        show(vec![]);
+        for other in [egui::Key::Enter, egui::Key::Space, egui::Key::Y] {
+            assert_eq!(show(vec![key(other)]), (false, false), "{other:?}");
+        }
+        assert_eq!(click("ok"), (true, false));
+        assert_eq!(click("cancel"), (false, true));
+        assert_eq!(show(vec![key(egui::Key::Escape)]), (false, true));
+        assert_eq!(check(COMMUNITY_QUESTION), Ok(()));
     }
 
     #[test]

@@ -932,9 +932,10 @@ pub struct RustCord {
     /// The "What's New" window is up (`ui::whats_new`).
     pub whats_new: bool,
     /// The RustCord team's message (`team_message`), one being tried out here
-    /// only (its text and its button's invite), and the page that sends one.
+    /// only, one that asks, and the page that sends one.
     pub team_messages: crate::team_message::Mailbox,
-    pub team_test: Option<(String, Option<String>)>,
+    pub team_test: Option<std::sync::Arc<crate::team_message::TeamMessage>>,
+    pub team_question: crate::ui::team_message::Question,
     pub team_desk: crate::team_message::send::Desk,
     /// The settings backup "Restore these settings?" asks about.
     pub restoring: Option<crate::backup::Backup>,
@@ -1554,6 +1555,7 @@ impl RustCord {
             whats_new: false,
             team_messages,
             team_test: None,
+            team_question: Default::default(),
             team_desk: Default::default(),
             restoring: None,
             client_theme: Default::default(),
@@ -4282,9 +4284,11 @@ impl RustCord {
                 self.whats_new = true;
                 return;
             }
-            "team-message" => {
+            "team-message" | "team-question" => {
                 let text = crate::diagnostics::dev_var("RUSTCORD_DEV_TEXT").unwrap_or_else(|_| "Voice calls are failing for some people right now. It's on Discord's side, and it should be fixed soon.".into());
-                self.team_test = Some((text, crate::diagnostics::dev_var("RUSTCORD_DEV_INVITE").ok()));
+                let invite = crate::diagnostics::dev_var("RUSTCORD_DEV_INVITE").ok();
+                let question = (dev == "team-question").then_some(Id(1));
+                self.team_test = Some(std::sync::Arc::new(crate::team_message::TeamMessage { text, invite, question, ..Default::default() }));
                 return;
             }
             // The bar for a version that is ready, out (this copy can install
@@ -6480,6 +6484,11 @@ impl RustCord {
         self.hwnd
     }
 
+    /// You're in a call, stream your screen or watch a stream.
+    pub(crate) fn in_call(&self) -> bool {
+        self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty()
+    }
+
     /// The main window is in the notification area or minimized.
     pub(crate) fn is_out_of_sight(&self, ctx: &egui::Context) -> bool {
         self.window_hidden || ctx.input(|i| i.viewport().minimized == Some(true))
@@ -7498,7 +7507,7 @@ impl eframe::App for RustCord {
         ctx.input(|i| crate::presence::note(&i.events));
         {
             let (input, foreground) = ctx.input(|i| (!i.events.is_empty(), i.focused && i.viewport().minimized != Some(true)));
-            let in_call = self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
+            let in_call = self.in_call();
             let busy = self.audio.is_playing() || self.gif_picker.is_some() || self.emoji_picker.is_some();
             crate::diagnostics::idle::note(input, foreground, busy, in_call);
         }

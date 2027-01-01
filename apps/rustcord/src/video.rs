@@ -1012,6 +1012,13 @@ pub fn has_decoders() -> bool {
     })
 }
 
+/// The application's context as tests have it: the one [`frame_uri`] asks.
+#[cfg(test)]
+pub fn context_for_tests() -> egui::Context {
+    install(&egui::Context::default());
+    CTX.get().expect("just installed").clone()
+}
+
 /// The clip could not be decoded (a codec Windows doesn't have, a broken file).
 pub fn failed(url: &str) -> bool {
     let Some(loader) = LOADER.get() else { return false };

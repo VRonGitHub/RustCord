@@ -178,7 +178,7 @@ pub mod streamer_notice;
 pub mod updates;
 mod quote_line;
 mod sub_line;
-mod team_message;
+pub mod team_message;
 pub mod whats_new;
 pub mod typed_shortcuts;
 pub mod toast;
@@ -834,6 +834,7 @@ impl RustCord {
         self.christmas_ui(ctx);
         self.new_year_ui(ctx);
         self.whats_new_ui(ctx);
+        self.team_question_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);

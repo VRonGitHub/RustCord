@@ -1,5 +1,6 @@
 //! Short messages from the RustCord team (news of an outage, say), shown to everyone in an
-//! orange bar at the top (`ui::team_message`). Settings → About turns them off.
+//! orange bar at the top, or as a question in a window (`ui::team_message`). Settings → About
+//! turns them off.
 //!
 //! A message comes in rustcord.app's `latest.json`, the small file RustCord reads every five
 //! minutes for new versions (see `updater.rs`), so nothing more is asked for and nothing is
@@ -15,9 +16,13 @@
 //! - **It can have one button, "Join Server".** That one comes with the code of a Discord
 //!   invite, signed for this very message, and does what a click on the invite in a chat does:
 //!   it goes to the server if you are in it, and asks whether you want to join if you aren't.
+//! - **It can be a question about that server.** Then it comes up in a window with Yes and No,
+//!   and Yes is the button. The server's ID is signed with it: whoever is in there already
+//!   isn't asked, and nothing needs to be looked up to know that.
 //! - **It ends.** Each one says until when, a week at most, and an older one never replaces a
 //!   newer one. A message without text takes the one before it back.
 
+use discord::model::Id;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -43,7 +48,7 @@ pub const LONGEST: u64 = 7 * 24 * 3600;
 /// every later one out.)
 const AHEAD: u64 = 24 * 3600;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TeamMessage {
     /// When it was sent and when it ends, in seconds since 1970. The newest one counts.
     pub sent: u64,
@@ -52,6 +57,9 @@ pub struct TeamMessage {
     pub text: String,
     /// The invite its "Join Server" button opens (a key of `crate::invites`), if it has one.
     pub invite: Option<String>,
+    /// It asks whether you want to follow that invite: the server it leads to, whose members
+    /// aren't asked.
+    pub question: Option<Id>,
 }
 
 /// Why a text can't be a message.
@@ -107,6 +115,11 @@ fn is_invite(key: &str) -> bool {
     key.len() <= 140 && crate::invites::invite_of_link(&format!("https://discord.gg/{key}")).as_deref() == Some(key)
 }
 
+/// The server a question is about, as the website and the signature write it.
+fn server(id: &str) -> Option<Id> {
+    id.parse().ok().map(Id).filter(|server| id.len() >= 15 && server.to_string() == id)
+}
+
 /// What the signature covers. The text comes last and can't have a line break, so no two
 /// messages sign as the same text. website/lib/team-message.js builds it too.
 fn signed_text(sent: u64, until: u64, text: &str) -> String {
@@ -117,6 +130,12 @@ fn signed_text(sent: u64, until: u64, text: &str) -> String {
 /// the text's, for the versions from before the button to go on reading the text.)
 fn signed_invite(sent: u64, until: u64, invite: &str, text: &str) -> String {
     format!("RustCord team message invite 1\n{sent}\n{until}\n{invite}\n{text}")
+}
+
+/// What a question's own signature covers. (Versions from before there were any show its text
+/// and the button in the bar.)
+fn signed_question(sent: u64, until: u64, server: Id, invite: &str, text: &str) -> String {
+    format!("RustCord team message question 1\n{sent}\n{until}\n{server}\n{invite}\n{text}")
 }
 
 /// The message in `entry` (`latest.json`'s "message"), if it's genuine and can be shown at
@@ -132,8 +151,12 @@ fn read(entry: &Value, key: &[u8; 32], now: u64) -> Option<TeamMessage> {
         Value::Null => None,
         invite => Some(invite["code"].as_str().filter(|code| is_invite(code) && genuine(signed_invite(sent, until, code, text), &invite["signature"]))?),
     };
+    let question = match &entry["question"] {
+        Value::Null => None,
+        question => Some(question["server"].as_str().and_then(server).filter(|server| genuine(signed_question(sent, until, *server, invite.unwrap_or_default(), text), &question["signature"]))?),
+    };
     let in_time = sent <= now.saturating_add(AHEAD) && now < until && sent < until && until - sent <= LONGEST;
-    (in_time && (text.is_empty() || check(text).is_ok())).then(|| TeamMessage { sent, until, text: text.to_string(), invite: invite.map(str::to_string) })
+    (in_time && (text.is_empty() || check(text).is_ok())).then(|| TeamMessage { sent, until, text: text.to_string(), invite: invite.map(str::to_string), question })
 }
 
 /// The newest message, between the thread that reads `latest.json` and the window.
@@ -217,6 +240,14 @@ mod tests {
         entry
     }
 
+    /// [`with_button`] as a question about the server `about`.
+    fn with_question(sent: u64, until: u64, text: &str, invite: &str, about: u64) -> Value {
+        let mut entry = with_button(sent, until, text, invite);
+        let signature = hex(&key().sign(signed_question(sent, until, Id(about), invite, text).as_bytes()).to_bytes());
+        entry["question"] = json!({ "server": about.to_string(), "signature": signature });
+        entry
+    }
+
     fn opens(entry: &Value) -> bool {
         read(entry, &public(), NOW).is_some()
     }
@@ -289,6 +320,37 @@ mod tests {
         let mut bad = good.clone();
         bad["signature"] = good["invite"]["signature"].clone();
         assert!(!opens(&bad));
+    }
+
+    #[test]
+    fn a_question_is_signed_with_its_server_and_invite() {
+        const SERVER: u64 = 123456789012345678;
+        let good = with_question(NOW - 60, NOW + 3600, "Do you want to join?", "rust-lounge", SERVER);
+        let read_as = read(&good, &public(), NOW).unwrap();
+        assert_eq!((read_as.question, read_as.invite.as_deref()), (Some(Id(SERVER)), Some("rust-lounge")));
+        assert_eq!(read(&with_button(NOW - 60, NOW + 3600, "Hello", "rust-lounge"), &public(), NOW).unwrap().question, None);
+        for (field, value) in [
+            ("server", json!("123456789012345679")),
+            ("server", json!("0123456789012345678")),
+            ("server", json!("+123456789012345678")),
+            ("server", json!(SERVER)),
+            ("server", Value::Null),
+            ("signature", good["invite"]["signature"].clone()),
+            ("signature", good["signature"].clone()),
+            ("signature", Value::Null),
+        ] {
+            let mut bad = good.clone();
+            bad["question"][field] = value.clone();
+            assert!(!opens(&bad), "{field} = {value}");
+        }
+        // Its button is part of it.
+        let mut bad = good.clone();
+        bad["invite"] = Value::Null;
+        assert!(!opens(&bad));
+        bad["invite"] = with_button(NOW - 60, NOW + 3600, "Do you want to join?", "another")["invite"].clone();
+        assert!(!opens(&bad));
+        // (A server's ID has at least 15 digits.)
+        assert!(!opens(&with_question(NOW - 60, NOW + 3600, "Do you want to join?", "rust-lounge", 5)));
     }
 
     #[test]
@@ -404,11 +466,13 @@ mod tests {
         assert!(site.contains(&format!("\"{}\"", hex(&KEY))), "website/lib/team-message.js has another key");
         assert!(site.contains("`RustCord team message 1\\n${sent}\\n${until}\\n${text}`"));
         assert!(site.contains("`RustCord team message invite 1\\n${sent}\\n${until}\\n${invite.code}\\n${text}`"));
+        assert!(site.contains("`RustCord team message question 1\\n${sent}\\n${until}\\n${question.server}\\n${invite.code}\\n${text}`"));
         // The same example as its test (website/lib/team-message.test.mjs).
-        let example = with_button(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!", "rust-lounge?event=123456789012345678");
+        let example = with_question(1_800_000_000, 1_800_003_600, "Voice is back. Thanks for waiting, für alle!", "rust-lounge?event=123456789012345678", 123456789012345678);
         let test = include_str!("../../../website/lib/team-message.test.mjs");
         assert!(test.contains(example["signature"].as_str().unwrap()), "{example}");
         assert!(test.contains(example["invite"]["signature"].as_str().unwrap()), "{example}");
+        assert!(test.contains(example["question"]["signature"].as_str().unwrap()), "{example}");
         assert!(test.contains(&hex(&public())));
     }
 }

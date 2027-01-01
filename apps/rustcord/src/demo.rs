@@ -1676,9 +1676,11 @@ fn invite_lookup(code: &str) -> (u16, Value) {
     };
     match code {
         "crab-club" => {
-            let mut v = server(70, "Crab Club", json!(["COMMUNITY", "DISCOVERABLE"]), json!({ "id": "71", "name": "welcome", "type": 0 }), 48_213, 5_120);
+            // (As long as a real server's ID: a team message only asks about such a one.)
+            const CLUB: u64 = 1_300_000_000_000_000_070;
+            let mut v = server(CLUB, "Crab Club", json!(["COMMUNITY", "DISCOVERABLE"]), json!({ "id": "71", "name": "welcome", "type": 0 }), 48_213, 5_120);
             v["profile"] = json!({
-                "id": "70", "name": "Crab Club", "icon_hash": null, "member_count": 48_213, "online_count": 5_120,
+                "id": CLUB.to_string(), "name": "Crab Club", "icon_hash": null, "member_count": 48_213, "online_count": 5_120,
                 "description": "A friendly place for Rustaceans: help, show-and-tell and the weekly crab rave.",
                 "brand_color_primary": "#e8590c", "tag": "CRAB", "badge_hash": null, "custom_banner_hash": null,
                 "traits": [

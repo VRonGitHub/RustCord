@@ -812,6 +812,9 @@ pub struct LocalPrefs {
     pub team_messages: bool,
     pub team_message_seen: u64,
     pub team_message_closed: u64,
+    /// The servers one of them asked about, or that you were in by then: a question comes up
+    /// once, and not for members.
+    pub team_questions: Vec<Id>,
     /// Settings → Team Messages: how long the next one stays up, as it was
     /// last picked or typed.
     pub team_message_for: String,
@@ -1118,6 +1121,7 @@ impl Default for LocalPrefs {
             team_messages: true,
             team_message_seen: 0,
             team_message_closed: 0,
+            team_questions: Vec::new(),
             team_message_for: "1 hour".into(),
             skin_tone: 0,
             minimize_to_tray: true,
