@@ -73,6 +73,12 @@ impl TextEditState {
         ctx.data_mut(|d| d.insert_persisted(id, self));
     }
 
+    /// Whether an input method is on for this text edit. While it is, the text
+    /// edit drops Backspace and arrow keys itself: they belong to the method.
+    pub fn ime_enabled(&self) -> bool {
+        self.ime_enabled
+    }
+
     /// The currently selected range of characters.
     #[deprecated = "Use `self.cursor.char_range` instead"]
     pub fn ccursor_range(&self) -> Option<CCursorRange> {

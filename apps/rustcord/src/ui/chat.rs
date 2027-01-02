@@ -711,8 +711,12 @@ fn written_mention(chars: &[char]) -> Option<usize> {
 /// with them takes the text up to it, never a piece of it. For the focused
 /// box `id`, before it draws; returns where its caret was.
 fn delete_whole_atom(ui: &Ui, id: egui::Id, text: &mut String, picked: &[crate::features::PickedMention]) -> Option<egui::text::CCursorRange> {
-    let caret = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range())?;
-    if caret.primary.index != caret.secondary.index {
+    let state = TextEdit::load_state(ui.ctx(), id)?;
+    let caret = state.cursor.char_range()?;
+    // An input method owns the keyboard while it's on (the text box drops
+    // Backspace and arrows itself); taking deletions here would edit committed
+    // text behind its back (#819).
+    if state.ime_enabled() || caret.primary.index != caret.secondary.index {
         return Some(caret);
     }
     let was = caret.primary.index;
@@ -10040,6 +10044,50 @@ mod tests {
         let emoji: Vec<char> = text.chars().skip(3).take(13).collect();
         assert_eq!(custom_emoji_parts(&emoji), Some((13, Id(123), true)));
         assert!(composer_emoji_picture(&emoji).contains("/emojis/123"));
+    }
+
+    /// Backspace while a Chinese IME composes belongs to the IME. A frame can
+    /// carry several key events (a slow frame, or key repeat) and the handler
+    /// that deletes emoji and mentions whole used to take them all itself,
+    /// deleting committed text even though the text box drops Backspace while
+    /// its IME is on (#819).
+    #[test]
+    fn backspace_during_ime_leaves_committed_text_alone() {
+        use egui::{Event, ImeEvent};
+        let ctx = crate::video::context_for_tests();
+        let id = egui::Id::new("ime message box");
+        let key = |key, repeat| Event::Key { key, physical_key: None, pressed: true, repeat, modifiers: Modifiers::NONE };
+        let frame = |text: &mut String, events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    delete_whole_atom(ui, id, text, &[]);
+                    let out = TextEdit::multiline(text).id(id).frame(false).show(ui);
+                    out.response.request_focus();
+                });
+            });
+        };
+        let mut text = "你好".to_owned();
+        let mut state = egui::text_edit::TextEditState::default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(2))));
+        state.store(&ctx, id);
+        frame(&mut text, vec![]);
+        // Start composing, then empty the candidate (Backspace cancelling it):
+        // the text box still has its IME on, with the caret after "你好".
+        frame(&mut text, vec![Event::Ime(ImeEvent::Enabled), Event::Ime(ImeEvent::Preedit("ni".into()))]);
+        frame(&mut text, vec![Event::Ime(ImeEvent::Preedit(String::new()))]);
+        assert_eq!(text, "你好");
+        // Several deletion events in one frame must not reach into committed text.
+        frame(&mut text, vec![key(Key::Backspace, false), key(Key::Backspace, true)]);
+        assert_eq!(text, "你好");
+        // Once the IME is off, several deletions work again.
+        frame(&mut text, vec![Event::Ime(ImeEvent::Disabled)]);
+        frame(&mut text, vec![key(Key::Backspace, false), key(Key::Backspace, true)]);
+        assert_eq!(text, "");
     }
 
     #[test]
