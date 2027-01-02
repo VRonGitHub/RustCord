@@ -565,6 +565,8 @@ pub struct VoicePrefs {
     pub disabled_videos: HashSet<u64>,
     /// Call view "Show Non-Video Participants".
     pub show_non_video: bool,
+    /// Call view "Show Unwatched Streams".
+    pub show_unwatched_streams: bool,
     /// Voice channels whose call view doesn't show its chat's new messages (Discord's
     /// "Show New Message Previews", on unless turned off for that channel).
     pub message_previews_off: HashSet<u64>,
@@ -697,6 +699,7 @@ impl Default for VoicePrefs {
             local_soundboard_mutes: Default::default(),
             disabled_videos: Default::default(),
             show_non_video: true,
+            show_unwatched_streams: true,
             message_previews_off: Default::default(),
             skip_hide_own_video_alert: false,
             warn_before_switch: true,
