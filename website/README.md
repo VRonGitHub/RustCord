@@ -114,6 +114,12 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 - The name on the payment isn't kept or shown: nobody chose to show that one. Who connected
   Discord is shown under their name there, everyone else counts as "without a public name". One
   Discord account is one person; the same name on Buy Me a Coffee can be somebody else.
+- Both the name and the role take $1 (`LEAST` in `lib/paypal.js`, which the pages show too). All
+  donations of one Discord account count together for it, and less than that counts as "without a
+  public name". The site checks it because PayPal's Donate button has no minimum: it only knows any
+  amount, one fixed amount, or three suggested ones and any other. A donation made in dollars comes
+  in at PayPal's own exchange rate when the account is in another currency, so 90 cents at the
+  European Central Bank's rate are enough.
 - `GET /api/paypal` answers with the count, the total and what the donate page shows of the donors,
   for the build. A preview of the site has
   no database, so it can't change them.
@@ -124,8 +130,8 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 
 "Connect Discord" (`/api/discord/connect`) asks Discord who the donor is and whether they may be
 added to the server. The answer goes into the `donors` table under a random code, and the code
-goes to PayPal in the link. When PayPal reports the payment, the code comes back with it: the
-donor's display name goes onto the site, and Discord adds them to the server with the donor role,
+goes to PayPal in the link. When PayPal reports the payment, the code comes back with it: from $1 on,
+the donor's display name goes onto the site, and Discord adds them to the server with the donor role,
 or gives them the role if they are in it already. A payment without a code counts all the same.
 
 - It takes a Discord application with a bot, but no bot has to run or be hosted. The bot has to be

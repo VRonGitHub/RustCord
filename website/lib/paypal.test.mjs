@@ -199,6 +199,32 @@ const cat = await (await join("300", "discord.gg/ad")).code();
 assert.equal(await send(donation("M", "1.00", "USD", { custom: cat })), 200);
 assert.deepEqual((await donors())[300], ["", null, `refused: 404 {"code":10007}`]);
 
+// Less than a dollar counts, and brings neither the role nor the name before it's a dollar together
+// with their others. (0.40 pounds are 60 cents here, and 95 cents what PayPal makes of a dollar.)
+const ivy = async () => (await join("330", "Ivy")).code();
+discord["PUT /guilds/7/members/330"] = [201, {}];
+const [asksBefore, unnamedBefore] = [calls().length, (await shown()).unnamed];
+const firstCode = await ivy();
+assert.equal(await send(donation("T", "0.01", "USD", { custom: firstCode })), 200);
+assert.equal(await send(donation("U", "0.40", "GBP", { custom: firstCode })), 200);
+assert.equal(calls().length, asksBefore, "nothing is asked of Discord");
+assert.deepEqual((await donors())[330], ["Ivy", "token-330", null]);
+const small = await shown();
+assert.deepEqual([small.unnamed, small.names.includes("Ivy"), small.top.some(({ name }) => name === "Ivy")], [unnamedBefore + 2, false, false]);
+await send(donation("V", "0.34", "USD", { custom: await ivy() }));
+assert.equal(calls().length, asksBefore + 1);
+assert.deepEqual([(await shown()).unnamed, (await shown()).names[0]], [unnamedBefore, "Ivy"]);
+assert.equal((await shown()).top.find(({ name }) => name === "Ivy").amount, 0.95);
+await send(later("V1", "V", "Refunded", "-0.34"));
+assert.deepEqual([(await shown()).unnamed, (await shown()).names.includes("Ivy")], [unnamedBefore + 2, false]);
+for (const [id, amount, thanked] of [["340", "0.95", true], ["341", "0.89", false]]) {
+  discord[`PUT /guilds/7/members/${id}`] = [201, {}];
+  await send(donation(`W${id}`, amount, "USD", { custom: await (await join(id, `Kim ${id}`)).code() }));
+  assert.equal((await donors())[id][2], thanked ? "given" : null);
+  assert.equal((await shown()).names.includes(`Kim ${id}`), thanked);
+}
+await env.DB.prepare("DELETE FROM payments WHERE id IN ('T', 'U', 'V', 'V1', 'W340', 'W341')").run();
+
 // A donation PayPal holds for longer than the week whoever doesn't donate is kept.
 const gus = await (await join("310", "Gus")).code();
 discord["PUT /guilds/7/members/310"] = [201, {}];

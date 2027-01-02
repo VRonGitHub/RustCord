@@ -21,7 +21,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { donations, goalOf } from "./lib/donations.js";
-import { publicParts, withPayPal } from "./lib/paypal.js";
+import { LEAST, publicParts, withPayPal } from "./lib/paypal.js";
 import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
@@ -582,13 +582,15 @@ async function main() {
         // The dots sit between the links, not in them, so they aren't underlined. app.js
         // removes the visitor's own system; CSS hides the dot that leaves at an end or doubled.
         .join(`<span class="also-sep" aria-hidden="true">·</span>`);
+      const least = money(locale, "USD")(LEAST);
       const values = {
+        least,
         version: `<span data-version>${stable.version}</span>`,
         stars: `<b data-stars>${number}</b>`,
         systems: `<span class="also-list">${systems}</span>`,
       };
       const title = page.localized ? messages[page.title] : page.title;
-      const description = page.localized ? messages[page.description] : page.description;
+      const description = page.localized ? messages[page.description].replace("{least}", least) : page.description;
       const canonical = `${SITE}${href(page.path === "/404" ? "/" : page.path)}`;
 
       const languageMenu = page.localized
@@ -648,7 +650,7 @@ async function main() {
           donateMeter: donateMeter(everyone, costs, locale, messages, page.id === "donate"),
           donateCosts: page.id === "donate" ? donateCosts(everyone, costs, locale, messages) : "",
           donateNames: page.id === "donate" ? donateNames(everyone, locale, messages) : "",
-          donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
+          donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${inline(messages["donate.names"], values, links)}</p>` : "",
           armHidden: arm ? "" : " hidden",
           armNoteHidden: !arm && betaArm ? "" : " hidden",
           content: "",
