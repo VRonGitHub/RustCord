@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/nowplaying-mac-helper", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
+members = ["crates/discord", "crates/egui-d3d11", "crates/nowplaying", "crates/nowplaying-mac-helper", "crates/rencord", "crates/voice", "crates/vendor/webbrowser", "apps/rustcord", "apps/setup"]
 # Everything but the Windows installer: `cargo run` at the root starts RustCord,
 # and `cargo build` builds only RustCord. build-installer.cmd builds the
 # installer by name (-p rustcord-setup), and --workspace still takes it in.
@@ -68,6 +68,11 @@ epaint = { path = "crates/vendor/epaint" }
 # changes to its PulseAudio host (marked "RustCord" in
 # crates/vendor/cpal/src/host/pulseaudio).
 cpal = { path = "crates/vendor/cpal" }
+# webbrowser 1.2.6 whose tokenizer keeps a quoted run inside its token, so
+# --user-data-dir="C:/Profile/USER_DATA" (or with backslashes) stays one argument and its path is
+# not opened as a file URL tab (see for_each_token in
+# crates/vendor/webbrowser/src/common.rs).
+webbrowser = { path = "crates/vendor/webbrowser" }
 # arboard 3.7.0 that hands copied text over on X11 under every name it offers it
 # by, so programs on Wayland can paste it (see handle_selection_request in
 # crates/vendor/arboard/src/platform/linux/x11.rs).
