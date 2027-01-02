@@ -26,6 +26,7 @@ pub mod voice_effects;
 pub mod new_guild_settings;
 mod no_blocked_messages;
 pub mod no_pending_count;
+pub mod no_profile_themes;
 mod no_reply_mention;
 pub mod open_in_app;
 pub mod pin_dms;
@@ -149,6 +150,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterFolders),
         Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
+        Box::new(no_profile_themes::NoProfileThemes),
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),

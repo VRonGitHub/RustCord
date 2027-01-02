@@ -728,6 +728,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
+| NoProfileThemes | NoProfileThemes | Everyone's profile but your own is drawn in your theme's colours instead of their Nitro ones. |
 | USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
 | CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
