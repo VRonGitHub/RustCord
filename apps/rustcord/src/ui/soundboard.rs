@@ -85,6 +85,9 @@ struct PendingSound {
     call: Option<(Id, Option<Instant>)>,
 }
 
+/// Whose sound one is that's played just for you to hear it (nobody's ID).
+const PREVIEW: u64 = u64::MAX;
+
 impl PendingSound {
     fn allowed(&self, call: Option<(Id, Option<Instant>)>, deafened: bool, muted: bool) -> bool {
         self.call.is_none() || (self.call == call && !deafened && !muted)
@@ -120,6 +123,9 @@ pub struct Soundboard {
     pub requested: bool,
     /// Downloads to play when they land: URL → sounds with their sender and call.
     pending: HashMap<String, Vec<PendingSound>>,
+    /// The sound played last just for you to hear it, and when it's over
+    /// (`None`: still downloading).
+    preview: Option<(Id, Option<Instant>)>,
     /// Downloads to send through your mic when they land (MicSoundboard):
     /// URL → volume and the call they were played in ([`MicCall`]).
     mic_pending: HashMap<String, (f32, MicCall)>,
@@ -544,8 +550,25 @@ impl RustCord {
     }
 
     /// Play a sound locally at Discord's volume × the soundboard and output volumes.
+    /// Play a sound just for you to hear it; the one playing already stops.
     pub fn play_sound(&mut self, id: Id, volume: f32) {
-        self.play_sound_from(id, volume, None, None);
+        let playing = self.sound_preview();
+        if let Some(id) = playing {
+            self.audio.stop_user_effects(PREVIEW);
+            if let Some(waiting) = self.soundboard.pending.get_mut(&Sound::url(id)) {
+                waiting.retain(|s| s.user.is_some());
+            }
+            self.soundboard.preview = None;
+        }
+        if playing != Some(id) {
+            self.soundboard.preview = Some((id, None));
+            self.play_sound_from(id, volume, None, None);
+        }
+    }
+
+    /// The sound being played just for you to hear it.
+    pub(super) fn sound_preview(&self) -> Option<Id> {
+        self.soundboard.preview.filter(|(_, over)| over.is_none_or(|at| Instant::now() < at)).map(|(id, _)| id)
     }
 
     /// The call you're in, as [`PendingSound`] keeps it.
@@ -571,9 +594,16 @@ impl RustCord {
     }
 
     fn play_board_clip(&mut self, bytes: std::sync::Arc<[u8]>, gain: f32, user: Option<Id>, emoji: Option<String>) {
-        let duration = self.audio.play_user_effect(bytes, gain, user.map(|u| u.0));
-        if let (Some(user), Some(duration)) = (user, duration) {
-            self.add_call_effect(user, emoji, true, false, duration);
+        let duration = self.audio.play_user_effect(bytes, gain, Some(user.map_or(PREVIEW, |u| u.0)));
+        match (user, duration) {
+            (Some(user), Some(duration)) => self.add_call_effect(user, emoji, true, false, duration),
+            (None, duration) => {
+                if let Some((_, over)) = self.soundboard.preview.as_mut() {
+                    *over = Some(Instant::now() + duration.unwrap_or_default());
+                    self.ctx.request_repaint_after(duration.unwrap_or_default());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -783,12 +813,36 @@ impl RustCord {
         }
     }
 
+    /// Play `sound` for everyone in the call, or say why it can't be.
+    fn send_sound(&mut self, sound: &Sound) {
+        if let Err(why) = self.play_in_call(sound) {
+            self.toast(crate::i18n::tr(why), true);
+        }
+    }
+
+    /// Ask for Discord's own sounds and your servers', once.
+    pub(crate) fn ask_for_sounds(&mut self) {
+        self.want_default_sounds();
+        self.request_guild_sounds();
+    }
+
+    /// Discord and every server have said which sounds there are.
+    pub(crate) fn sounds_are_here(&self) -> bool {
+        self.default_sounds().is_some() && (self.demo || self.store.guilds.keys().all(|g| self.soundboard.guild_sounds.contains_key(g)))
+    }
+
+    /// Discord's own sounds and your servers', as far as they are here.
+    pub(crate) fn all_sounds(&self) -> Vec<Sound> {
+        let mut all = self.default_sounds().unwrap_or_default();
+        all.extend(self.soundboard.guild_sounds.values().flatten().cloned());
+        all
+    }
+
     /// Play `sound` for everyone in the call: through Discord's soundboard,
     /// or with MicSoundboard on, where Discord's won't play it, through your mic.
-    fn send_sound(&mut self, sound: &Sound) {
+    pub(crate) fn play_in_call(&mut self, sound: &Sound) -> Result<(), &'static str> {
         let Some(call @ (_, channel)) = self.mic_call() else {
-            self.toast(crate::i18n::tr("Join a voice channel to use the soundboard."), true);
-            return;
+            return Err("Join a voice channel to use the soundboard.");
         };
         let plugin = self.mic_soundboard();
         let route = match (&plugin, self.sound_facts(sound)) {
@@ -797,10 +851,7 @@ impl RustCord {
             _ => Route::Discord,
         };
         match route {
-            Route::Blocked(why) => {
-                self.toast(crate::i18n::tr(blocked_note(why)), true);
-                return;
-            }
+            Route::Blocked(why) => return Err(blocked_note(why)),
             Route::Mic => {}
             Route::Discord => {
                 let custom = |id: Id| self.store.guilds.values().flat_map(|g| &g.guild.emojis).find(|e| e.id == Some(id)).and_then(|e| e.name.clone());
@@ -825,6 +876,7 @@ impl RustCord {
         if let (Route::Mic, Some(o)) = (route, plugin) {
             self.sound_to_mic(sound, &o);
         }
+        Ok(())
     }
 
     /// Keep the backend's live application audio capture in step with the

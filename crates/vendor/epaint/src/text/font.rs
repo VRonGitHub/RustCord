@@ -919,6 +919,9 @@ fn invisible_char(c: char) -> bool {
             | '\u{206E}' // NATIONAL DIGIT SHAPES
             | '\u{206F}' // NOMINAL DIGIT SHAPES
             | '\u{FEFF}' // ZERO WIDTH NO-BREAK SPACE
+            // RustCord: tag characters (Vencord hides profile themes in bios as them).
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
     )
 }
 

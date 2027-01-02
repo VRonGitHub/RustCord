@@ -47,6 +47,9 @@ pub struct AddServer {
     error: Option<String>,
     /// A request is on its way (buttons wait).
     pub busy: bool,
+    /// How much taller than Discord's the page is: lines the sentence under
+    /// its title has past the first, in languages that need more.
+    more: f32,
 }
 
 /// A server icon chosen for the new server.
@@ -202,6 +205,13 @@ fn choice(ui: &mut Ui, t: &Theme, r: Rect, id: &str, icon: ImageSource<'static>,
     resp.clicked()
 }
 
+/// A filled button's width: `least`, as Discord's English ones are, or what
+/// its label needs with 16 px on either side.
+fn button_width(ui: &Ui, label: &str, least: f32) -> f32 {
+    let label = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_string(), medium(16.0), Color32::WHITE);
+    (label.size().x + 32.0).ceil().max(least)
+}
+
 /// Discord's filled button (brand or the quiet grey one).
 fn button(ui: &mut Ui, t: &Theme, r: Rect, id: &str, label: &str, brand: bool, enabled: bool) -> bool {
     let resp = ui.interact(r, egui::Id::new(("add_server_btn", id)), if enabled { Sense::click() } else { Sense::hover() });
@@ -269,7 +279,7 @@ fn close_button(ui: &mut Ui, t: &Theme, modal: Rect) -> bool {
 
 impl AddServer {
     fn new() -> Self {
-        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, crop: None, invite: String::new(), error: None, busy: false }
+        Self { step: Step::Landing, template: 0, name: String::new(), named: false, keyboard: None, icon: None, crop: None, invite: String::new(), error: None, busy: false, more: 0.0 }
     }
 
     /// The dialog opened on `page` (`RUSTCORD_DEV_VIEW=add-server:<page>`).
@@ -298,9 +308,18 @@ impl AddServer {
             Step::Landing => 564.0_f32.min(screen - 40.0).max(300.0),
             Step::Intent => 376.0,
             Step::Customize => 422.0 + err,
-            Step::Join => 445.0 + err,
+            Step::Join => 445.0 + err + self.more,
         }
     }
+}
+
+/// What Discord gets for a new server: what `TEMPLATES[template]` sends (0: an
+/// empty one), its name and its icon.
+pub(crate) fn new_server(template: usize, name: &str, icon: Option<String>) -> serde_json::Value {
+    let mut body: serde_json::Value = serde_json::from_str(TEMPLATES[template].body).unwrap_or_default();
+    body["name"] = name.trim().into();
+    body["icon"] = icon.into();
+    body
 }
 
 impl RustCord {
@@ -413,13 +432,10 @@ impl RustCord {
                 }
             }
             Some(Act::Create) => {
-                if let Ok(mut body) = serde_json::from_str::<serde_json::Value>(TEMPLATES[st.template].body) {
-                    body["name"] = st.name.trim().into();
-                    body["icon"] = st.icon.as_ref().map(|i| i.data_uri.clone()).into();
-                    st.busy = true;
-                    st.error = None;
-                    self.backend.send(Command::AddServer(AddServerRequest::Create(body)));
-                }
+                st.busy = true;
+                st.error = None;
+                let body = new_server(st.template, &st.name, st.icon.as_ref().map(|i| i.data_uri.clone()));
+                self.backend.send(Command::AddServer(AddServerRequest::Create(body)));
             }
             Some(Act::Join) if self.limited_first() => {}
             Some(Act::Join) => match discord::http::invite_code(&st.invite) {
@@ -557,7 +573,8 @@ fn customize(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act>
         act = Some(Act::Go(Step::Intent));
     }
     let ok = !st.name.trim().is_empty() && !st.busy;
-    let b = Rect::from_min_size(pos2(m.right() - 25.0 - 100.0, m.bottom() - 57.0), vec2(100.0, 40.0));
+    let w = button_width(ui, "Create", 100.0);
+    let b = Rect::from_min_size(pos2(m.right() - 25.0 - w, m.bottom() - 57.0), vec2(w, 40.0));
     if button(ui, t, b, "create", if st.busy { "…" } else { "Create" }, true, ok) || (enter && ok) {
         act = Some(Act::Create);
     }
@@ -570,10 +587,18 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
     let cx = m.center().x;
     let left = m.left() + 25.0;
     centered(ui, m.top() + 25.0, cx, 394.0, "Join a Server", heavy(24.0), t.header_primary);
-    centered(ui, m.top() + 65.0, cx, 394.0, "Enter an invite below to join an existing server", regular(14.0), t.text_normal);
+    let about = centered(ui, m.top() + 65.0, cx, 394.0, "Enter an invite below to join an existing server", regular(14.0), t.text_normal);
+    // (One line in English; what comes after it moves down by any more.)
+    let line = ui.fonts(|f| f.row_height(&regular(14.0)));
+    let more = (about - line).max(0.0).round();
+    if st.more != more {
+        st.more = more;
+        ui.ctx().request_discard("the dialog's height");
+    }
+    let top = m.top() + more;
 
-    required_label(ui, t, pos2(left, m.top() + 91.0), "Invite link");
-    let field = Rect::from_min_size(pos2(left, m.top() + 119.0), vec2(394.0, 40.0));
+    required_label(ui, t, pos2(left, top + 91.0), "Invite link");
+    let field = Rect::from_min_size(pos2(left, top + 119.0), vec2(394.0, 40.0));
     let grab = st.take_keyboard();
     let enter = input(ui, field, "invite", &mut st.invite, "https://discord.gg/hTKzmak", 200, grab, t);
     let mut y = field.bottom() + 16.0;
@@ -614,7 +639,8 @@ fn join(ui: &mut Ui, t: &Theme, m: Rect, st: &mut AddServer) -> Option<Act> {
         act = Some(Act::Go(Step::Landing));
     }
     let ok = !st.invite.trim().is_empty() && !st.busy;
-    let b = Rect::from_min_size(pos2(m.right() - 25.0 - 110.0, m.bottom() - 57.0), vec2(110.0, 40.0));
+    let w = button_width(ui, "Join Server", 110.0);
+    let b = Rect::from_min_size(pos2(m.right() - 25.0 - w, m.bottom() - 57.0), vec2(w, 40.0));
     if button(ui, t, b, "join", if st.busy { "…" } else { "Join Server" }, true, ok) || (enter && ok) {
         act = Some(Act::Join);
     }

@@ -191,8 +191,16 @@ impl RustCord {
             .video
             .as_deref()
             .and_then(|clip| crate::video::current_frame(ctx, &crate::video::shown_key(clip, px.x, px.y), play))
-            .unwrap_or_else(|| super::anim_sized(&v.image, play, Some(px)));
-        let natural = match egui::Image::new(uri.clone()).load_for_size(ctx, room.size()) {
+            .unwrap_or_else(|| super::anim_sized(&v.image, play, Some(px), true));
+        let picture = egui::Image::new(uri.clone());
+        let loaded = picture.load_for_size(ctx, room.size());
+        // Until it is there (or if it never comes): the copy you clicked,
+        // stretched to its size, or a stand-in.
+        let missing = !matches!(loaded, Ok(egui::load::TexturePoll::Ready { .. }));
+        let small = missing.then(|| crate::net_images::other_size(&uri)).flatten();
+        let blank = small.is_none() && matches!(loaded, Ok(egui::load::TexturePoll::Pending { .. }));
+        let picture = small.map_or(picture, egui::Image::from_texture);
+        let natural = match loaded {
             // (A clip's frames can be smaller than the clip is.)
             Ok(egui::load::TexturePoll::Ready { texture }) if known.is_none() || crate::video::split_frame_uri(&uri).is_none() => Some(texture.size),
             _ => known,
@@ -225,7 +233,7 @@ impl RustCord {
                     };
                     let min = pos2(place(size.x, screen.left(), screen.right(), at.x), place(size.y, screen.top(), screen.bottom(), at.y));
                     let rect = Rect::from_min_size(min, size);
-                    egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    picture.paint_at(ui, rect);
                     ui.data_mut(|d| d.insert_temp(place_id, rect));
                     if scrim.clicked() {
                         zoom = 0.0;
@@ -237,23 +245,28 @@ impl RustCord {
                 }
                 Some(fitted) => {
                     let rect = Rect::from_center_size(room.center(), fitted);
-                    egui::Image::new(uri.clone()).paint_at(ui, rect);
+                    if blank {
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        super::chat_placeholder::block(&mut child, rect.size(), ICON, 6.0);
+                    } else {
+                        picture.paint_at(ui, rect);
+                    }
                     ui.data_mut(|d| d.insert_temp(place_id, rect));
                     let lens = self.rencord.enabled("ImageZoom").is_some();
-                    let picture = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });
+                    let place = ui.interact(rect, egui::Id::new("media_viewer_picture"), if lens || readable { Sense::click_and_drag() } else { Sense::click() }).on_hover_cursor(if picking { CursorIcon::Default } else { CursorIcon::ZoomIn });
                     // The right button over text picks it straight away; a
                     // click of it opens the picture's menu.
-                    if text.is_none() && readable && picture.drag_started_by(egui::PointerButton::Secondary) {
+                    if text.is_none() && readable && place.drag_started_by(egui::PointerButton::Secondary) {
                         text = Some(Picking::new(&v.image));
                     }
-                    if picture.secondary_clicked() {
-                        right_click = picture.interact_pointer_pos();
+                    if place.secondary_clicked() {
+                        right_click = place.interact_pointer_pos();
                     }
                     if let Some(pick) = &mut text {
-                        self.picture_text_ui(ui, rect, room.bottom(), &picture, pick);
+                        self.picture_text_ui(ui, rect, room.bottom(), &place, pick);
                     } else if lens {
-                        self.magnify(ui, rect, &uri, &picture);
-                    } else if picture.clicked() {
+                        self.magnify(ui, rect, &uri, &place);
+                    } else if place.clicked() {
                         zoom = ZOOM;
                     }
                     close |= scrim.clicked();

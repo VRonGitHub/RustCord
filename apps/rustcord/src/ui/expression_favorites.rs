@@ -83,7 +83,7 @@ impl RustCord {
             // (A press on the picker, for the next menu, raises that over this one.)
             ui.ctx().move_to_top(ui.layer_id());
             super::ctx_menu_frame(&t).show(ui, |ui| {
-                ui.set_width(188.0);
+                super::menu_width(ui, 188.0);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 let sticker = matches!(menu.target, FavTarget::Sticker(_));
                 // (Until Discord's frecency settings are in, there's nothing to edit.)

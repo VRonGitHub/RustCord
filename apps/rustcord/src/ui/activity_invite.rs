@@ -7,13 +7,13 @@
 //! message is under two hours old) it is a card shaded with its picture's
 //! colours: a header ("Invite to Listen Along on Spotify", "Game
 //! Invitation"), the picture, the song or game, how long it has been
-//! playing, who's in the party, and for Spotify "Join". Once it's over,
-//! Spotify says "The listening party is over!" and a game invite shrinks to
-//! "This invite has expired".
+//! playing, who's in the party, and "Join". Once it's over, Spotify says
+//! "The listening party is over!" and a game invite shrinks to "This invite
+//! has expired".
 //!
-//! RustCord can't start or join someone else's game, so game invites carry
-//! no Join button (web in a browser offers none either); Spotify's Join is
-//! RustCord's Listen Along.
+//! Spotify's Join is RustCord's Listen Along. A game's is there when the game
+//! is running or can be started on this computer, or is joined through a link
+//! ([`crate::game_join`]); "can I join yours" has "Invite to Join".
 
 use super::chat::UiAction;
 use crate::app::RustCord;
@@ -46,6 +46,16 @@ enum Seat {
     Empty,
 }
 
+/// The card's button.
+#[derive(Default)]
+struct Push {
+    label: String,
+    enabled: bool,
+    /// Waiting for what a click began.
+    busy: bool,
+    does: Option<UiAction>,
+}
+
 /// The card's picture.
 enum Picture {
     Url(String),
@@ -59,8 +69,7 @@ struct Card {
     picture: Option<Picture>,
     banner: Option<String>,
     info: Vec<Info>,
-    /// Its label, whether it can be clicked, and what a click does.
-    button: Option<(String, bool, Option<UiAction>)>,
+    button: Option<Push>,
     /// Clicking the title or picture (opens the song on Spotify).
     link: Option<String>,
     /// The game's platforms (`discord::model::platform` bits), in a footer
@@ -111,8 +120,9 @@ impl RustCord {
             }
             info.extend(self.party_row(a, act.kind));
         }
-        // Already in that party: "Joined", greyed.
         let joined = self.my_activity_in(a);
+        let starts = self.can_join_game(app.id);
+        let button = self.game_button(m, act, a, joined, starts);
         let cover = a.assets.as_ref().and_then(|s| s.invite_cover_image.as_deref()).and_then(|k| a.application_id.and_then(|id| app_asset(id, k, 1024))).or_else(|| app.cover_image.as_deref().map(|c| format!("https://cdn.discordapp.com/app-icons/{}/{c}.png?size=1024", app.id)));
         let card = Card {
             header: Some(header),
@@ -120,14 +130,37 @@ impl RustCord {
             picture: icon.map(Picture::Url),
             banner: cover,
             info,
-            button: joined.then(|| (tr("Joined").to_string(), false, None)),
+            button,
             link: None,
             // Discord's footer: the platforms the game is on, "Join From a
-            // Supported Device" (RustCord can't start the game here; Discord
-            // web can't either), unless you're in the party already.
-            platforms: if joined { 0 } else { a.supported_platforms },
+            // Supported Device", unless you're in the party already or this
+            // computer has the game.
+            platforms: if joined || starts && a.supported_platforms & discord::model::platform::DESKTOP != 0 { 0 } else { a.supported_platforms },
         };
         self.paint_card(ui, m, card, actions);
+    }
+
+    /// A game invite's button, as Discord gives it: "Join" on someone else's
+    /// invite (when this computer can, see `can_join_game`), "Invite to Join"
+    /// on someone's request, "Joined" once you're in that party. A full party
+    /// has none.
+    fn game_button(&self, m: &Message, act: &MessageActivity, a: &Activity, joined: bool, starts: bool) -> Option<Push> {
+        /// The game can be joined ([`Activity::flags`]), also through a link.
+        const JOIN: u32 = 2;
+        const JOIN_URL: u32 = 2048;
+        if joined && act.kind == message_activity::JOIN {
+            return Some(Push { label: tr("Joined").to_string(), ..Default::default() });
+        }
+        if Some(m.author.id) == self.store.me_id() || full(a) {
+            return None;
+        }
+        if act.kind == message_activity::JOIN_REQUEST {
+            let invite = UiAction::InviteToGame(m.channel_id, Box::new(a.clone()));
+            return (a.flags & JOIN != 0).then(|| Push { label: tr("Invite to Join").to_string(), enabled: true, does: Some(invite), ..Default::default() });
+        }
+        let wish = crate::game_join::Wish { user: m.author.id, session: a.session_id.clone()?, app: a.application_id?, game: a.name.clone(), channel: m.channel_id, message: m.id };
+        let busy = self.joining_game.as_ref().is_some_and(|j| j.wish == wish);
+        (starts || a.flags & JOIN_URL != 0).then(|| Push { label: tr("Join").to_string(), enabled: !busy, busy, does: Some(UiAction::JoinGame(Box::new(wish))) })
     }
 
     /// The presence an invite is about: for Spotify, the sender's listening
@@ -185,11 +218,11 @@ impl RustCord {
                 _ => true,
             };
             if !linked {
-                (trf("Connect {platform}", &[("platform", &"Spotify")]), true, Some(UiAction::OpenConnections))
+                Push { label: trf("Connect {platform}", &[("platform", &"Spotify")]), enabled: true, does: Some(UiAction::OpenConnections), ..Default::default() }
             } else if along {
-                (tr("Joined").to_string(), false, None)
+                Push { label: tr("Joined").to_string(), ..Default::default() }
             } else {
-                (tr("Join").to_string(), Some(m.author.id) != me, Some(UiAction::ListenAlong(m.author.id)))
+                Push { label: tr("Join").to_string(), enabled: Some(m.author.id) != me, does: Some(UiAction::ListenAlong(m.author.id)), ..Default::default() }
             }
         });
         Card {
@@ -407,10 +440,10 @@ impl RustCord {
             }
             ui.painter().galley(text_at, g, SECONDARY);
         }
-        if let Some((label, enabled, action)) = card.button {
+        if let Some(Push { label, enabled, busy, does }) = card.button {
             let b = Rect::from_min_size(pos2(rect.left() + pad, rect.bottom() - foot_h - pad - 40.0), vec2(w - 2.0 * pad, 40.0));
-            let resp = super::button::Button::new(super::button::Look::OverlayPrimary, &label).enabled(enabled).show_at(ui, &self.theme, b, ui.id().with(("activity_invite_button", m.id)));
-            if let Some(action) = action.filter(|_| resp.clicked()) {
+            let resp = super::button::Button::new(super::button::Look::OverlayPrimary, &label).enabled(enabled).loading(busy).show_at(ui, &self.theme, b, ui.id().with(("activity_invite_button", m.id)));
+            if let Some(action) = does.filter(|_| resp.clicked()) {
                 actions.push(action);
             }
         }
@@ -470,6 +503,11 @@ fn live(m: &Message, act: &MessageActivity, presence: Option<&Activity>, app: Op
     let party_matches = act.party_id.as_deref().is_none_or(|id| p.party.as_ref().and_then(|x| x.id.as_deref()) == Some(id));
     let app_matches = p.application_id.is_none() || p.application_id == app.map(|a| a.id);
     party_matches && app_matches
+}
+
+/// No seat left in its party.
+fn full(a: &Activity) -> bool {
+    matches!(a.party.as_ref().and_then(|p| p.size.as_deref()), Some([size, max, ..]) if *max > 0 && size >= max)
 }
 
 /// The footer's icons for a game's platforms, in Discord's order: phones
@@ -544,6 +582,15 @@ mod tests {
         assert_eq!(header_for(message_activity::LISTEN, "Spotify"), "Invite to Listen Along on Spotify");
         assert_eq!(header_for(message_activity::JOIN, "Minecraft"), "Game Invitation");
         assert_eq!(header_for(message_activity::JOIN_REQUEST, "Minecraft"), "Ask to Join");
+    }
+
+    #[test]
+    fn a_full_party_cant_be_joined() {
+        let party = |size: serde_json::Value| -> Activity { serde_json::from_value(serde_json::json!({ "name": "x", "party": { "id": "p", "size": size } })).unwrap() };
+        assert!(full(&party(serde_json::json!([4, 4]))));
+        assert!(!full(&party(serde_json::json!([3, 4]))));
+        assert!(!full(&party(serde_json::json!([3, 0]))));
+        assert!(!full(&party(serde_json::Value::Null)));
     }
 
     #[test]

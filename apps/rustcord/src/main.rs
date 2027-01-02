@@ -48,13 +48,17 @@ mod bad_domains;
 mod deep_links;
 mod safe_mode;
 mod demo;
+#[cfg(any(debug_assertions, feature = "dev-hooks"))]
+mod dev_watch;
 mod desktop_icon;
 mod diagnostics;
 mod discord_fonts;
 mod emoji;
 mod emoji_data;
+mod emoji_names;
 mod features;
 mod file_dialog;
+mod game_join;
 mod games;
 mod live_picture;
 mod login_view;
@@ -76,6 +80,7 @@ mod picture_text;
 mod presence;
 mod shortcodes;
 mod spellcheck;
+mod statuses;
 mod hibernate;
 mod highlight;
 mod gifts;
@@ -84,6 +89,7 @@ mod hotkey;
 #[cfg(target_os = "linux")]
 mod linux;
 mod markdown;
+mod mcp;
 mod media_copy;
 mod store;
 mod stream_still;
@@ -135,6 +141,11 @@ fn app_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Started by an AI app, to use the RustCord that is open: no window, no
+    // log and no files of its own.
+    if deep_links::flag("--mcp") {
+        mcp::bridge::run();
+    }
     // Before anything (the log, the saved accounts) is written there.
     cache::make_folders_private();
     #[cfg(target_os = "linux")]

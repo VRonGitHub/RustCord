@@ -90,6 +90,7 @@ impl RustCord {
     /// Open the invite modal for `channel` and ask Discord for a link.
     /// `source`: where the button is, as Discord's web client calls it.
     pub fn open_invite(&mut self, channel: Id, source: &'static str) {
+        let channel = self.store.invitable(channel);
         let m = InviteModal {
             channel,
             link: None,
@@ -124,7 +125,7 @@ impl RustCord {
     }
 
     /// Recent DMs first (most recent on top), then other friends A–Z; not
-    /// bots, and not people already known to be in the server.
+    /// bots, and not people already known to be in `guild`.
     fn invite_picks(&self, guild: Option<Id>, query: &str) -> Vec<Pick> {
         let me = self.store.me_id();
         let mut seen = HashSet::new();
@@ -189,7 +190,9 @@ impl RustCord {
             }
         });
 
-        let picks = if m.settings.is_none() { self.invite_picks(guild, &m.search) } else { Vec::new() };
+        // To a voice channel you can invite people who are in the server, too.
+        let left_out = guild.filter(|_| channel.as_ref().is_none_or(|c| c.kind != channel_kind::GUILD_VOICE));
+        let picks = if m.settings.is_none() { self.invite_picks(left_out, &m.search) } else { Vec::new() };
         let list_h = if m.list_open { 12.0 + 36.0 + picks.len() as f32 * ROW_H + 12.0 } else { 12.0 + 36.0 + 12.0 };
         // Main view: header 85, 16, search 40, the list, 9, footer 116, 17.
         let fixed = 85.0 + 16.0 + 40.0 + 9.0 + 116.0 + 17.0;

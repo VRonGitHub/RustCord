@@ -1850,30 +1850,50 @@ fn close_x(ui: &Ui, t: &Theme, rect: Rect, id: egui::Id) -> bool {
     r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// The corners of a pop-up inside its 1 px line.
+const INNER_CORNER: f32 = 11.0;
+
 /// Discord's purple glow behind a pop-up's artwork: strongest along the top,
-/// gone toward the bottom centre (its radial mask).
-fn purple_glow(p: &egui::Painter, head: Rect) {
+/// gone toward the bottom centre (its radial mask). It starts in the pop-up's
+/// top left corner and, when `to_right`, ends in its top right one: there it
+/// follows the round corner.
+fn purple_glow(p: &egui::Painter, head: Rect, to_right: bool) {
+    p.add(egui::Shape::mesh(glow_mesh(head, to_right)));
+}
+
+fn glow_mesh(head: Rect, to_right: bool) -> egui::Mesh {
     let mut mesh = egui::Mesh::default();
     let (start, end) = (Color32::from_rgb(164, 88, 240), Color32::from_rgb(77, 22, 137));
     let (cols, rows) = (12, 8);
-    for iy in 0..=rows {
-        for ix in 0..=cols {
-            let (u, v) = (ix as f32 / cols as f32, iy as f32 / rows as f32);
+    // A row per pixel down the corners, then a few for the rest.
+    let corner = INNER_CORNER.min(head.height());
+    let downs: Vec<f32> = (0..corner as usize).map(|y| y as f32).chain((0..=rows).map(|i| egui::lerp(corner..=head.height(), i as f32 / rows as f32))).collect();
+    for &down in &downs {
+        // How far in the round corner starts at this height, and a soft pixel
+        // along it.
+        let (inset, soft) = if down < corner { (corner - (corner * corner - (corner - down).powi(2)).sqrt(), 0.5) } else { (0.0, 0.0) };
+        let (left, right) = (head.left() + inset, if to_right { head.right() - inset } else { head.right() });
+        let right_soft = if to_right { soft } else { 0.0 };
+        let inside = (0..=cols).map(|i| (egui::lerp(left + soft..=right - right_soft, i as f32 / cols as f32), 1.0));
+        let (outer_left, outer_right) = (if soft > 0.0 { 0.0 } else { 1.0 }, if right_soft > 0.0 { 0.0 } else { 1.0 });
+        for (x, shown) in std::iter::once((left - soft, outer_left)).chain(inside).chain(std::iter::once((right + right_soft, outer_right))) {
+            let (u, v) = ((x - head.left()) / head.width(), down / head.height());
             // CSS: radial-gradient(100% 100% at 50% 100%, transparent 60%, #000) as the mask.
             let d = ((u - 0.5).powi(2) + (1.0 - v).powi(2)).sqrt();
             let mask = ((d - 0.6) / 0.4).clamp(0.0, 1.0);
-            mesh.colored_vertex(pos2(head.left() + head.width() * u, head.top() + head.height() * v), fade(start.lerp_to_gamma(end, u), 0.3 * mask));
+            mesh.colored_vertex(pos2(x, head.top() + down), fade(start.lerp_to_gamma(end, u.clamp(0.0, 1.0)), 0.3 * mask * shown));
         }
     }
-    for iy in 0..rows {
-        for ix in 0..cols {
-            let a = (iy * (cols + 1) + ix) as u32;
-            let b = a + cols as u32 + 1;
+    let across = cols + 3;
+    for iy in 0..downs.len() - 1 {
+        for ix in 0..across - 1 {
+            let a = (iy * across + ix) as u32;
+            let b = a + across as u32;
             mesh.add_triangle(a, a + 1, b);
             mesh.add_triangle(a + 1, b, b + 1);
         }
     }
-    p.add(egui::Shape::mesh(mesh));
+    mesh
 }
 
 /// A button with a centred label.
@@ -1935,7 +1955,7 @@ fn level_modal(ctx: &egui::Context, t: &Theme, d: &BoostsData, c: &BoostCtx, n: 
         let body: f32 = rows.iter().map(|r| r.iter().map(|g| g.size().y).fold(20.0, f32::max)).sum::<f32>() + 12.0 * (rows.len().saturating_sub(1)) as f32;
         let foot = if enable.is_some() { 56.0 } else { 0.0 };
         let (r, _) = ui.allocate_exact_size(vec2(width_px - 2.0, 310.0 + 16.0 + body + 32.0 + foot), Sense::hover());
-        purple_glow(ui.painter(), Rect::from_min_max(r.min, pos2(r.right(), r.top() + 310.0)));
+        purple_glow(ui.painter(), Rect::from_min_max(r.min, pos2(r.right(), r.top() + 310.0)), true);
         egui::Image::new(level_gem(n)).show_loading_spinner(false).paint_at(ui, Rect::from_center_size(pos2(r.center().x, r.top() + 123.0), vec2(128.0, 128.0)));
         close |= close_x(ui, t, Rect::from_min_size(pos2(r.right() - 9.0 - 38.0, r.top() + 8.0), vec2(38.0, 38.0)), egui::Id::new("boost_perks_close"));
         let p = ui.painter();
@@ -1992,13 +2012,13 @@ fn perk_modal(ctx: &egui::Context, t: &Theme, d: &BoostsData, c: &BoostCtx, sku:
         let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let left = Rect::from_min_size(r.min, vec2(350.0, h));
         let right = Rect::from_min_max(pos2(left.right(), r.top()), r.max);
-        ui.painter().rect_filled(right, Rounding { ne: 11.0, se: 11.0, ..Rounding::ZERO }, t.bg_primary);
+        ui.painter().rect_filled(right, Rounding { ne: INNER_CORNER, se: INNER_CORNER, ..Rounding::ZERO }, t.bg_primary);
         let desc = (!perk.description.is_empty() && perk.description != perk.title).then(|| wrapped(ui, &perk.description, FontId::proportional(16.0), t.text_normal, 286.0, 20.0, false));
         let name = wrapped(ui, &perk.title, bold_font(24.0), t.header_primary, 286.0, 32.0, false);
         let name_h = name.size().y.max(32.0);
         let content_h = 32.0 + name_h + desc.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + if manage { 24.0 + 40.0 } else { 0.0 } + 32.0;
         let art = Rect::from_min_max(left.min, pos2(left.right(), left.bottom() - content_h));
-        purple_glow(ui.painter(), art);
+        purple_glow(ui.painter(), art, false);
         if let Some(url) = &perk.image {
             let iw = if sku == SKU_ROLE_STYLES { 318.0 } else if pack { 240.0 } else { 350.0 };
             let ih = if pack { iw * 125.0 / 170.0 } else { iw / 2.0 };
@@ -2130,6 +2150,20 @@ fn packs_modal(ctx: &egui::Context, t: &Theme, d: &BoostsData, c: &BoostCtx) -> 
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_glow_stays_inside_the_round_corners() {
+        let head = Rect::from_min_size(pos2(100.0, 50.0), vec2(478.0, 310.0));
+        // (The soft pixel along the edge may reach half a pixel out.)
+        let inside = |v: egui::Pos2, x: f32| (v - pos2(x, head.top() + INNER_CORNER)).length() <= INNER_CORNER + 0.5;
+        for to_right in [true, false] {
+            let shown: Vec<egui::Pos2> = glow_mesh(head, to_right).vertices.iter().filter(|v| v.color.a() > 0).map(|v| v.pos).collect();
+            assert!(shown.iter().filter(|v| v.y < head.top() + INNER_CORNER && v.x < head.left() + INNER_CORNER).all(|v| inside(*v, head.left() + INNER_CORNER)));
+            let right = shown.iter().filter(|v| v.y < head.top() + INNER_CORNER && v.x > head.right() - INNER_CORNER);
+            assert_eq!(right.clone().all(|v| inside(*v, head.right() - INNER_CORNER)), to_right, "the perk's art ends in the middle of its window");
+            assert!(shown.iter().all(|v| head.expand(0.5).contains(*v)));
+        }
+    }
 
     fn perk(sku: &str, cost: u32) -> Powerup {
         Powerup { sku: sku.into(), level: false, title: sku.into(), description: String::new(), cost, dependency: None, image: None }

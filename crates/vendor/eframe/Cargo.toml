@@ -208,12 +208,11 @@ features = ["winit"]
 optional = true
 default-features = false
 
+# RustCord: without "links", so that no window opens a link by itself. They all go through
+# RustCord's check_link (apps/rustcord/src/ui/leaving.rs), which starts the browser.
 [target."cfg(not(target_arch = \"wasm32\"))".dependencies.egui-winit]
 version = "0.29.1"
-features = [
-    "clipboard",
-    "links",
-]
+features = ["clipboard"]
 default-features = false
 
 [target."cfg(not(target_arch = \"wasm32\"))".dependencies.glutin]

@@ -127,6 +127,8 @@ pub(super) enum Row<A = GuildAct> {
     Item { glyph: Option<&'static str>, label: String, sub: Option<String>, act: A, danger: bool, enabled: bool },
     Check { glyph: Option<&'static str>, label: String, on: bool, act: A },
     Radio { label: String, sub: Option<String>, on: bool, act: A },
+    /// The same with a picture before its name (a country's flag).
+    Picture { image: Option<String>, label: String, on: bool, act: A },
     Sub { glyph: Option<&'static str>, label: String, sub: Option<String>, rows: Vec<Row<A>> },
     /// A submenu whose row does something itself when clicked ("Mute Server ▸":
     /// until you turn it back on), as in Discord.
@@ -540,17 +542,8 @@ impl RustCord {
             GuildAct::Notifications => self.guild_dialog = Some(GuildDialog::Notifications { guild: g }),
             GuildAct::Sound => self.open_sound_dialog(super::notify_sounds::SoundFor::Guild(g)),
             GuildAct::PerServerProfile => self.open_profile_editor(Some(g)),
-            GuildAct::CreateChannel | GuildAct::CreateCategory => {
-                self.server_dialog = Some(crate::features::ServerDialog::CreateChannel {
-                    guild: g,
-                    parent: None,
-                    name: String::new(),
-                    kind: 0,
-                    private: false,
-                    category: act == GuildAct::CreateCategory,
-                    clone: None,
-                })
-            }
+            GuildAct::CreateChannel => self.open_create_channel(g, None, channel_kind::GUILD_TEXT),
+            GuildAct::CreateCategory => self.open_create_channel(g, None, channel_kind::GUILD_CATEGORY),
             GuildAct::CreateEvent => self.open_events(g, true),
             GuildAct::ActiveThreads => self.guild_dialog = Some(GuildDialog::ActiveThreads { guild: g }),
             GuildAct::AppDirectory => self.open_app_directory(Some(g)),
@@ -1387,6 +1380,20 @@ pub(super) fn draw_menu_at<A: Copy>(ctx: &egui::Context, t: &Theme, id: egui::Id
                             *picked = Some(*act);
                         }
                     }
+                    Row::Picture { image, label, on, act } => {
+                        let resp = super::ctx_row(ui, t, Some(""), label, Some(super::CTX_CONTROL), false, true);
+                        if let Some(image) = image {
+                            let at = Rect::from_center_size(pos2(resp.rect.left() + 18.0, resp.rect.center().y), vec2(20.0, 20.0));
+                            egui::Image::new(image.as_str()).texture_options(super::SMOOTH).paint_at(ui, at);
+                        }
+                        paint_radio(ui, t, pos2(resp.rect.right() - 18.0, resp.rect.center().y), *on);
+                        if resp.hovered() {
+                            hovered_row = Some(i);
+                        }
+                        if resp.clicked() {
+                            *picked = Some(*act);
+                        }
+                    }
                     Row::Sub { .. } | Row::SubAct { .. } => {
                         let resp = match row {
                             Row::Sub { glyph, label, sub: Some(s), .. } => sub_row(ui, t, *glyph, label, s, Some(icon::CHEVRON), true),
@@ -1450,6 +1457,7 @@ fn menu_width<A>(ctx: &egui::Context, rows: &[Row<A>]) -> f32 {
             Row::Item { glyph, label, sub, .. } => text(label).max(second(sub)) + icon(glyph),
             Row::Check { glyph, label, .. } | Row::Sub { glyph, label, .. } => text(label) + 28.0 + icon(glyph),
             Row::Radio { label, .. } | Row::SubAct { label, .. } => text(label) + 28.0,
+            Row::Picture { label, .. } => text(label) + 56.0,
             Row::Key { label, keys, .. } => text(label) + 24.0 + ctx.fonts(|f| f.layout_no_wrap(keys.clone(), FontId::proportional(12.0), Color32::WHITE).size().x),
             Row::Label(label) => text(label),
             Row::Command { image, label, .. } => text(label) + 28.0 + if image.is_some() { 28.0 } else { 0.0 },
@@ -1529,7 +1537,7 @@ pub(super) fn paint_check(ui: &Ui, t: &Theme, b: Rect, on: bool) {
 
 /// Discord's menu radio: 20 px. Off: the checkbox's faint fill and grey
 /// edge; on: brand fill with an 8 px white dot.
-fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
+pub(super) fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
     let p = ui.painter();
     if on {
         p.circle_filled(c, 10.0, t.accent);
@@ -1543,11 +1551,19 @@ fn paint_radio(ui: &Ui, t: &Theme, c: Pos2, on: bool) {
 /// button and the body. Returns true when closed by ×, Escape or a click on
 /// the dimmed app.
 pub(super) fn dialog(ctx: &egui::Context, t: &Theme, title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
-    dialog_under(ctx, t, |_| {}, title, subtitle, width, body)
+    dialog_card(ctx, t, width, |ui| {
+        ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
+        if let Some(s) = subtitle {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
+        }
+        ui.add_space(18.0);
+        body(ui);
+    })
 }
 
-/// [`dialog`] with something `above` its title.
-pub(super) fn dialog_under(ctx: &egui::Context, t: &Theme, above: impl FnOnce(&mut Ui), title: &str, subtitle: Option<&str>, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
+/// [`dialog`] without its title: the card and the ✕ in its corner, which takes 24 by 24 px there.
+pub(super) fn dialog_card(ctx: &egui::Context, t: &Theme, width: f32, body: impl FnOnce(&mut Ui)) -> bool {
     crate::style::backdrop(ctx, "guild_dialog_dim", Order::Foreground, 150);
     let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
     let area = egui::Area::new(egui::Id::new("guild_dialog")).order(Order::Tooltip).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
@@ -1560,18 +1576,12 @@ pub(super) fn dialog_under(ctx: &egui::Context, t: &Theme, above: impl FnOnce(&m
             .show(ui, |ui| {
                 ui.set_width(width);
                 let top = ui.cursor().min;
-                above(ui);
-                ui.label(bold(crate::i18n::tr(title)).size(20.0).color(t.header_primary));
-                if let Some(s) = subtitle {
-                    ui.add_space(4.0);
-                    ui.add(egui::Label::new(RichText::new(crate::i18n::tr(s)).size(14.0).color(t.text_muted)).wrap());
-                }
+                body(ui);
                 let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 12.0), vec2(24.0, 24.0));
                 let xr = ui.interact(x, egui::Id::new("guild_dialog_x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                super::a11y(&xr, egui::WidgetType::Button, crate::i18n::tr("Close"));
                 ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, crate::style::icon_font(15.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
                 close |= xr.clicked();
-                ui.add_space(18.0);
-                body(ui);
             });
     });
     close || super::pressed_outside(ctx, area.response.rect)

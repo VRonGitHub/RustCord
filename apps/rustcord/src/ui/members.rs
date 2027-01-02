@@ -1,5 +1,6 @@
 //! The member list (live), the pinned messages popout and jumping to a message.
 
+use super::chat::UiAction;
 use super::{format_timestamp, paint_avatar, paint_status_dot};
 use crate::app::RustCord;
 use crate::features::{OlderThreads, OLDER_THREADS_TAG};
@@ -18,6 +19,7 @@ impl RustCord {
         let t = self.theme.clone();
         let Some(ch) = self.current_channel.map(|c| self.store.member_list_channel(c)) else { return };
         let Some((gid, list_id)) = self.store.list_id_for(ch) else { return };
+        super::motion::page(ui, "member_list", (gid, &list_id));
         // Borrowed, not cloned: this runs every frame.
         let roles: &[discord::model::Role] = self.store.guilds.get(&gid).map(|g| g.guild.roles.as_slice()).unwrap_or(&[]);
         let role_name = |id: &str| -> String {
@@ -44,7 +46,7 @@ impl RustCord {
             .rencord
             .enabled("PlatformIndicators")
             .filter(|e| e.settings.bool("list"))
-            .map(|e| e.settings.bool("colorMobileIndicator"));
+            .map(|e| (e.settings.bool("colorMobileIndicator"), e.settings.bool("atEnd")));
         let crowned = if self.rencord.enabled(rencord::plugins::force_owner_crown::ID).is_some() {
             self.store.guilds.get(&gid).and_then(|g| g.guild.owner_id)
         } else {
@@ -111,6 +113,7 @@ impl RustCord {
                         if !ui.is_rect_visible(rect) {
                             continue;
                         }
+                        crate::mcp::arrow::drawn(ui, crate::mcp::arrow::Place::Person(user.id), rect);
                         let inner = rect.shrink2(vec2(8.0, 1.0));
                         // Nameplate under the row; filled in once the name's width is known.
                         let plate_slot = ui.painter().add(egui::Shape::Noop);
@@ -130,6 +133,7 @@ impl RustCord {
                         let av = Rect::from_center_size(pos2(inner.left() + 24.0, inner.center().y), vec2(32.0, 32.0));
                         let own = discord::looks::of(user.id).unwrap_or_default();
                         let name = own.name.map(String::from).or_else(|| nick.clone()).unwrap_or_else(|| crate::streamer::name(user).into_owned());
+                        super::a11y(&resp, egui::WidgetType::Button, &name);
                         paint_avatar(ui, av, Some(super::avatar_uri(user, 64, resp.hovered())), &name);
                         if let Some(deco) = super::decoration_uri(user, resp.hovered()) {
                             egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
@@ -156,12 +160,17 @@ impl RustCord {
                         // What stands after the name keeps its room: a long
                         // name ends in "…" before it, as in Discord.
                         let server_tag = user.server_tag();
-                        let staff = self.staff_tag(Some(gid), self.current_channel, user.id, member_roles);
+                        let staff = self
+                            .staff_tag(Some(gid), self.current_channel, user, member_roles)
+                            .or_else(|| (crowned == Some(user.id)).then(super::staff::StaffMark::owner));
                         let after = server_tag.as_ref().map_or(0.0, |(tag, badge)| 8.0 + super::tag_chip_width(&painter, tag, badge.is_some()))
                             + super::bot_badge_width(&painter, user).map_or(0.0, |w| w + 4.0)
-                            + if staff.is_some() || crowned == Some(user.id) { 18.0 } else { 0.0 }
+                            + if staff.is_some() { 18.0 } else { 0.0 }
                             + if boosting_since.is_some() { 17.0 } else { 0.0 }
-                            + if platform_cfg.is_some() { super::platform_indicators_width(&presence.client_status) } else { 0.0 }
+                            + platform_cfg.map_or(0.0, |(_, at_end)| match super::platform_indicators_width(&presence.client_status) {
+                                wide if at_end && wide > 0.0 => wide + 4.0,
+                                wide => wide,
+                            })
                             + if in_voice.is_some() { super::vencord_extras::SPEAKER } else { 0.0 };
                         let room = inner.right() - 4.0 - (av.right() + 12.0) - after;
                         let galley = super::media_viewer::elided(ui, &name, font, color, room.max(24.0));
@@ -173,7 +182,7 @@ impl RustCord {
                             Some(g) => super::role_style::paint(&painter, name_pos, &galley, g, resp.hovered(), resp.hovered()),
                             None => painter.galley(name_pos, galley, color),
                         }
-                        if !dim {
+                        if !dim && super::Worn::Nameplate.shown() {
                             let shapes = super::nameplate_shapes(ui, inner, 6.0, user, super::Plate::MemberList, resp.hovered(), false, Some(av.right() + 12.0 + name_w));
                             ui.painter().set(plate_slot, egui::Shape::Vec(shapes));
                         }
@@ -186,12 +195,11 @@ impl RustCord {
                         if let Some(right) = super::paint_bot_badge(&painter, x + 4.0, y, user, &t) {
                             x = right;
                         }
-                        if staff.is_some() || crowned == Some(user.id) {
-                            let (label, badge_color) = staff.unwrap_or((crate::i18n::tr("Server Owner"), super::group_dm::CROWN));
+                        if let Some(staff) = staff {
                             let crown = Rect::from_min_size(pos2(x + 4.0, y - 7.0), vec2(14.0, 14.0));
-                            painter.text(crown.center(), Align2::CENTER_CENTER, icon::CROWN, icon_font(14.0), badge_color);
+                            painter.text(crown.center(), Align2::CENTER_CENTER, staff.icon, icon_font(14.0), staff.color);
                             if eframe::pointer_over(ui, crown) {
-                                resp.clone().on_hover_text(label);
+                                resp.clone().on_hover_text(staff.label);
                             }
                             x = crown.right();
                         }
@@ -204,9 +212,11 @@ impl RustCord {
                             }
                             x = gem.right();
                         }
-                        if let Some(color_by_status) = platform_cfg {
-                            let w = super::paint_platform_indicators(ui, &painter, x + 5.0, y, &presence.client_status, color_by_status, t.text_muted, &resp);
-                            x += if w > 0.0 { w + 5.0 } else { 0.0 };
+                        if let Some((color_by_status, at_end)) = platform_cfg {
+                            let wide = super::platform_indicators_width(&presence.client_status) - 5.0;
+                            let at = if at_end { inner.right() - 8.0 - wide } else { x + 5.0 };
+                            let w = super::paint_platform_indicators(ui, &painter, at, y, &presence.client_status, color_by_status, t.text_muted, &resp);
+                            x += if w > 0.0 && !at_end { w + 5.0 } else { 0.0 };
                         }
                         if let Some(channel) = in_voice {
                             self.paint_speaker(ui, &painter, x + 5.0, y, channel, &t, &resp);
@@ -443,6 +453,7 @@ impl RustCord {
     pub fn pins_popout(&mut self, ctx: &egui::Context) {
         self.pins_list_ui(ctx);
         self.pin_confirm_ui(ctx);
+        self.picked_ask_ui(ctx);
     }
 
     /// Open the pins popout for `ch` under the header's pin button (the
@@ -461,9 +472,9 @@ impl RustCord {
     }
 
     /// You're looking at `ch`'s pins: the mark for new ones goes, on your
-    /// other devices too.
+    /// other devices too. (Unless they're hidden while you stream.)
     pub(crate) fn see_pins(&mut self, ch: Id) {
-        if self.store.new_pins(ch) {
+        if self.store.new_pins(ch) && !self.chat_covered(ch) {
             self.store.pins_seen(ch, &serde_json::Value::Null);
             self.backend.send(crate::backend::Command::AckPins(ch));
         }
@@ -532,42 +543,46 @@ impl RustCord {
                                 // (min_scrolled_height: the popout's own remembered
                                 // size must not keep a long list short.)
                                 let scrolled = crate::ui::scroll::vertical().max_height(max_h).min_scrolled_height(max_h).show(ui, |ui| {
-                                    ui.add_space(8.0);
-                                    for m in list {
-                                        let card = ui
-                                            .horizontal_top(|ui| {
-                                                ui.add_space(8.0);
-                                                self.pin_card(ui, m, &mut actions)
-                                            })
-                                            .inner;
-                                        if !asking && ui.rect_contains_pointer(card) && ui.input(|i| i.pointer.secondary_clicked()) {
-                                            let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(card.center());
-                                            open_result_menu(ui.ctx(), m, at);
-                                        }
-                                        if !asking && eframe::pointer_over(ui, card) {
-                                            let mut right = card.right() - 8.0;
-                                            if can_unpin {
-                                                let r = Rect::from_min_size(pos2(right - 32.0, card.top() + 8.0), vec2(32.0, 32.0));
-                                                if card_button(ui, &t, r, ("pin_remove", m.id.0), None) {
-                                                    unpin = Some(m.clone());
+                                    // (The cards start 8 px in.)
+                                    Frame::none().inner_margin(Margin { left: 8.0, right: PINS_W - 8.0 - PIN_CARD_W, top: 8.0, bottom: 0.0 }).show(ui, |ui| {
+                                        ui.set_width(PIN_CARD_W);
+                                        let mut heights = super::search::Heights::load(ui, egui::Id::new(("pin_heights", ch.0)));
+                                        for m in list {
+                                            heights.show(ui, m.id, |ui| {
+                                                let before = actions.len();
+                                                let look = super::search::CardLook { fill: t.surface_high, pad: 16.0, right: 16.0 };
+                                                let card = self.message_card_as(ui, m, look, &mut actions);
+                                                // (A name or a thread opened its own menu.)
+                                                let own_menu = actions[before..].iter().any(|a| matches!(a, UiAction::MemberMenu { .. } | UiAction::ThreadMenu(..)));
+                                                if !asking && !own_menu && ui.rect_contains_pointer(card) && ui.input(|i| i.pointer.secondary_clicked()) {
+                                                    let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(card.center());
+                                                    open_result_menu(ui.ctx(), m, at);
                                                 }
-                                                right = r.left() - 4.0;
-                                            }
-                                            let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
-                                            if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
-                                                jump = Some((ch, m.id));
-                                            }
-                                        }
-                                        ui.add_space(8.0);
-                                    }
-                                    if next.is_some() {
-                                        ui.horizontal(|ui| {
+                                                if !asking && eframe::pointer_over(ui, card) {
+                                                    let mut right = card.right() - 8.0;
+                                                    if can_unpin {
+                                                        let r = Rect::from_min_size(pos2(right - 32.0, card.top() + 8.0), vec2(32.0, 32.0));
+                                                        if card_button(ui, &t, r, ("pin_remove", m.id.0), None) {
+                                                            unpin = Some(m.clone());
+                                                        }
+                                                        right = r.left() - 4.0;
+                                                    }
+                                                    let r = Rect::from_min_size(pos2(right - 60.0, card.top() + 8.0), vec2(60.0, 32.0));
+                                                    if card_button(ui, &t, r, ("pin_jump", m.id.0), Some(crate::i18n::tr("Jump"))) {
+                                                        jump = Some((ch, m.id));
+                                                    }
+                                                }
+                                                card.height()
+                                            });
                                             ui.add_space(8.0);
+                                        }
+                                        heights.store(ui);
+                                        if next.is_some() {
                                             let more = super::button::Button::secondary("Load more messages").size(super::button::Size::Sm).width(PIN_CARD_W).loading(loading);
                                             load_more |= more.show(ui, &t).clicked() && !loading;
-                                        });
-                                        ui.add_space(8.0);
-                                    }
+                                            ui.add_space(8.0);
+                                        }
+                                    });
                                 });
                                 let left = scrolled.content_size.y - scrolled.state.offset.y - scrolled.inner_rect.height();
                                 load_more |= next.is_some() && !loading && !self.pins_failed && left < 250.0 && scrolled.content_size.y > scrolled.inner_rect.height();
@@ -580,7 +595,11 @@ impl RustCord {
             self.backend.send(crate::backend::Command::FetchPins { channel: ch, before: Some(before) });
         }
         for a in actions {
-            self.apply_action(a);
+            match a {
+                // (A reply's quote, a poll's "View Poll": as the card's "Jump".)
+                UiAction::JumpTo { channel, msg } => jump = jump.or(Some((channel, msg))),
+                a => self.apply_action(a),
+            }
         }
         if let Some((c, msg)) = jump {
             self.pins = None;
@@ -600,71 +619,10 @@ impl RustCord {
         }
     }
 
-    /// One pin: Discord's lighter card, 400 wide, with the message laid out
-    /// as in the chat (avatar, name, time, text, attachments, embeds) in a
-    /// 312 px column. Returns the card's rect.
-    fn pin_card(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) -> Rect {
-        let t = &self.theme;
-        Frame::none()
-            .fill(t.surface_high)
-            .rounding(8.0)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .inner_margin(16.0)
-            .show(ui, |ui| {
-                ui.set_width(PIN_CARD_W - 32.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    // Discord: the avatar sits 2 px below the text's top.
-                    let (r, _) = ui.allocate_exact_size(vec2(40.0, 42.0), Sense::hover());
-                    let av = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(40.0, 40.0));
-                    paint_avatar(ui, av, Some(super::avatar_uri(&m.author, 80, false)), m.display_name());
-                    if let Some(deco) = super::decoration_uri(&m.author, false) {
-                        egui::Image::new(deco).paint_at(ui, av.expand(av.width() * 0.1));
-                    }
-                    ui.add_space(16.0);
-                    // An embed or player wider than the column is cut at the
-                    // card's padding rather than drawn over its edge, and
-                    // doesn't make the card wider: "Jump" at the card's end
-                    // would be out of the popout, out of reach.
-                    let column = Rect::from_min_size(ui.cursor().min, vec2(PIN_TEXT_W, f32::INFINITY));
-                    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Min)));
-                    text.set_clip_rect(ui.clip_rect().intersect(column));
-                    {
-                        let ui = &mut text;
-                        ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            let name_font = self.author_font(m, crate::style::medium(16.0));
-                            self.name_label(ui, m, egui::Label::new(RichText::new(self.author_name(m)).font(name_font).color(self.name_color(m))), None);
-                            if let Some((tag, badge)) = m.author.server_tag() {
-                                if let (Some(pos), Some(guild)) = (self.tag_chip(ui, &tag, badge), m.author.server_tag_guild()) {
-                                    actions.push(super::chat::UiAction::OpenTag { guild, pos });
-                                }
-                            }
-                            super::bot_badge(ui, t, &m.author);
-                            ui.add_space(2.0);
-                            ui.label(RichText::new(&*format_timestamp(&m.timestamp)).font(crate::style::medium(12.0)).color(t.text_muted));
-                        });
-                        // The chat's 22 px header line.
-                        ui.add_space(-2.0);
-                        if !m.content.is_empty() && !super::chat::link_only_media(m) {
-                            self.render_markdown_sized(ui, m, &m.content, 16.0, t.text_normal, actions);
-                        }
-                        self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                        self.embeds_ui(ui, m, actions);
-                    }
-                    ui.allocate_exact_size(vec2(PIN_TEXT_W, text.min_rect().height()), Sense::hover());
-                });
-            })
-            .response
-            .rect
-    }
-
     /// Discord's pin notice: "**X** pinned **a message** to this channel.
     /// See all **pinned messages**." — the first link jumps to the pinned
     /// message, the second opens the pins popout.
     pub(super) fn pin_notice(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<super::chat::UiAction>) {
-        use super::chat::UiAction;
         let t = &self.theme;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -911,11 +869,10 @@ impl RustCord {
     }
 }
 
-/// The pins popout, its cards (4 px short of the list, which starts 8 px in)
-/// and a card's text column (72 px in, 16 px padding on the right).
+/// The pins popout and its cards (4 px short of the list, which starts 8 px
+/// in).
 const PINS_W: f32 = 420.0;
 const PIN_CARD_W: f32 = 400.0;
-const PIN_TEXT_W: f32 = PIN_CARD_W - 72.0 - 16.0;
 
 /// Where the chat header leaves its pin button's rect each frame (egui temp
 /// data), for the popout to hang under.
@@ -1007,7 +964,7 @@ fn pins_empty(ui: &mut Ui, t: &crate::style::Theme, in_dm: bool) {
 impl RustCord {
     /// Open `channel` at `msg` (Discord's "Jump"): now if the channel's
     /// messages are here, else once they've loaded.
-    pub(super) fn jump_to(&mut self, channel: Id, msg: Id) {
+    pub(crate) fn jump_to(&mut self, channel: Id, msg: Id) {
         if let Some(user) = self.store.closed_dm_with(channel) {
             // (A DM you've closed, found by a search, opens again first.)
             self.open_dm_with(user, String::new());

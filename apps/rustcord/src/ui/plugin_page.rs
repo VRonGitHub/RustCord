@@ -1,60 +1,74 @@
-//! Settings → Rencord Plugins. The page opens on a box for each category;
-//! a box opens its plugins as tiles, three to a row, and a tile opens the
-//! plugin's settings in a window of their own. What's typed in the search
-//! box is looked for in every category at once.
+//! Settings → Rencord Plugins. The page opens on the plugins that are on and
+//! a box for each category; a box opens its plugins as cards, three to a row,
+//! and a card opens the plugin's settings in a window of their own
+//! (`plugin_window.rs`). What's typed in the search box is looked for in every
+//! category at once.
 
 use super::button::{Button, Size};
+use super::motion::follow;
 use super::plugin_search::{self, Filter, Hit, Place, Section};
-use super::settings::{heading, note, open_folder, setting_widget};
-use super::soundboard::MicApps;
-use super::toggle_switch;
+use super::settings::{heading, note, open_folder, switch_in, SWITCH};
+use super::{plugin_icons, plugin_window};
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
-use crate::style::{bold_font, icon, icon_font, overlay, Theme};
-use eframe::egui::{self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Galley, Key, Layout, Painter, Rect, RichText, Sense, Stroke, Ui, UiBuilder};
-use rencord::{Category, Entry, SettingDef, SettingValue};
+use crate::style::{bold_font, icon, icon_font, medium, overlay, Theme};
+use eframe::egui::{
+    self, pos2, text::LayoutJob, vec2, Align, Align2, Color32, CursorIcon, FontId, Galley, Id, Key, Label, Layout, Painter, Rect, RichText, Sense, Stroke, Ui, WidgetInfo, WidgetType,
+};
+use rencord::{Category, Entry, SettingValue};
 use std::sync::Arc;
 
-/// The space between boxes, and between tiles.
+/// The space between boxes, and between cards.
 const GAP: f32 = 12.0;
-/// The narrowest a box or tile gets before a row holds one fewer.
-const MIN_W: f32 = 200.0;
-/// A category box's height.
-const BOX_H: f32 = 136.0;
-/// A plugin tile's height.
-const TILE_H: f32 = 156.0;
-/// The space inside a box or tile.
-const PAD: f32 = 14.0;
-/// The plugin window's width.
-const WINDOW_W: f32 = 460.0;
+/// The narrowest a category's box gets before a row holds one fewer, and its height.
+const BOX: egui::Vec2 = vec2(200.0, 136.0);
+/// The same for a plugin's card.
+const CARD: egui::Vec2 = vec2(240.0, 174.0);
+/// The space inside a box or card.
+const PAD: f32 = 16.0;
+/// A plugin that's on, among the others on the front.
+const PILL_H: f32 = 32.0;
 
 /// A category's name, what's in it and its icon.
 fn about(section: Section) -> (&'static str, &'static str, &'static str) {
-    match section {
-        Section::Category(c) => match c {
-            Category::Chat => ("Messages", "Writing, sending and reading messages.", icon::CHAT),
-            Category::Appearance => ("Appearance", "Names, tags, indicators and the server list.", icon::EYE),
-            Category::ServersAndChannels => ("Servers & Channels", "Member counts, server details and hidden channels.", icon::HASH),
-            Category::FriendsAndProfiles => ("Friends & Profiles", "Friends, friend requests and profiles.", icon::FRIENDS),
-            Category::VoiceAndVideo => ("Voice & Video", "Calls, voice channels and voice messages.", icon::VOICE),
-            Category::Media => ("Media", "Images, GIFs, uploads and music.", icon::GIF),
-            Category::PrivacyAndSafety => ("Privacy & Safety", "What you share, and what you'd rather not see.", icon::SHIELD),
-            Category::Utility => ("Utility", "Handy shortcuts and tools.", icon::BOLT),
-        },
-        Section::External => ("Your Plugins", "Plugins you added yourself, run in a sandbox.", icon::PLUGIN),
-    }
+    let Section::Category(c) = section else { return ("Your Plugins", "Plugins you added yourself, run in a sandbox.", icon::PLUGIN) };
+    let (name, what) = match c {
+        Category::Chat => ("Messages", "Writing, sending and reading messages."),
+        Category::Appearance => ("Appearance", "Names, tags, indicators and the server list."),
+        Category::ServersAndChannels => ("Servers & Channels", "Member counts, server details and hidden channels."),
+        Category::FriendsAndProfiles => ("Friends & Profiles", "Friends, friend requests and profiles."),
+        Category::VoiceAndVideo => ("Voice & Video", "Calls, voice channels and voice messages."),
+        Category::Media => ("Media", "Images, GIFs, uploads and music."),
+        Category::PrivacyAndSafety => ("Privacy & Safety", "What you share, and what you'd rather not see."),
+        Category::Utility => ("Utility", "Handy shortcuts and tools."),
+    };
+    (name, what, plugin_icons::category(c))
+}
+
+/// "Vencord port", for a plugin that works like one of Vencord's.
+pub(super) fn about_port(e: &Entry) -> Option<&'static str> {
+    e.meta.vencord_equivalent.map(|_| tr(" Vencord port ").trim())
 }
 
 /// What a frame on the page asked for, done once it's drawn.
 #[derive(Default)]
-struct Asked {
-    rpc: Option<(usize, super::rpc_profiles::Change)>,
+pub(super) struct Asked {
+    pub(super) rpc: Option<(usize, super::rpc_profiles::Change)>,
+    pub(super) mcp: Option<super::mcp_page::Act>,
     /// Plugins switched on or off, by index.
-    toggles: Vec<(usize, bool)>,
+    pub(super) toggles: Vec<(usize, bool)>,
     /// Settings changed: the plugin's index, the setting and its new value.
-    changes: Vec<(usize, &'static str, SettingValue)>,
+    pub(super) changes: Vec<(usize, &'static str, SettingValue)>,
     /// A plugin's window to open.
     window: Option<&'static str>,
+}
+
+/// What was clicked on the front.
+enum Pick {
+    Section(Section),
+    Plugin(&'static str),
+    /// Every plugin that's on.
+    Enabled,
 }
 
 impl RustCord {
@@ -63,15 +77,8 @@ impl RustCord {
         ui.label(RichText::new(tr("RustCord's built-in mod system. Plugins tagged \"Vencord port\" work like the Vencord plugin with the same name.")).color(t.text_muted));
         ui.add_space(12.0);
         if self.rencord.paused() {
-            super::settings::note(ui, t, "Safe Mode is on: no plugin runs until RustCord restarts. Turn off the one that causes trouble here; the others come back with the restart.");
-            ui.add_space(12.0);
+            note(ui, t, "Safe Mode is on: no plugin runs until RustCord restarts. Turn off the one that causes trouble here; the others come back with the restart.");
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            self.plugin_search.profiles.open |= Button::secondary("Plugin Profiles…").size(Size::Sm).show(ui, t).clicked();
-            self.plugin_search.used |= Button::secondary("Resource Use…").size(Size::Sm).show(ui, t).clicked();
-        });
-        ui.add_space(12.0);
         self.plugin_profiles(ui.ctx(), t);
         self.plugin_use(ui.ctx(), t);
         // (The plugins from files are counted on the front page: look for them.)
@@ -84,8 +91,8 @@ impl RustCord {
         let entries = self.rencord.entries();
         let field = self.plugin_search.bar(ui, t, entries);
         // An Escape the box left (it clears its text first) goes back to the
-        // front; an open plugin window takes its own.
-        let back_key = self.plugin_search.window.is_none() && !self.plugin_search.profiles.open && !self.plugin_search.used && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
+        // front; a window over the page takes its own.
+        let back_key = !self.plugin_search.dialog_open() && !ui.ctx().memory(|m| m.any_popup_open()) && ui.input(|i| i.key_pressed(Key::Escape));
         let hits = self.plugin_search.results(entries);
         self.plugin_search.suggestions(ui, t, field, entries, &hits);
         let words = plugin_search::words(&self.plugin_search.query);
@@ -97,52 +104,49 @@ impl RustCord {
             trf("Plugins: {shown} of {total}", &[("shown", &hits.len()), ("total", &total)])
         };
         ui.add_space(8.0);
-        ui.label(RichText::new(summary).size(12.0).color(t.text_muted));
-        ui.add_space(12.0);
+        self.plugin_tools(ui, t, &summary);
+        ui.add_space(16.0);
 
         let mut asked = Asked::default();
         // Searching (or filtering on the front): what's found, from every
         // category. The open category waits underneath for the search to end.
-        if !words.is_empty() || (filter != Filter::All && self.plugin_search.open.is_none()) {
-            if hits.is_empty() {
-                self.nothing_found(ui, t, !words.is_empty());
-            } else {
-                tiles(ui, t, &self.plugin_search, entries, &hits, &words, true, &mut asked);
-            }
-        } else {
-            match self.plugin_search.open {
-                None => {
-                    if let Some(section) = front(ui, t, entries, &self.rencord.external) {
-                        self.plugin_search.open = Some(section);
-                    }
+        let found = !words.is_empty() || (filter != Filter::All && self.plugin_search.open.is_none());
+        match self.plugin_search.open {
+            _ if found && hits.is_empty() => self.nothing_found(ui, t, !words.is_empty()),
+            _ if found => cards(ui, t, &self.plugin_search, self.rencord.entries(), &hits, &words, true, &mut asked),
+            None => {
+                self.vencord_offer(ui, t);
+                match front(ui, t, self.rencord.entries(), &self.rencord.external) {
+                    Some(Pick::Section(section)) => self.plugin_search.open = Some(section),
+                    Some(Pick::Plugin(id)) => asked.window = Some(id),
+                    Some(Pick::Enabled) => self.plugin_search.filter = Filter::Enabled,
+                    None => {}
                 }
-                Some(section) => {
-                    if back_row(ui, t, section) || back_key {
-                        self.plugin_search.open = None;
-                    }
-                    match section {
-                        Section::Category(c) => {
-                            let found: Vec<Hit> = hits.iter().filter(|h| entries[h.index].meta.category == c).cloned().collect();
-                            if found.is_empty() {
-                                self.nothing_found(ui, t, false);
-                            } else {
-                                tiles(ui, t, &self.plugin_search, entries, &found, &words, false, &mut asked);
-                            }
-                        }
-                        Section::External => external_plugins(ui, t, &mut self.rencord.external),
-                    }
+            }
+            Some(section) => {
+                if back_row(ui, t, section) || back_key {
+                    self.plugin_search.open = None;
+                }
+                let entries = self.rencord.entries();
+                let mine: Vec<Hit> = hits.into_iter().filter(|h| section == Section::Category(entries[h.index].meta.category)).collect();
+                match section {
+                    Section::External => external_plugins(ui, t, &mut self.rencord.external),
+                    _ if mine.is_empty() => self.nothing_found(ui, t, false),
+                    _ => cards(ui, t, &self.plugin_search, entries, &mine, &words, false, &mut asked),
                 }
             }
         }
 
         // The open plugin's window.
+        self.mcp_page_poll(ui.ctx(), self.plugin_search.window == Some(rencord::plugins::mcp_server::ID));
         let entries = self.rencord.entries();
         if let Some(id) = self.plugin_search.window {
             match entries.iter().position(|e| e.meta.id == id) {
                 Some(i) => {
                     // (The message log opens over it, and takes the keys and clicks.)
                     let covered = super::message_log::is_open(ui.ctx());
-                    if plugin_window(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, &mut asked) && !covered {
+                    let ai_apps = (&self.plugin_search.mcp, &self.mcp);
+                    if plugin_window::show(ui.ctx(), t, i, &entries[i], &words, &mut self.soundboard.mic_apps, ai_apps, &mut asked) && !covered {
                         self.plugin_search.window = None;
                     }
                 }
@@ -152,30 +156,68 @@ impl RustCord {
         if asked.window.is_some() {
             self.plugin_search.window = asked.window;
         }
+        self.vencord_import(ui.ctx(), t);
         if let Some((i, change)) = asked.rpc {
             self.switch_rpc(i, change);
         }
-        let mut custom_rpc_changed = false;
-        let changed = !asked.changes.is_empty();
+        if let Some(act) = asked.mcp {
+            self.mcp_page_act(ui.ctx(), act);
+        }
         for (i, on) in asked.toggles {
             self.switch_plugin(i, on);
         }
         for (i, key, value) in asked.changes {
-            if self.rencord.entries().get(i).is_some_and(|e| e.meta.id == rencord::plugins::custom_rpc::ID) {
-                custom_rpc_changed = true;
+            self.set_plugin(i, key, value);
+        }
+    }
+
+    /// Under the search box: how many plugins there are, and the windows for all of them.
+    fn plugin_tools(&mut self, ui: &mut Ui, t: &Theme, summary: &str) {
+        let buttons = ["Import from Vencord…", "Plugin Profiles…", "Resource Use…"].map(|label| Button::secondary(label).size(Size::Sm));
+        let width: f32 = buttons.iter().map(|b| b.measure(ui) + 8.0).sum();
+        let count = ui.painter().layout_no_wrap(summary.to_owned(), FontId::proportional(14.0), t.text_muted);
+        // (Beside the count, or in rows of their own where the page is too narrow for both.)
+        let beside = count.size().x + width < ui.available_width();
+        let mut clicked = [false; 3];
+        let row = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let order = if beside { [2, 1, 0] } else { [0, 1, 2] };
+            let mut buttons = buttons.map(Some);
+            for i in order {
+                clicked[i] = buttons[i].take().is_some_and(|b| b.show(ui, t).clicked());
             }
-            self.rencord.set_setting(i, key, value);
+        };
+        if beside {
+            ui.horizontal(|ui| {
+                ui.label(count);
+                ui.with_layout(Layout::right_to_left(Align::Center), row);
+            });
+        } else {
+            ui.label(count);
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(row);
         }
-        if changed {
-            self.apply_audio_plugins();
-        }
-        if custom_rpc_changed {
+        let [import, profiles, used] = clicked;
+        self.plugin_search.profiles.open |= profiles;
+        self.plugin_search.used |= used;
+        self.plugin_search.vencord.open |= import;
+    }
+
+    /// Change a setting of plugin number `i`, with what hangs on it.
+    pub(crate) fn set_plugin(&mut self, i: usize, key: &str, value: SettingValue) {
+        self.rencord.try_setting(i, key, value);
+        self.apply_audio_plugins();
+        let id = self.rencord.entries().get(i).map_or("", |e| e.meta.id);
+        if id == rencord::plugins::custom_rpc::ID {
             self.custom_rpc_refresh();
+        }
+        if id == rencord::plugins::fake_profile_themes::ID {
+            self.hidden_themes_changed();
         }
     }
 
     /// Turn plugin number `i` on or off, with what hangs on it.
-    pub(super) fn switch_plugin(&mut self, i: usize, on: bool) {
+    pub(crate) fn switch_plugin(&mut self, i: usize, on: bool) {
         self.rencord.set_enabled(i, on);
         let id = self.rencord.entries().get(i).map_or("", |e| e.meta.id);
         if on && id == "UserHistory" {
@@ -188,6 +230,9 @@ impl RustCord {
         self.apply_audio_plugins();
         if id == rencord::plugins::custom_rpc::ID {
             self.custom_rpc_refresh();
+        }
+        if id == rencord::plugins::fake_profile_themes::ID {
+            self.hidden_themes_changed();
         }
     }
 
@@ -208,24 +253,24 @@ impl RustCord {
     }
 }
 
-/// How many boxes fit side by side in `width`: three at most.
-fn columns(width: f32) -> usize {
-    (((width + GAP) / (MIN_W + GAP)).floor() as usize).clamp(1, 3)
+/// How many boxes at least `narrowest` wide fit side by side in `width`: three at most.
+fn columns(width: f32, narrowest: f32) -> usize {
+    (((width + GAP) / (narrowest + GAP)).floor() as usize).clamp(1, 3)
 }
 
-/// Room for `n` cells of `height` across the page, three (or fewer) to a
-/// row: each cell's rect.
-fn grid(ui: &mut Ui, n: usize, height: f32) -> Vec<Rect> {
+/// Room for `n` cells across the page, three (or fewer) to a row: each cell's rect. `cell` is
+/// the narrowest they get, and their height.
+fn grid(ui: &mut Ui, n: usize, cell: egui::Vec2) -> Vec<Rect> {
     let width = ui.available_width();
-    let cols = columns(width);
+    let cols = columns(width, cell.x);
     let w = (width - GAP * (cols - 1) as f32) / cols as f32;
     let rows = n.div_ceil(cols);
-    let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (height + GAP)), Sense::hover());
-    (0..n).map(|i| Rect::from_min_size(area.min + vec2((i % cols) as f32 * (w + GAP), (i / cols) as f32 * (height + GAP)), vec2(w, height))).collect()
+    let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (cell.y + GAP)), Sense::hover());
+    (0..n).map(|i| Rect::from_min_size(area.min + vec2((i % cols) as f32 * (w + GAP), (i / cols) as f32 * (cell.y + GAP)), vec2(w, cell.y))).collect()
 }
 
-/// A box or tile's card, lighter while the pointer is on it.
-fn card(p: &Painter, t: &Theme, rect: Rect, hover: f32) {
+/// A box or card's surface, lighter while the pointer is on it.
+fn surface(p: &Painter, t: &Theme, rect: Rect, hover: f32) {
     p.rect_filled(rect, 8.0, t.bg_secondary);
     if hover > 0.0 {
         p.rect_filled(rect, 8.0, overlay(0.05 * hover));
@@ -240,12 +285,43 @@ fn fit(ui: &Ui, mut job: LayoutJob, rows: usize) -> Arc<Galley> {
     ui.fonts(|f| f.layout_job(job))
 }
 
-/// The front of the page: a box for each category and one for the plugins
-/// from files. Returns the one clicked.
-fn front(ui: &mut Ui, t: &Theme, entries: &[Entry], external: &rencord::wasm::External) -> Option<Section> {
-    let sections: Vec<Section> = Category::ALL.into_iter().map(Section::Category).chain([Section::External]).collect();
+/// `job` on one line, as large as it fits: in `size`, or the first of `smaller` with room for
+/// it. Cut in `size` where none is small enough.
+fn on_a_line(ui: &Ui, size: f32, smaller: &[f32], job: impl Fn(f32) -> LayoutJob) -> Arc<Galley> {
+    let line = |size: f32| {
+        let mut job = job(size);
+        job.wrap.break_anywhere = true;
+        fit(ui, job, 1)
+    };
+    let largest = line(size);
+    if !largest.elided {
+        return largest;
+    }
+    smaller.iter().map(|size| line(*size)).find(|line| !line.elided).unwrap_or(largest)
+}
+
+/// A plugin's icon on a tile: in the accent colour while the plugin is on.
+pub(super) fn icon_tile(ui: &Ui, t: &Theme, tile: Rect, id: Id, e: &Entry) {
+    let on = follow(ui.ctx(), id, e.on(), 0.15);
+    let p = ui.painter();
+    p.rect_filled(tile, tile.width() / 4.0, overlay(0.14).lerp_to_gamma(t.accent, on));
+    p.text(tile.center(), Align2::CENTER_CENTER, plugin_icons::of(e), icon_font(tile.width() / 2.0), t.interactive_normal.lerp_to_gamma(Color32::WHITE, on));
+}
+
+/// The front of the page: the plugins that are on, then a box for each category and one for
+/// the plugins from files. What was clicked.
+fn front(ui: &mut Ui, t: &Theme, entries: &[Entry], external: &rencord::wasm::External) -> Option<Pick> {
     let mut picked = None;
-    for (section, rect) in sections.iter().zip(grid(ui, sections.len(), BOX_H)) {
+    let mut on: Vec<&Entry> = entries.iter().filter(|e| e.on()).collect();
+    if !on.is_empty() {
+        on.sort_by_cached_key(|e| e.title.to_lowercase());
+        group(ui, t, "Enabled");
+        picked = pills(ui, t, &on);
+        ui.add_space(20.0);
+        group(ui, t, "Categories");
+    }
+    let sections: Vec<Section> = Category::ALL.into_iter().map(Section::Category).chain([Section::External]).collect();
+    for (section, rect) in sections.iter().zip(grid(ui, sections.len(), BOX)) {
         let (total, enabled) = match section {
             Section::Category(c) => {
                 let mine = entries.iter().filter(|e| e.meta.category == *c);
@@ -254,21 +330,94 @@ fn front(ui: &mut Ui, t: &Theme, entries: &[Entry], external: &rencord::wasm::Ex
             Section::External => (external.entries().len(), external.entries().iter().filter(|e| e.enabled()).count()),
         };
         if section_box(ui, t, rect, *section, total, enabled) {
-            picked = Some(*section);
+            picked = Some(Pick::Section(*section));
         }
     }
     picked
 }
 
+/// What a part of the front is called.
+fn group(ui: &mut Ui, t: &Theme, name: &str) {
+    ui.label(RichText::new(tr(name)).font(bold_font(16.0)).color(t.header_primary));
+    ui.add_space(8.0);
+}
+
+/// The plugins that are on, side by side in two rows at most; where that isn't room enough,
+/// the last one says how many more there are.
+fn pills(ui: &mut Ui, t: &Theme, on: &[&Entry]) -> Option<Pick> {
+    const ICON: f32 = 26.0;
+    const SPACE: f32 = 8.0;
+    let width = ui.available_width();
+    let named = |ui: &Ui, name: String| on_a_line(ui, 14.0, &[], |size| LayoutJob::simple(name.clone(), medium(size), t.text_normal, width - 2.0 * 10.0 - ICON));
+    let names: Vec<Arc<Galley>> = on.iter().map(|e| named(ui, e.title.clone())).collect();
+    let wide = |g: &Arc<Galley>| (g.size().x + 2.0 * 10.0 + ICON).ceil();
+    let more = |ui: &Ui, left: usize| named(ui, format!("+{left}"));
+    let widths: Vec<f32> = names.iter().map(&wide).collect();
+    let (places, rest) = in_rows(&widths, width, SPACE, more(ui, on.len()).size().x.ceil() + 2.0 * 10.0);
+    let rows = rest.or(places.last().copied()).map_or(0, |(row, _)| row + 1);
+    let (area, _) = ui.allocate_exact_size(vec2(width, rows as f32 * (PILL_H + SPACE) - SPACE), Sense::hover());
+    let at = |(row, x): (usize, f32), w: f32| Rect::from_min_size(area.min + vec2(x, row as f32 * (PILL_H + SPACE)), vec2(w, PILL_H));
+    let pill = |rect: Rect, id: Id, name: &str| {
+        let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        super::a11y(&resp, WidgetType::Button, name);
+        let hover = follow(ui.ctx(), id.with("hover"), resp.hovered(), 0.12);
+        ui.painter().rect_filled(rect, 8.0, overlay(0.08 + 0.08 * hover));
+        resp.clicked()
+    };
+    let mut picked = None;
+    for (e, (name, place)) in on.iter().zip(names.into_iter().zip(&places)) {
+        let rect = at(*place, wide(&name));
+        if pill(rect, Id::new(("plugin_pill", e.meta.id)), &e.title) {
+            picked = Some(Pick::Plugin(e.meta.id));
+        }
+        ui.painter().text(pos2(rect.left() + 10.0 + 8.0, rect.center().y), Align2::CENTER_CENTER, plugin_icons::of(e), icon_font(16.0), t.accent);
+        ui.painter().galley(pos2(rect.left() + 10.0 + ICON, rect.center().y - name.size().y / 2.0), name, t.text_normal);
+    }
+    if let Some(place) = rest {
+        let text = more(ui, on.len() - places.len());
+        let rect = at(place, text.size().x.ceil() + 2.0 * 10.0);
+        if pill(rect, Id::new("plugin_pill_more"), tr("Show All")) {
+            picked = Some(Pick::Enabled);
+        }
+        ui.painter().galley(rect.center() - text.size() / 2.0, text, t.text_normal);
+    }
+    picked
+}
+
+/// Where things `widths` wide go in two rows at most of `room`, `space` apart: each one's row
+/// and left edge. Those that don't fit are left out; then there's also the place of the one that
+/// says so, `more` wide.
+#[allow(clippy::type_complexity)]
+fn in_rows(widths: &[f32], room: f32, space: f32, more: f32) -> (Vec<(usize, f32)>, Option<(usize, f32)>) {
+    let mut places: Vec<(usize, f32)> = Vec::new();
+    let (mut row, mut x) = (0, 0.0);
+    for &w in widths {
+        if x > 0.0 && x + w > room {
+            if row == 1 {
+                // (The last ones make room for it.)
+                while x + more > room && places.last().is_some_and(|(row, _)| *row == 1) {
+                    x = places.pop().map_or(0.0, |(_, left)| left);
+                }
+                return (places, Some((1, x)));
+            }
+            (row, x) = (1, 0.0);
+        }
+        places.push((row, x));
+        x += w + space;
+    }
+    (places, None)
+}
+
 /// A category's box: its icon, name, what's in it and how many are on.
 fn section_box(ui: &mut Ui, t: &Theme, rect: Rect, section: Section, total: usize, enabled: usize) -> bool {
     let (name, blurb, glyph) = about(section);
-    let id = egui::Id::new(("plugin_section", section));
+    let id = Id::new(("plugin_section", section));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), resp.hovered(), 0.12);
+    super::a11y(&resp, WidgetType::Button, tr(name));
+    let hover = follow(ui.ctx(), id.with("hover"), resp.hovered(), 0.12);
     let p = ui.painter();
-    card(p, t, rect, hover);
-    let inner = rect.shrink(16.0);
+    surface(p, t, rect, hover);
+    let inner = rect.shrink(PAD);
     let badge = Rect::from_min_size(inner.min, vec2(36.0, 36.0));
     p.rect_filled(badge, 10.0, t.accent.gamma_multiply(0.18));
     p.text(badge.center(), Align2::CENTER_CENTER, glyph, icon_font(18.0), t.accent);
@@ -303,13 +452,16 @@ fn back_row(ui: &mut Ui, t: &Theme, section: Section) -> bool {
     back
 }
 
-/// Plugins as tiles, three to a row; `with_category` names each one's
+/// Plugins as cards, three to a row; `with_category` names each one's
 /// category (in search results).
 #[allow(clippy::too_many_arguments)]
-fn tiles(ui: &mut Ui, t: &Theme, search: &plugin_search::PluginSearch, entries: &[Entry], hits: &[Hit], words: &[String], with_category: bool, asked: &mut Asked) {
-    for (hit, rect) in hits.iter().zip(grid(ui, hits.len(), TILE_H)) {
+fn cards(ui: &mut Ui, t: &Theme, search: &plugin_search::PluginSearch, entries: &[Entry], hits: &[Hit], words: &[String], with_category: bool, asked: &mut Asked) {
+    for (hit, rect) in hits.iter().zip(grid(ui, hits.len(), CARD)) {
+        if !ui.is_rect_visible(rect) {
+            continue;
+        }
         let (i, e) = (hit.index, &entries[hit.index]);
-        let (open, toggled) = tile(ui, t, rect, e, hit, words, with_category);
+        let (open, toggled) = card(ui, t, rect, e, hit, words, with_category);
         if open {
             asked.window = Some(e.meta.id);
         }
@@ -324,271 +476,76 @@ fn tiles(ui: &mut Ui, t: &Theme, search: &plugin_search::PluginSearch, entries: 
     }
 }
 
-/// A plugin's tile: its tags and switch, its name, what it does (and the
-/// setting the search found) and who made it. Returns whether it was clicked
+/// A plugin's card: its icon and name, who made it, what it does (and the
+/// setting the search found), and its switch. Returns whether it was clicked
 /// (to open its window) and the switch's new state if it was flipped.
-fn tile(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[String], with_category: bool) -> (bool, Option<bool>) {
-    let id = egui::Id::new(("plugin_tile", e.meta.id));
+fn card(ui: &mut Ui, t: &Theme, rect: Rect, e: &Entry, hit: &Hit, words: &[String], with_category: bool) -> (bool, Option<bool>) {
+    let id = Id::new(("plugin_card", e.meta.id));
     let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    let hover = ui.ctx().animate_bool_with_time(id.with("hover"), resp.hovered(), 0.12);
-    let p = ui.painter().clone();
-    card(&p, t, rect, hover);
+    super::a11y(&resp, WidgetType::Button, &e.title);
+    let hover = follow(ui.ctx(), id.with("hover"), resp.hovered(), 0.12);
+    surface(ui.painter(), t, rect, hover);
     let inner = rect.shrink(PAD);
-    // The switch, top right (over the card, so it takes its own clicks).
-    let switch = Rect::from_min_size(pos2(inner.right() - 40.0, inner.top() - 1.0), vec2(40.0, 24.0));
-    let mut on = e.on();
-    let toggled = toggle_switch(&mut ui.new_child(UiBuilder::new().max_rect(switch)), &mut on, t).changed().then_some(on);
-    // Its tags, on a line of their own: who made it takes all of the last one.
-    let (mut x, end) = (inner.left(), switch.left() - 10.0);
-    if e.meta.vencord_equivalent.is_some() {
-        x = chip(ui, &p, (x, end), inner.top() + 8.0, tr(" Vencord port ").trim(), t.accent, Color32::WHITE) + 6.0;
-    }
-    if with_category {
-        x = chip(ui, &p, (x, end), inner.top() + 8.0, tr(about(Section::Category(e.meta.category)).0), overlay(0.12), t.header_secondary);
-    }
-    // (The name goes under them, clear of the switch, or up beside it.)
-    let (top, room) = if x > inner.left() { (inner.top() + 20.0, inner.width()) } else { (inner.top(), end - inner.left()) };
-    let name = fit(ui, plugin_search::marked(t, e.meta.name, words, true, bold_font(15.0), t.header_primary, room), 1);
-    p.galley(pos2(inner.left(), top + 11.0 - name.size().y / 2.0), name, t.header_primary);
-    // What it does, or why it stopped; above the bottom line, the setting the
-    // search found.
+    let tile = Rect::from_min_size(inner.min, vec2(40.0, 40.0));
+    icon_tile(ui, t, tile, id.with("on"), e);
+
+    // Its name and who made it, beside the icon.
+    let x = tile.right() + 12.0;
+    let room = inner.right() - x;
+    let name = on_a_line(ui, 16.0, &[15.0, 14.0], |size| plugin_search::marked(t, &e.title, words, true, medium(size), t.header_primary, room));
+    let by = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
+    let credits = on_a_line(ui, 12.0, &[11.0], |size| plugin_search::marked(t, &by, words, false, FontId::proportional(size), t.text_muted, room));
+    let strip = Rect::from_min_max(pos2(x, tile.center().y), pos2(inner.right(), tile.bottom() + 4.0));
+    whole_on_hover(ui, strip, id.with("by"), &credits, &by);
+    let p = ui.painter();
+    p.galley(pos2(x, tile.top() + 10.0 - name.size().y / 2.0), name, t.header_primary);
+    p.galley(pos2(x, tile.top() + 30.0 - credits.size().y / 2.0), credits, t.text_muted);
+
+    // What it does, or why it stopped; under that, the setting the search found.
     let found = (hit.place == Place::Setting && !words.is_empty()).then(|| hit.settings.first().and_then(|&s| e.settings.defs().get(s))).flatten();
     let (text, color) = match &e.crashed {
-        Some(c) => (c.as_str(), t.danger),
-        None => (tr(e.meta.description), t.text_muted),
+        Some(why) => (tr(why), t.danger),
+        None => (tr(e.meta.description), t.text_normal),
     };
-    let what = fit(ui, plugin_search::marked(t, text, words, false, FontId::proportional(13.0), color, inner.width()), if found.is_some() { 2 } else { 3 });
-    p.galley(pos2(inner.left(), top + 32.0), what, color);
-    let mid = inner.bottom() - 8.0;
+    let what = fit(ui, plugin_search::marked(t, text, words, false, FontId::proportional(14.0), color, inner.width()), if found.is_some() { 2 } else { 3 });
+    let top = tile.bottom() + 10.0;
+    whole_on_hover(ui, Rect::from_min_size(pos2(inner.left(), top), what.size()), id.with("what"), &what, text);
+    let p = ui.painter();
+    let under = top + what.size().y + 2.0;
+    p.galley(pos2(inner.left(), top), what, color);
     if let Some(def) = found {
         let line = trf("Setting: {name}", &[("name", &tr(def.label))]);
-        let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.header_secondary, inner.width()), 1);
-        p.galley(pos2(inner.left(), mid - 21.0 - g.size().y / 2.0), g, t.header_secondary);
+        let line = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(13.0), t.header_secondary, inner.width()), 1);
+        p.galley(pos2(inner.left(), under), line, t.header_secondary);
     }
-    // The bottom line: who made it.
-    let mut right = inner.right();
+
+    // The bottom line: where it's from, whether it has settings, and its switch (over the card,
+    // so it takes its own clicks).
+    let switch = Rect::from_min_size(inner.max - SWITCH, SWITCH);
+    let mid = switch.center().y;
+    let mut right = switch.left() - 10.0;
     if !e.settings.defs().is_empty() {
-        p.text(pos2(right - 7.0, mid), Align2::CENTER_CENTER, icon::SETTINGS, icon_font(14.0), if hover > 0.5 { t.interactive_hover } else { t.interactive_normal });
-        right -= 22.0;
+        p.text(pos2(right - 9.0, mid), Align2::CENTER_CENTER, icon::SETTINGS, icon_font(18.0), if hover > 0.5 { t.interactive_hover } else { t.interactive_normal });
+        right -= 28.0;
     }
-    let line = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-    let g = fit(ui, plugin_search::marked(t, &line, words, false, FontId::proportional(12.0), t.text_muted, right - inner.left()), 1);
-    p.galley(pos2(inner.left(), mid - g.size().y / 2.0), g, t.text_muted);
-    (resp.clicked(), toggled)
+    let category = with_category.then(|| tr(about(Section::Category(e.meta.category)).0));
+    let from: Vec<&str> = category.into_iter().chain(about_port(e)).collect();
+    let from = fit(ui, LayoutJob::simple(from.join(" · "), FontId::proportional(12.0), t.text_muted, right - inner.left()), 1);
+    p.galley(pos2(inner.left(), mid - from.size().y / 2.0), from, t.text_muted);
+    let mut on = e.on();
+    let flip = ui.interact(switch, id.with("switch"), Sense::click());
+    flip.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, &e.title));
+    let flipped = switch_in(ui, t, flip, &mut on).changed();
+    (resp.clicked(), flipped.then_some(on))
 }
 
-/// A small tag at `x`, centred on `mid`, which ends before `end`. Returns its
-/// right edge.
-fn chip(ui: &Ui, p: &Painter, (x, end): (f32, f32), mid: f32, text: &str, fill: Color32, color: Color32) -> f32 {
-    let g = fit(ui, LayoutJob::simple(text.to_string(), bold_font(11.0), color, end - x - 10.0), 1);
-    let r = Rect::from_min_size(pos2(x, mid - 8.0), vec2(g.size().x + 10.0, 16.0));
-    p.rect_filled(r, 4.0, fill);
-    p.galley(pos2(r.left() + 5.0, r.center().y - g.size().y / 2.0), g, color);
-    r.right()
-}
-
-/// A plugin's window: what it does, who made it, its switch and its
-/// settings. Returns true when it's closed.
-fn plugin_window(ctx: &egui::Context, t: &Theme, i: usize, e: &Entry, words: &[String], mic_apps: &mut MicApps, asked: &mut Asked) -> bool {
-    // The settings take up to this much of the window's height, scrolling past
-    // it. (Asked for outright: the window keeps the size of its first, sizing
-    // frame, which would cut the list short.)
-    let tall = (ctx.screen_rect().height() * 0.6).max(160.0);
-    let tag = |ui: &mut Ui| {
-        if e.meta.vencord_equivalent.is_some() {
-            // (Clear of the ✕ on the right.)
-            let (r, _) = ui.allocate_exact_size(vec2(WINDOW_W - 40.0, 16.0), Sense::hover());
-            chip(ui, ui.painter(), (r.left(), r.right()), r.center().y, tr(" Vencord port ").trim(), t.accent, Color32::WHITE);
-            ui.add_space(6.0);
-        }
-    };
-    let closed = super::guild_menu::dialog_under(ctx, t, tag, e.meta.name, Some(e.meta.description), WINDOW_W, |ui| {
-        ui.horizontal(|ui| {
-            let by = trf("by {authors}", &[("authors", &e.meta.authors.join(" & "))]);
-            ui.vertical(|ui| {
-                // (The switch takes 40 px.)
-                ui.set_width(ui.available_width() - 56.0);
-                ui.add(egui::Label::new(RichText::new(by).size(12.5).color(t.text_muted)).wrap());
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let mut on = e.on();
-                if toggle_switch(ui, &mut on, t).changed() {
-                    asked.toggles.push((i, on));
-                }
-            });
+/// The whole of a text that was cut, while the pointer is on it.
+fn whole_on_hover(ui: &Ui, rect: Rect, id: Id, shown: &Galley, whole: &str) {
+    if shown.elided {
+        ui.interact(rect, id, Sense::hover()).on_hover_ui(|ui| {
+            ui.set_max_width(320.0);
+            ui.add(Label::new(whole).wrap());
         });
-        if let Some(c) = &e.crashed {
-            ui.add_space(6.0);
-            ui.colored_label(t.danger, c);
-        }
-        ui.add_space(16.0);
-        let defs = e.settings.defs();
-        if defs.is_empty() {
-            ui.label(RichText::new(tr("This plugin has no settings.")).color(t.text_muted));
-            return;
-        }
-        ui.label(RichText::new(tr("Settings")).font(bold_font(14.0)).color(t.header_secondary));
-        ui.add_space(8.0);
-        crate::ui::scroll::vertical().id_salt(("plugin_window", e.meta.id)).max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
-            if e.meta.id == "MessageLogger" && e.enabled {
-                if Button::secondary("Open message log").show(ui, t).clicked() {
-                    super::message_log::open(ctx);
-                }
-                ui.add_space(8.0);
-            }
-            if e.meta.id == rencord::plugins::custom_rpc::ID {
-                custom_rpc_form(ui, t, i, e, words, asked);
-                return;
-            }
-            for def in defs {
-                let changed = if e.meta.id == rencord::plugins::mic_soundboard::ID && def.key == "appSource" {
-                    mic_app_widget(ui, t, i, def, &e.settings.text(def.key), words, mic_apps)
-                } else {
-                    setting_widget(ui, t, i, def, e.settings.get(def.key), words)
-                };
-                if e.meta.id == "MessageFilter" {
-                    if let Some(rules) = rencord::plugins::message_filter::rules(e) {
-                        for &(key, line, error) in &rules.errors {
-                            if key == def.key {
-                                ui.colored_label(t.danger, trf("Line {line} — {error}", &[("line", &line), ("error", &tr(error))]));
-                            }
-                        }
-                    }
-                }
-                if let Some(v) = changed {
-                    asked.changes.push((i, def.key, v));
-                }
-            }
-        });
-    });
-    // The dim goes over the settings window the plugin was opened from.
-    let layer = |id: &str| egui::LayerId::new(egui::Order::Foreground, egui::Id::new(id));
-    ctx.set_sublayer(layer("settings_window"), layer("guild_dialog_dim"));
-    closed
-}
-
-/// MicSoundboard's application audio source: a list of the other applications
-/// playing sound now, plus Off, with a Refresh button (the listing runs off
-/// the UI thread).
-fn mic_app_widget(ui: &mut Ui, t: &Theme, salt: usize, def: &SettingDef, current: &str, words: &[String], apps: &mut MicApps) -> Option<SettingValue> {
-    let mut out = None;
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    ui.label(plugin_search::marked(t, tr(def.label), words, false, body, t.header_primary, f32::INFINITY));
-    apps.poll(ui.ctx());
-    apps.ensure_listed();
-    let current = current.trim();
-    let chosen = if current.is_empty() { tr("Off").to_string() } else { current.to_string() };
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 96.0).max(140.0);
-        crate::ui::select::Select::from_id_salt(("mic_app_source", salt)).width(width).selected_text(chosen).show_ui(ui, |ui| {
-            if crate::ui::select::option(ui, current.is_empty(), tr("Off")).clicked() {
-                out = Some(SettingValue::Text(String::new()));
-            }
-            let mut names = apps.names.clone();
-            if !current.is_empty() && !names.iter().any(|name| name == current) {
-                names.push(current.to_string());
-            }
-            for name in names {
-                if crate::ui::select::option(ui, current == name.as_str(), &name).clicked() {
-                    out = Some(SettingValue::Text(name));
-                }
-            }
-        });
-        if Button::secondary("Refresh").size(Size::Sm).show(ui, t).clicked() {
-            apps.refresh();
-        }
-    });
-    if !def.description.is_empty() {
-        ui.label(plugin_search::marked(t, tr(def.description), words, false, FontId::proportional(12.0), t.text_muted, f32::INFINITY));
-    }
-    ui.add_space(8.0);
-    out
-}
-
-/// CustomRPC's settings, grouped the way its many fields read best. Each
-/// group uses the same declarative widgets as every other plugin, so search
-/// highlighting and saved values work the same.
-fn custom_rpc_form(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked) {
-    use rencord::plugins::custom_rpc as rpc;
-    asked.rpc = super::rpc_profiles::controls(ui, t, &e.settings).map(|change| (i, change));
-    rpc_section(ui, t, i, e, words, asked, "Presence", &[rpc::ENABLE_PRESENCE]);
-    rpc_section(
-        ui,
-        t,
-        i,
-        e,
-        words,
-        asked,
-        "Activity",
-        &[
-            rpc::TYPE,
-            rpc::APP_ID,
-            rpc::APP_NAME,
-            rpc::DETAILS,
-            rpc::DETAILS_URL,
-            rpc::STATE,
-            rpc::STATE_URL,
-            rpc::STREAM_LINK,
-            rpc::PARTY_SIZE,
-            rpc::PARTY_MAX_SIZE,
-        ],
-    );
-    rpc_section(
-        ui,
-        t,
-        i,
-        e,
-        words,
-        asked,
-        "Images",
-        &[
-            rpc::IMAGE_BIG,
-            rpc::IMAGE_BIG_TOOLTIP,
-            rpc::IMAGE_BIG_URL,
-            rpc::IMAGE_SMALL,
-            rpc::IMAGE_SMALL_TOOLTIP,
-            rpc::IMAGE_SMALL_URL,
-        ],
-    );
-    rpc_section(
-        ui,
-        t,
-        i,
-        e,
-        words,
-        asked,
-        "Buttons",
-        &[rpc::BUTTON_ONE_TEXT, rpc::BUTTON_ONE_URL, rpc::BUTTON_TWO_TEXT, rpc::BUTTON_TWO_URL],
-    );
-    rpc_section(
-        ui,
-        t,
-        i,
-        e,
-        words,
-        asked,
-        "Timestamps",
-        &[rpc::TIMESTAMP_MODE, rpc::START_TIME, rpc::END_TIME],
-    );
-    note(
-        ui,
-        t,
-        "You can't see your own buttons on your profile, but other people can. If a presence doesn't show, try normal letters instead of stylised fonts.",
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rpc_section(ui: &mut Ui, t: &Theme, i: usize, e: &Entry, words: &[String], asked: &mut Asked, title: &str, keys: &[&str]) {
-    ui.add_space(6.0);
-    ui.label(RichText::new(tr(title)).font(bold_font(13.0)).color(t.header_secondary));
-    ui.add_space(2.0);
-    for key in keys {
-        let Some(def) = e.settings.defs().iter().find(|d| d.key == *key) else {
-            continue;
-        };
-        if let Some(v) = setting_widget(ui, t, i, def, e.settings.get(def.key), words) {
-            asked.changes.push((i, def.key, v));
-        }
     }
 }
 
@@ -660,11 +617,20 @@ mod tests {
 
     #[test]
     fn rows_hold_three_at_most_and_fewer_when_narrow() {
-        assert_eq!(columns(900.0), 3);
-        assert_eq!(columns(3.0 * MIN_W + 2.0 * GAP), 3);
-        assert_eq!(columns(3.0 * MIN_W + 2.0 * GAP - 1.0), 2);
-        assert_eq!(columns(2.0 * MIN_W + GAP - 1.0), 1);
-        assert_eq!(columns(50.0), 1);
+        let three = 3.0 * BOX.x + 2.0 * GAP;
+        assert_eq!([2000.0, three, three - 1.0, 2.0 * BOX.x + GAP - 1.0, 50.0].map(|w| columns(w, BOX.x)), [3, 3, 2, 1, 1]);
+    }
+
+    #[test]
+    fn what_has_no_room_in_two_rows_is_counted() {
+        let places = |n: usize| in_rows(&vec![40.0; n], 100.0, 10.0, 20.0);
+        assert_eq!(places(0), (vec![], None));
+        assert_eq!(places(4), (vec![(0, 0.0), (0, 50.0), (1, 0.0), (1, 50.0)], None));
+        // (The fourth makes room for "+2".)
+        assert_eq!(places(5), (vec![(0, 0.0), (0, 50.0), (1, 0.0)], Some((1, 50.0))));
+        // One as wide as the page has a row to itself, or none.
+        assert_eq!(in_rows(&[100.0, 40.0], 100.0, 10.0, 20.0), (vec![(0, 0.0), (1, 0.0)], None));
+        assert_eq!(in_rows(&[40.0, 100.0, 40.0], 100.0, 10.0, 20.0), (vec![(0, 0.0)], Some((1, 0.0))));
     }
 
     #[test]

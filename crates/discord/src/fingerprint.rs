@@ -460,6 +460,11 @@ pub(crate) fn header_order(names: &[&'static str]) -> wreq::header::OrigHeaderMa
 const CHROME_SIGNATURES: &str = "mldsa44:mldsa65:mldsa87:ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:\
     ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512";
 
+/// How long nothing may come over a connection with a request out on it before
+/// it is asked whether it is still there, and how long it has to answer that.
+/// (Chrome's, and shorter where a test waits for it.)
+const STILL_THERE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
 /// The TLS handshake and HTTP/2 settings of the browser [`user_agent`]
 /// names, for connections to discord.com: Chrome's on Windows and Linux,
 /// Safari's on macOS. The profile's own headers are left out: RustCord sends
@@ -490,10 +495,11 @@ pub(crate) fn browser_emulation(wire: Wire) -> wreq::Emulation {
     }
     // A connection that has gone quiet with a request out on it is asked
     // whether it is still there, as Chrome asks: after the PC slept or changed
-    // its network it isn't, and every request would wait for its answer.
+    // its network it isn't, and every request would wait for its answer. (What
+    // was out on it then goes out again: see `http::send`.)
     if let Some(http2) = &mut browser.http2_options {
-        http2.keep_alive_interval = Some(Duration::from_secs(10));
-        http2.keep_alive_timeout = Duration::from_secs(10);
+        http2.keep_alive_interval = Some(STILL_THERE);
+        http2.keep_alive_timeout = STILL_THERE;
     }
     browser
 }

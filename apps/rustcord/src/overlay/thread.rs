@@ -405,11 +405,10 @@ impl<P: Platform> Core<P> {
         };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(screen.ppp);
         let now = Instant::now();
-        let mut out = ui::Output::default();
         let Gui { ctx, state, images, .. } = gui;
         let image = |key: ImageKey| images.borrow().get(&key).map(egui::TextureHandle::id);
         let input = ui::Input { model: &model, unlocked, image: &image, now, refused: self.refused, fullscreen: self.fullscreen };
-        let full = ctx.run(raw, |ctx| out = ui::show(ctx, state, &input));
+        let (full, out) = ui::run(ctx, raw, state, &input);
         // (Glyphs added to the font's texture change no picture; a texture made anew might.)
         let redraw = full.textures_delta.set.iter().any(|(_, d)| d.pos.is_none());
         gui.textures.set(&full.textures_delta);

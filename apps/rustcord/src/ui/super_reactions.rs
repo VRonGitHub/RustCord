@@ -4,7 +4,7 @@
 //! its dialogs.
 
 use crate::app::RustCord;
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, pos2, vec2, Color32, Rect, Stroke};
 
 /// Discord's reaction tooltip line: ":tada: reacted by Ana, Ben, and 3
 /// others" (`others`: how many more than `names`), or "Super reacted by"
@@ -78,6 +78,53 @@ impl RustCord {
             ctx.data_mut(|d| d.remove::<bool>(upsell_id()));
         }
     }
+}
+
+/// How long a Super Reaction's burst plays, in seconds.
+pub const BURST: f64 = 1.3;
+/// The copies of the emoji that fly out of its chip.
+const COPIES: usize = 14;
+
+/// Where copy number `i` of a burst is `t` seconds in: (offset from the
+/// emoji, its size in points, how much it turned, how visible it is), or
+/// None before it starts and once it's gone.
+fn copy_at(i: usize, t: f32) -> Option<(egui::Vec2, f32, f32, f32)> {
+    // (The same few numbers each time: they only have to look thrown.)
+    let odd = |salt: f32| ((i as f32 * 12.9898 + salt).sin() * 43_758.547).rem_euclid(1.0);
+    let (start, length) = (0.12 * odd(1.0), 0.85 + 0.3 * odd(2.0));
+    let x = (t - start) / length;
+    if !(0.0..1.0).contains(&x) {
+        return None;
+    }
+    // All round, a little more upwards, and falling at the end.
+    let angle = std::f32::consts::TAU * (i as f32 + odd(3.0) * 0.7) / COPIES as f32;
+    let far = (46.0 + 44.0 * odd(4.0)) * (1.0 - (1.0 - x).powi(3));
+    let offset = vec2(angle.cos() * far, angle.sin() * far * 0.85 - 14.0 * x + 34.0 * x * x);
+    let size = (13.0 + 13.0 * odd(5.0)) * (x / 0.18).min(1.0);
+    let turn = (odd(6.0) - 0.5) * 2.4 * x;
+    Some((offset, size, turn, ((1.0 - x) / 0.35).min(1.0)))
+}
+
+/// A Super Reaction's burst over the chat, `t` seconds in: a ring in its
+/// colours and copies of its emoji (`picture`) flying out of `emoji`, the
+/// place it has on its chip. Cut to what shows of the chat.
+pub fn paint_burst(ui: &egui::Ui, emoji: Rect, picture: &str, colors: &[String], t: f32) {
+    let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::new("super_reaction_burst"));
+    let center = emoji.center();
+    // (Each burst its own: two chips of one message can play at once.)
+    let id = ui.id().with(("burst", center.x as i32, center.y as i32));
+    let mut over = egui::Ui::new(ui.ctx().clone(), layer, id, egui::UiBuilder::new().max_rect(ui.max_rect()));
+    over.set_clip_rect(ui.clip_rect());
+    let ring = (t / 0.5).min(1.0);
+    if ring < 1.0 {
+        let color = burst_look(colors).map_or(Color32::WHITE, |l| l.accent).gamma_multiply(0.8 * (1.0 - ring));
+        over.painter().circle_stroke(center, 12.0 + 34.0 * (1.0 - (1.0 - ring).powi(2)), Stroke::new(3.0_f32 * (1.0 - ring) + 0.5, color));
+    }
+    for (offset, size, turn, seen) in (0..COPIES).filter_map(|i| copy_at(i, t)) {
+        let place = Rect::from_center_size(pos2(center.x + offset.x, center.y + offset.y), vec2(size, size));
+        super::paint_contained(&over, place, egui::Image::new(picture).rotate(turn, vec2(0.5, 0.5)).tint(Color32::WHITE.gamma_multiply(seen)));
+    }
+    ui.ctx().request_repaint();
 }
 
 /// What a Super Reaction chip is painted with.
@@ -205,6 +252,18 @@ fn contrasted(mut fg: [f64; 3], ratio: f64) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_burst_flies_out_and_is_gone_in_time() {
+        let all = |t: f32| (0..COPIES).filter_map(|i| copy_at(i, t)).collect::<Vec<_>>();
+        assert!(all(BURST as f32).is_empty(), "nothing left when it stops being drawn");
+        let (early, late) = (all(0.2), all(0.7));
+        assert!(early.len() == COPIES && late.len() == COPIES);
+        let far = |list: &[(egui::Vec2, f32, f32, f32)]| list.iter().map(|c| c.0.length()).sum::<f32>();
+        assert!(far(&late) > far(&early) && late.iter().all(|c| c.0.length() < 110.0));
+        // To every side.
+        assert!(late.iter().any(|c| c.0.x > 20.0) && late.iter().any(|c| c.0.x < -20.0) && late.iter().any(|c| c.0.y < -20.0));
+    }
 
     #[test]
     fn a_vivid_emoji_gets_a_bright_accent_on_a_dark_fill() {

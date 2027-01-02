@@ -96,10 +96,20 @@ assert.deepEqual(first.windows, {
 });
 assert.deepEqual([names(first.linux), first.macos], [["User 4"], nobody]);
 
-// One number an hour counts.
-assert.equal(await tell(1, 20), 204);
-now += 3000;
-assert.equal((await seen()).windows.top[0].mb, 48.3);
+// A new record counts ten minutes after the last report. One that comes sooner is turned away, so
+// that RustCord sends it again. Any other number changes nothing for an hour.
+const reported = () => db.prepare("SELECT reported FROM ram WHERE name = 'User 1'").get().reported;
+assert.equal(await tell(1, 61), 204);
+assert.equal(reported(), at);
+assert.equal(await tell(1, 48.5), 204);
+assert.equal(reported(), now);
+now += 539;
+assert.equal(await tell(1, 20), 429);
+assert.equal(await tell(1, 20, 5), 429);
+assert.equal(await tell(1, 48.5), 204);
+assert.equal(reported(), now - 539);
+now += 62;
+assert.deepEqual((await seen()).windows.top.map((row) => [row.name, row.mb]), [["User 2", 48.3], ["User 1", 48.5], ["User 5", 48.9], ["User 3", 71]]);
 assert.equal(await tell(1, 30), 204);
 now += 601;
 assert.deepEqual(names((await seen()).windows), ["User 1", "User 2", "User 5", "User 3"]);
@@ -117,9 +127,24 @@ for (const mb of [300, 30, 30.04, 95.5]) {
   now += 601;
   assert.deepEqual(await record(1), [[[30, set]], []], String(mb));
 }
+// Two reports at the same moment, `other` coming in while `mb` is being kept: only that one counts.
+// The other doesn't undo it, and a record isn't lost that way.
+const during = async (mb, other) => {
+  const { prepare } = DB;
+  let through;
+  DB.prepare = (sql) => {
+    const made = prepare(sql);
+    if (!sql.startsWith("UPDATE ram SET mb")) return made;
+    DB.prepare = prepare;
+    return { bind: (...values) => ({ run: async () => ((through = await tell(1, other)), made.bind(...values).run()) }) };
+  };
+  return [await tell(1, mb), through];
+};
 now += 3601;
-// (Two reports at the same moment: the first one counts, and the other doesn't undo it.)
-assert.deepEqual(await Promise.all([tell(1, 29.9), tell(1, 88)]), [204, 204]);
+assert.deepEqual(await during(29.9, 88), [429, 204]);
+now += 3601;
+assert.deepEqual(await record(1), [[[30, set]], []]);
+assert.deepEqual(await during(88, 29.9), [204, 204]);
 now += 601;
 assert.deepEqual(await record(1), [[[29.9, now - 601]], []]);
 

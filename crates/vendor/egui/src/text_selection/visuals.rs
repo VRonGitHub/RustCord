@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{pos2, vec2, Galley, Painter, Rect, Ui, Visuals};
+use crate::{pos2, vec2, Color32, Galley, Painter, Pos2, Rect, Ui, Visuals};
 
 use super::CursorRange;
 
@@ -87,6 +87,27 @@ pub fn paint_text_selection(
                 vertex_indices: selection_triangles,
             });
         }
+    }
+}
+
+/// RustCord: underline the text an input method is still composing, as
+/// browsers do.
+pub fn paint_composed_text(
+    painter: &Painter,
+    galley_pos: Pos2,
+    galley: &Galley,
+    cursor_range: &CursorRange,
+    color: Color32,
+) {
+    let [min, max] = cursor_range.sorted_cursors();
+    let (min, max) = (min.rcursor, max.rcursor);
+    for (ri, row) in galley.rows.iter().enumerate().take(max.row + 1).skip(min.row) {
+        let from = if ri == min.row { row.x_offset(min.column) } else { row.rect.left() };
+        let to = if ri == max.row { row.x_offset(max.column) } else { row.rect.right() };
+        let baseline = row.glyphs.first().map_or(row.max_y(), |glyph| glyph.pos.y);
+        let y = painter.round_to_pixel(galley_pos.y + baseline + 2.0);
+        let line = Rect::from_min_max(pos2(from.min(to), y), pos2(from.max(to), y + 1.0));
+        painter.rect_filled(line.translate(vec2(galley_pos.x, 0.0)), 0.0, color);
     }
 }
 

@@ -23,7 +23,7 @@ use windows::Win32::System::Registry::{
     RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::RestartManager::{RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY, RM_PROCESS_INFO};
-use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+use windows::Win32::System::Threading::{OpenMutexW, OpenProcess, TerminateProcess, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_RoamingAppData, FOLDERID_UserProgramFiles, FileOpenDialog, IFileOpenDialog, IShellItem, IShellLinkW, SHChangeNotify, SHCreateItemFromParsingName,
     SHGetKnownFolderPath, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KF_FLAG_CREATE, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SIGDN_FILESYSPATH,
@@ -378,14 +378,47 @@ pub fn older(a: &str, b: &str) -> bool {
     order == Ordering::Less
 }
 
+/// What an installed file that is in use becomes when a new one takes its
+/// place, the first that is free. (An AI app keeps its RustCord open for as
+/// long as it runs itself, which can be for several updates.)
+pub const ASIDES: [&str; 8] = ["old", "old2", "old3", "old4", "old5", "old6", "old7", "old8"];
+
 /// The process ids of RustCord running from `dir` (other RustCords, such as
-/// a development build elsewhere, are none of the installer's business), as
-/// Windows' Restart Manager reports them: the programs using those files,
-/// the way installers find what they have to close before replacing them.
+/// a development build elsewhere, are none of the installer's business).
+/// Those an AI app started to reach RustCord (`rustcord --mcp`) aren't among
+/// them: they have no window, and their AI app needs them.
 pub fn running_from(dir: &Path) -> Vec<u32> {
+    let mut pids = using(dir);
+    pids.retain(|&pid| !is_bridge(pid));
+    pids
+}
+
+/// Ends also those AI apps started from `dir`: nothing may run from there
+/// any more.
+pub fn end_bridges(dir: &Path) {
+    end_processes(&using(dir).into_iter().filter(|&pid| is_bridge(pid)).collect::<Vec<_>>());
+}
+
+/// Whether this process is such a bridge: it holds a mutex that says so (see
+/// `is_bridge` in apps/rustcord/src/mcp/bridge.rs).
+fn is_bridge(pid: u32) -> bool {
+    let name = HSTRING::from(format!(r"Local\RustCordMcpBridge-{pid}"));
+    // SAFETY: a NUL-terminated name; the handle is closed after use.
+    unsafe {
+        let Ok(mutex) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) else { return false };
+        let _ = CloseHandle(mutex);
+        true
+    }
+}
+
+/// The programs that use RustCord's files in `dir`, as Windows' Restart
+/// Manager reports them, the way installers find what they have to close
+/// before replacing them.
+fn using(dir: &Path) -> Vec<u32> {
     // (One that was open during a silent update runs from the file that was
     // moved aside for it.)
-    let files: Vec<HSTRING> = [dir.join(EXE), dir.join(EXE).with_extension("old"), dir.join(EXE).with_extension("old2")].iter().filter(|f| f.exists()).map(|f| HSTRING::from(f.as_os_str())).collect();
+    let exe = dir.join(EXE);
+    let files: Vec<HSTRING> = std::iter::once(exe.clone()).chain(ASIDES.map(|aside| exe.with_extension(aside))).filter(|f| f.exists()).map(|f| HSTRING::from(f.as_os_str())).collect();
     if files.is_empty() {
         return Vec::new();
     }
@@ -714,11 +747,25 @@ mod tests {
         let system = known_folder(&windows::Win32::UI::Shell::FOLDERID_System).unwrap();
         std::fs::copy(system.join("PING.EXE"), dir.join(EXE)).unwrap();
         assert!(running_from(&dir).is_empty());
-        let mut child = std::process::Command::new(dir.join(EXE)).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let start = || std::process::Command::new(dir.join(EXE)).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut child = start();
+        // One that an AI app started, by the mark it holds.
+        let mut bridge = start();
+        // SAFETY: a NUL-terminated name; the handle is closed below.
+        let mark = unsafe { windows::Win32::System::Threading::CreateMutexW(None, false, &HSTRING::from(format!(r"Local\RustCordMcpBridge-{}", bridge.id()))).unwrap() };
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert_eq!(running_from(&dir), [child.id()]);
         assert!(close_running(&dir));
         assert!(child.try_wait().unwrap().is_some());
+        // It goes on through an update, whose file takes the place of its own...
+        assert!(bridge.try_wait().unwrap().is_none());
+        std::fs::rename(dir.join(EXE), dir.join(EXE).with_extension(ASIDES[3])).unwrap();
+        // ...and ends when RustCord is removed.
+        end_bridges(&dir);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(bridge.try_wait().unwrap().is_some());
+        // SAFETY: the handle from above.
+        let _ = unsafe { CloseHandle(mark) };
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

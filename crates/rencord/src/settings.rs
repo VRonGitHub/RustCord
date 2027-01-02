@@ -115,16 +115,11 @@ impl PluginSettings {
     }
 
     pub fn get(&self, key: &str) -> SettingValue {
-        self.values
-            .get(key)
-            .cloned()
-            .or_else(|| {
-                self.defs
-                    .iter()
-                    .find(|d| d.key == key)
-                    .map(|d| d.kind.default_value())
-            })
-            .unwrap_or(SettingValue::Bool(false))
+        self.find(key).unwrap_or(SettingValue::Bool(false))
+    }
+
+    fn find(&self, key: &str) -> Option<SettingValue> {
+        self.values.get(key).cloned().or_else(|| self.defs.iter().find(|d| d.key == key).map(|d| d.kind.default_value()))
     }
 
     pub fn bool(&self, key: &str) -> bool {
@@ -139,11 +134,13 @@ impl PluginSettings {
         }
     }
 
+    /// (Empty for a key that is neither saved nor declared.)
     pub fn text(&self, key: &str) -> String {
-        match self.get(key) {
-            SettingValue::Text(t) => t,
-            SettingValue::Number(n) => n.to_string(),
-            SettingValue::Bool(b) => b.to_string(),
+        match self.find(key) {
+            Some(SettingValue::Text(t)) => t,
+            Some(SettingValue::Number(n)) => n.to_string(),
+            Some(SettingValue::Bool(b)) => b.to_string(),
+            None => String::new(),
         }
     }
 

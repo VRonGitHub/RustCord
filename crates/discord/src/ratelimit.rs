@@ -9,6 +9,7 @@
 //! every per-route limit, yet looks like scraping to Discord's anti-spam,
 //! which suspends accounts for it.
 
+use crate::model::Id;
 use reqwest::header::HeaderMap;
 use reqwest::Method;
 use std::collections::HashMap;
@@ -244,19 +245,48 @@ impl Bucket {
 static HISTORY: LazyLock<Mutex<(Bucket, Bucket)>> =
     LazyLock::new(|| Mutex::new((Bucket::new(3.0, 0.5), Bucket::new(30.0, 0.1))));
 
-/// Wait for the turn of the next page of older messages; how long that was.
-pub async fn history_page() -> Duration {
+/// How long after something you sent a page of older messages goes out. One
+/// person was signed out on jumping to an old message right after sending one
+/// (2026-12-31). Nothing shows that the one led to the other, but a moment
+/// between them costs next to nothing.
+const AFTER_SENDING: Duration = Duration::from_secs(3);
+
+/// When you last sent a message.
+static SENT: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// The channels whose next page waits for its turn: since when, and until when.
+static WAITING: Mutex<Vec<(Id, Instant, Instant)>> = Mutex::new(Vec::new());
+
+/// A message of yours goes out.
+pub fn sent() {
+    *SENT.lock().unwrap() = Some(Instant::now());
+}
+
+/// Wait for the turn of `channel`'s next page of older messages; how long
+/// that was.
+pub async fn history_page(channel: Id) -> Duration {
+    let now = Instant::now();
     let delay = {
-        let now = Instant::now();
         let mut h = HISTORY.lock().unwrap();
         let (short, long) = &mut *h;
-        short.take(now).max(long.take(now))
+        let after_sending = SENT.lock().unwrap().map_or(Duration::ZERO, |sent| (sent + AFTER_SENDING).saturating_duration_since(now));
+        short.take(now).max(long.take(now)).max(after_sending)
     };
     if !delay.is_zero() {
         log::info!("history: next older page in {:.1}s", delay.as_secs_f64());
+        WAITING.lock().unwrap().push((channel, now, now + delay));
         tokio::time::sleep(delay).await;
+        WAITING.lock().unwrap().retain(|(c, since, _)| (*c, *since) != (channel, now));
     }
     delay
+}
+
+/// How long `channel`'s next page of older messages still waits for its turn,
+/// and how long it waits in all.
+pub fn history_wait(channel: Id) -> Option<(Duration, Duration)> {
+    let waiting = WAITING.lock().unwrap();
+    let (_, since, until) = waiting.iter().filter(|(c, ..)| *c == channel).max_by_key(|(.., until)| *until)?;
+    Some((until.saturating_duration_since(Instant::now()), *until - *since))
 }
 
 #[cfg(test)]
@@ -281,6 +311,19 @@ mod tests {
         assert_eq!(b.take(t0), Duration::from_secs(2));
         // The next caller queues behind the one already waiting.
         assert_eq!(b.take(t0), Duration::from_secs(4));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_page_waits_a_moment_after_a_message() {
+        sent();
+        let (channel, other) = (Id(7), Id(8));
+        let page = tokio::spawn(history_page(channel));
+        tokio::task::yield_now().await;
+        let (left, whole) = history_wait(channel).unwrap();
+        assert!(left <= whole && whole > Duration::from_secs(2) && whole <= AFTER_SENDING, "{whole:?}");
+        assert!(history_wait(other).is_none());
+        assert_eq!(page.await.unwrap(), whole);
+        assert!(history_wait(channel).is_none());
     }
 
     /// Discord's headers: `remaining` more requests, a new window in `reset_after` seconds.

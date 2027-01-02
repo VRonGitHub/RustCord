@@ -234,6 +234,15 @@ mod windows_crash {
     }
 }
 
+/// One of Windows' own programs, by its full path (`file` starts in Windows'
+/// folder). A name alone is looked for in RustCord's folder first, where any
+/// program of this user can put another one.
+#[cfg(windows)]
+pub fn windows_program(file: &str) -> std::path::PathBuf {
+    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    std::path::Path::new(&system).join(file)
+}
+
 /// Close other running RustCord windows (asked politely first, then forced).
 /// Skipped when `RUSTCORD_KEEP_OTHERS` is set (used for side-by-side testing).
 pub fn close_other_instances() {
@@ -256,23 +265,22 @@ pub fn close_other_instances() {
             }
         }
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let me = std::process::id().to_string();
+        // (The ones AI apps started have no window, and find the new RustCord
+        // by themselves.)
+        let bridges = crate::games::running("rustcord.exe").into_iter().filter(|pid| crate::mcp::bridge::is_bridge(*pid));
+        let stay: Vec<String> = bridges.chain([std::process::id()]).map(|pid| format!("PID ne {pid}")).collect();
         let run = |force: bool| {
             // Exactly this program: not its setup, uninstaller or anything
             // else whose name starts the same.
             let mut args = vec!["/FI", "IMAGENAME eq rustcord.exe"];
-            let pid_filter = format!("PID ne {me}");
-            args.push("/FI");
-            args.push(&pid_filter);
+            args.extend(stay.iter().flat_map(|pid| ["/FI", pid.as_str()]));
             if force {
                 args.push("/F");
             }
             // taskkill exits 0 even when nothing matched ("INFO: No tasks
             // running…"), so only a SUCCESS line means a window was asked to
             // close; otherwise there's nothing to wait for.
-            // Windows' own taskkill, by its full path (not whatever PATH finds).
-            let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            std::process::Command::new(std::path::Path::new(&system).join(r"System32\taskkill.exe"))
+            std::process::Command::new(windows_program(r"System32\taskkill.exe"))
                 .args(&args)
                 .creation_flags(CREATE_NO_WINDOW)
                 .stderr(std::process::Stdio::null())

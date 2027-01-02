@@ -815,11 +815,13 @@ impl Prepared {
             scroll_bar_visibility,
             scroll_bar_rect,
             content_ui,
-            viewport: _,
+            viewport,
             scrolling_enabled,
             stick_to_end,
             animated,
         } = self;
+        // (RustCord: see where this is used.)
+        let mut at_once = Vec2b::FALSE;
 
         let content_size = content_ui.min_size();
 
@@ -879,8 +881,11 @@ impl Prepared {
                 if delta != 0.0 {
                     let target_offset = state.offset[d] + delta;
 
-                    if !animated {
+                    // (RustCord: without an animation it is there at once, not two frames later.)
+                    if !animated || animation.duration.max <= 0.0 {
                         state.offset[d] = target_offset;
+                        state.offset_target[d] = None;
+                        at_once[d] = true;
                     } else if let Some(animation) = &mut state.offset_target[d] {
                         // For instance: the user is continuously calling `ui.scroll_to_cursor`,
                         // so we don't want to reset the animation, but perhaps update the target:
@@ -1244,6 +1249,22 @@ impl Prepared {
         let available_offset = content_size - inner_rect.size();
         state.offset = state.offset.min(available_offset);
         state.offset = state.offset.max(Vec2::ZERO);
+
+        // RustCord: the contents were laid out where they were scrolled to in the frame before.
+        // When they have to be elsewhere without anybody scrolling (at their end, which has moved;
+        // no further than their end, as there is less of them; where the program wants them at
+        // once), this frame would show them in the wrong place, and the next one would make them
+        // jump: it is laid out again before it is shown instead.
+        let half_a_pixel = 0.5 / ui.ctx().pixels_per_point();
+        let misplaced = (0..2).any(|d| {
+            let at_end = stick_to_end[d] && state.scroll_stuck_to_end[d];
+            let too_far = viewport.min[d] > available_offset[d].at_least(0.0) + half_a_pixel;
+            let moved = (state.offset[d] - viewport.min[d]).abs() > half_a_pixel;
+            scroll_enabled[d] && (too_far || moved && (at_end || at_once[d]))
+        });
+        if misplaced && !ui.is_sizing_pass() {
+            ui.ctx().request_discard("scrolled contents belong elsewhere");
+        }
 
         // Is scroll handle at end of content, or is there no scrollbar
         // yet (not enough content), but sticking is requested? If so, enter sticky mode.

@@ -8,19 +8,24 @@
 //! nameplate and name style to `PATCH /users/@me` (a server's to
 //! `PATCH /guilds/{id}/members/@me`); pronouns, bio, banner, theme and profile
 //! effect to `PATCH /users/@me/profile` (`/guilds/{id}/profile/@me`); then a
-//! new server tag to `PUT /users/@me/clan`.
+//! new server tag to `PUT /users/@me/clan`. The ready-made themes, the bio
+//! templates and the saved profiles are in [`super::profile_library`].
 
+use super::profile_library::{Colours, FillIn, Library, ThemeBy};
 use crate::app::RustCord;
 use crate::style::{icon, icon_font, overlay, rgb, Theme};
 use discord::model::{AvatarDecoration, Collectibles, DisplayNameStyle, Id, Nameplate, PrimaryGuild, ProfileCollectible, ProfileEffectRef, ProfileMeta, User, UserProfile};
 use eframe::egui::{self, color_picker, pos2, vec2, Align2, Color32, FontId, Frame, Key, Margin, Order, Rect, RichText, Sense, Stroke, Ui};
+use rencord::plugins::fake_profile_themes as hidden;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// A change to something that can also be taken away: `None` leaves it as it
 /// is, `Some(None)` removes it.
-type Change<T> = Option<Option<T>>;
+pub(super) type Change<T> = Option<Option<T>>;
 
 /// Discord's collectible item types (`items[].type` of a purchase).
 const DECORATION: u64 = 0;
@@ -34,7 +39,7 @@ const OWNED_PATH: &str = "/users/@me/collectibles-purchases?variants_return_styl
 const TAG_STEP: &str = "set_server_tag";
 
 /// Discord's blurple, a theme or name colour's starting point.
-const BRAND: u32 = 0x5865F2;
+pub(super) const BRAND: u32 = 0x5865F2;
 
 /// The main profile's bio placeholders: Discord shows one of them, picked
 /// at random.
@@ -71,7 +76,8 @@ impl PartialEq for Picture {
 
 /// A collectible worn on the profile: an avatar decoration, profile effect
 /// or nameplate.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Cosmetic {
     sku: Id,
     asset: String,
@@ -103,22 +109,53 @@ pub struct Draft {
     pub name: String,
     pub pronouns: String,
     pub bio: String,
-    theme: Option<[u32; 2]>,
-    style: Option<DisplayNameStyle>,
+    pub(super) theme: Option<Colours>,
+    pub(super) style: Option<DisplayNameStyle>,
     avatar: Change<Picture>,
     banner: Change<Picture>,
-    decoration: Option<Cosmetic>,
-    effect: Option<Cosmetic>,
-    nameplate: Option<Cosmetic>,
+    pub(super) decoration: Option<Cosmetic>,
+    pub(super) effect: Option<Cosmetic>,
+    pub(super) nameplate: Option<Cosmetic>,
     /// The server whose tag you wear.
-    tag: Option<Id>,
+    pub(super) tag: Option<Id>,
+}
+
+impl Draft {
+    /// The avatar (0) or banner (1) chosen here: its `data:` URI.
+    pub(super) fn picture(&self, which: usize) -> Change<&str> {
+        let picture = if which == 0 { &self.avatar } else { &self.banner };
+        picture.as_ref().map(|p| p.as_ref().map(|p| &*p.data))
+    }
+
+    pub(super) fn set_picture(&mut self, which: usize, change: Change<Picture>) {
+        *if which == 0 { &mut self.avatar } else { &mut self.banner } = change;
+    }
+
+    /// Takes over what a saved profile has to say.
+    pub(super) fn fill_in(&mut self, new: FillIn) {
+        fn take<T>(into: &mut T, new: Option<T>) {
+            if let Some(new) = new {
+                *into = new;
+            }
+        }
+        take(&mut self.pronouns, new.pronouns);
+        take(&mut self.name, new.name);
+        take(&mut self.bio, new.bio);
+        take(&mut self.theme, new.theme);
+        take(&mut self.style, new.style);
+        take(&mut self.decoration, new.decoration);
+        take(&mut self.effect, new.effect);
+        take(&mut self.nameplate, new.nameplate);
+        take(&mut self.tag, new.tag);
+    }
 }
 
 /// The card as it will look once the draft is saved, built again only when
 /// the draft changes.
 struct Preview {
-    /// The draft it shows.
+    /// The draft it shows, and the theme tried on over it.
     draft: Draft,
+    tried: Option<Colours>,
     profile: UserProfile,
     banner: Option<String>,
     avatar: String,
@@ -138,6 +175,9 @@ enum Tile {
     Theme,
     Banner,
     Effect,
+    /// (No tiles: the bio's "Templates" and "Saved Profiles".)
+    Bio,
+    Saved,
 }
 
 /// One request of a save.
@@ -164,7 +204,7 @@ pub struct ProfileEditor {
     /// The server whose profile is being edited (`None`: Main Profile).
     pub guild: Option<Id>,
     /// Whose draft this is: (you, server), once its profile has arrived.
-    key: Option<(Id, Option<Id>)>,
+    pub(super) key: Option<(Id, Option<Id>)>,
     pub draft: Draft,
     original: Draft,
     preview: Option<Preview>,
@@ -186,6 +226,7 @@ pub struct ProfileEditor {
     steps: VecDeque<Step>,
     sending: Option<Step>,
     failed: bool,
+    pub(super) library: Library,
 }
 
 impl ProfileEditor {
@@ -199,6 +240,23 @@ impl ProfileEditor {
         self.picker = None;
         self.crop = None;
         self.owned = None;
+        self.library.popup_closed();
+    }
+
+    /// Whether a profile being saved waits for the picture at `url`.
+    pub fn saving_waits_for(&self, url: &str) -> bool {
+        self.library.waits_for(url)
+    }
+
+    /// The colours the card wears by itself (not one tried on).
+    pub(super) fn worn_theme(&self) -> Option<Colours> {
+        let p = self.preview.as_ref().filter(|p| p.tried.is_none())?;
+        p.profile.theme_colors().map(|(a, b)| [a, b])
+    }
+
+    /// The addresses of the avatar and the banner on the card.
+    pub(super) fn shown_pictures(&self) -> (Option<String>, Option<String>) {
+        self.preview.as_ref().map_or((None, None), |p| (Some(p.avatar.clone()), p.banner.clone()))
     }
 
     /// Whether a save is waiting for the answer to `tag`.
@@ -226,10 +284,24 @@ pub fn bio_id() -> egui::Id {
 
 pub const BIO_LIMIT: usize = 190;
 
+/// How wide the library's popups are, and the one of what you own.
+const LIBRARY_W: f32 = 328.0;
+/// From the tiles to the card.
+const CARD_GAP: f32 = 24.0;
+
+/// What a bio carries unseen (Rencord's FakeProfileThemes).
+#[derive(Clone, Copy, Debug, Default)]
+struct InBio {
+    /// The colours hidden in it now.
+    colours: Option<Colours>,
+    /// The theme goes there, not to Discord.
+    theme: bool,
+}
+
 /// The requests that save what differs between `was` and `now`, in the order
 /// Discord web sends them. `worn` is what the profile wears now: an effect is
 /// saved as the whole list with the new effect in place of the old.
-fn save_steps(guild: Option<Id>, was: &Draft, now: &Draft, worn: &[ProfileCollectible]) -> VecDeque<Step> {
+fn save_steps(guild: Option<Id>, was: &Draft, now: &Draft, worn: &[ProfileCollectible], in_bio: InBio) -> VecDeque<Step> {
     let (mut user, mut profile) = (Map::new(), Map::new());
     let sku = |c: &Option<Cosmetic>| json!(c.as_ref().map(|c| c.sku.to_string()));
     // (Names and bios are sent trimmed, as Discord's boxes keep them.)
@@ -254,13 +326,16 @@ fn save_steps(guild: Option<Id>, was: &Draft, now: &Draft, worn: &[ProfileCollec
     if let Some(p) = &now.banner {
         profile.insert("banner".into(), json!(p.as_ref().map(|p| &*p.data)));
     }
-    if now.bio.trim() != was.bio.trim() {
-        profile.insert("bio".into(), json!(now.bio.trim()));
+    // (Colours hidden in a bio stay in it, whatever its text becomes.)
+    let bio = |text: &str, colours: Option<Colours>| text.trim().to_string() + &colours.map(hidden::hide).unwrap_or_default();
+    let new_bio = bio(&now.bio, if in_bio.theme { now.theme } else { in_bio.colours });
+    if new_bio != bio(&was.bio, in_bio.colours) {
+        profile.insert("bio".into(), json!(new_bio));
     }
     if now.pronouns != was.pronouns {
         profile.insert("pronouns".into(), json!(now.pronouns));
     }
-    if now.theme != was.theme {
+    if now.theme != was.theme && !in_bio.theme {
         // (A server's theme goes back to your main one as [null, null].)
         let colours = match (now.theme, guild) {
             (Some(c), _) => json!(c),
@@ -312,7 +387,7 @@ fn owned(purchases: &Value, now: chrono::DateTime<chrono::Utc>) -> Vec<Owned> {
             let string = |key: &str| item[key].as_str().filter(|s| !s.is_empty()).map(str::to_string);
             let cosmetic = Cosmetic { sku, asset: string("asset").unwrap_or_default(), palette: string("palette") };
             let (picture, plate) = match kind {
-                DECORATION => (super::decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
+                DECORATION => (super::any_decoration_uri(&User { avatar_decoration_data: Some(AvatarDecoration { asset: cosmetic.asset.clone(), sku_id: Some(sku) }), ..Default::default() }, false), None),
                 EFFECT => (string("thumbnailPreviewSrc"), None),
                 NAMEPLATE => (None, Some(wearing(&cosmetic))),
                 _ => (None, None),
@@ -351,7 +426,7 @@ fn current(me: &User, nick: Option<String>, profile: &UserProfile, guild: Option
             None => me.global_name.clone().unwrap_or_default(),
         },
         pronouns: meta.and_then(|m| m.pronouns.clone()).unwrap_or_default(),
-        bio: meta.and_then(|m| m.bio.clone()).unwrap_or_default(),
+        bio: meta.and_then(|m| m.bio.as_deref()).map(hidden::strip).unwrap_or_default(),
         theme: meta.and_then(|m| m.theme_colors.as_deref()).and_then(|c| Some([*c.first()?, *c.get(1)?])),
         style: match guild {
             Some(_) => member.and_then(|m| m.display_name_styles.clone()),
@@ -447,19 +522,22 @@ fn product_thumbnail(product: &Value) -> Option<String> {
 }
 
 pub(super) fn pick_picture(aspect: f32) -> Option<super::crop::Crop> {
-    // (A test window has its file named, `RUSTCORD_DEV_FILE`: nobody sees a dialog there.)
-    let path = match crate::diagnostics::dev_var_os("RUSTCORD_DEV_FILE") {
-        Some(file) => file.into(),
-        None => crate::file_dialog::new().add_filter(crate::i18n::tr("Images"), &["png", "jpg", "jpeg", "gif", "webp"]).pick_file()?,
-    };
+    let path = crate::file_dialog::pick(crate::file_dialog::new().add_filter(crate::i18n::tr("Images"), &["png", "jpg", "jpeg", "gif", "webp"]))?;
     Some(super::crop::Crop::new(std::fs::read(path).ok()?.into(), aspect))
 }
 
 pub(super) fn preview_picture(ctx: &egui::Context, upload: super::crop::Upload) -> Picture {
-    let uri = format!("bytes://profile-draft/{}", ctx.cumulative_pass_nr());
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let uri = format!("bytes://profile-draft/{}", COUNT.fetch_add(1, Ordering::Relaxed));
     let animated = upload.bytes.starts_with(b"GIF8");
     ctx.include_bytes(uri.clone(), egui::load::Bytes::Shared(upload.bytes));
     Picture { data: upload.data_uri.into(), uri, animated }
+}
+
+/// Where a wide popup starts to end 8 px before the card, whose left edge is
+/// at `card`.
+fn beside_card(card: f32) -> f32 {
+    card - 8.0 - (LIBRARY_W + 18.0)
 }
 
 /// A tile's heading, with Discord's Nitro mark on the ones that need it.
@@ -492,11 +570,11 @@ fn plus(ui: &Ui, t: &Theme, at: egui::Pos2) {
     ui.painter().text(at, Align2::CENTER_CENTER, icon::ADD, icon_font(12.0), t.bg_primary);
 }
 
-fn number(c: Color32) -> u32 {
+pub(super) fn number(c: Color32) -> u32 {
     (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32
 }
 
-fn colour_picker(ui: &mut Ui, t: &Theme, label: &str, value: &mut u32) -> bool {
+pub(super) fn colour_picker(ui: &mut Ui, t: &Theme, label: &str, value: &mut u32) -> bool {
     ui.label(RichText::new(crate::i18n::tr(label)).size(12.0).color(t.header_secondary));
     let mut colour = rgb(*value);
     let changed = color_picker::color_picker_color32(ui, &mut colour, color_picker::Alpha::Opaque);
@@ -536,13 +614,14 @@ impl RustCord {
     /// Start the page over as `fresh`, letting go of the pictures it had.
     fn reset_profile_editor(&mut self, fresh: ProfileEditor) {
         let old = std::mem::replace(&mut self.profile_editor, fresh);
+        self.profile_editor.library = old.library;
         for uri in old.pictures {
             self.ctx.forget_image(&uri);
         }
     }
 
     /// Lets go of the pictures neither the draft nor the saved profile shows.
-    fn forget_unused_pictures(&mut self) {
+    pub(super) fn forget_unused_pictures(&mut self) {
         let e = &mut self.profile_editor;
         let shown = |uri: &str| [&e.draft.avatar, &e.draft.banner, &e.original.avatar, &e.original.banner].iter().any(|c| matches!(c, Some(Some(p)) if p.uri == uri));
         let ctx = &self.ctx;
@@ -557,7 +636,7 @@ impl RustCord {
 
     /// Nitro itself, which banners, themes, name styles, moving pictures and
     /// server profiles need (not Nitro Basic).
-    pub(super) fn full_nitro(&self) -> bool {
+    pub(crate) fn full_nitro(&self) -> bool {
         self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2)
     }
 
@@ -628,7 +707,7 @@ impl RustCord {
                 self.forget_unused_pictures();
             }
         }
-        if self.profile_editor.preview.as_ref().is_none_or(|p| p.draft != self.profile_editor.draft) {
+        if self.profile_editor.preview.as_ref().is_none_or(|p| p.draft != self.profile_editor.draft || p.tried != self.profile_editor.library.tried) {
             self.build_preview(key);
         }
         let Some(mut shown) = self.profile_editor.preview.take() else { return };
@@ -639,8 +718,7 @@ impl RustCord {
         }
 
         const SIDE: f32 = 232.0;
-        const GAP: f32 = 24.0;
-        let card_w = (ui.available_width() - SIDE - GAP).clamp(300.0, 400.0);
+        let card_w = (ui.available_width() - SIDE - CARD_GAP).clamp(300.0, 400.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let switched = ui
@@ -651,7 +729,7 @@ impl RustCord {
                 .inner;
             // (Not once the dropdown has moved on to another profile.)
             if !switched {
-                ui.add_space(GAP);
+                ui.add_space(CARD_GAP);
                 ui.vertical(|ui| {
                     ui.set_width(card_w);
                     self.profile_editor_card(ui, card_w, &mut shown.profile, shown.banner.as_deref(), &shown.avatar);
@@ -672,6 +750,7 @@ impl RustCord {
                 self.start_profile_save(key);
             }
         }
+        self.library_tick();
         self.profile_picker_ui(ui.ctx(), t);
     }
 
@@ -686,9 +765,11 @@ impl RustCord {
     fn build_preview(&mut self, (me, guild): (Id, Option<Id>)) {
         let (Some(user), Some(Ok(profile))) = (self.store.me.as_ref(), self.profiles.get(&(me, guild))) else { return };
         let draft = self.profile_editor.draft.clone();
+        let tried = self.profile_editor.library.tried;
         let tag = draft.tag.map(|g| self.primary_guild_of(g));
-        let (profile, banner, avatar) = preview(user, profile, guild, &draft, tag);
-        let decoration = super::decoration_uri(&profile.user, false);
+        let shown = Draft { theme: tried.or(draft.theme), ..draft.clone() };
+        let (profile, banner, avatar) = preview(user, profile, guild, &shown, tag);
+        let decoration = super::any_decoration_uri(&profile.user, false);
         // An effect you own has its thumbnail at hand; another waits for its product.
         let effect = draft.effect.as_ref().map(|c| c.sku);
         let owned = effect.and_then(|sku| match &self.profile_editor.owned {
@@ -700,14 +781,20 @@ impl RustCord {
             (None, Some(sku)) => (None, Some(format!("effect:{sku}"))),
             (None, None) => (None, None),
         };
-        self.profile_editor.preview = Some(Preview { draft, profile, banner, avatar, decoration, effect_thumbnail, effect_product });
+        self.profile_editor.preview = Some(Preview { draft, tried, profile, banner, avatar, decoration, effect_thumbnail, effect_product });
     }
 
     /// Save: the requests go one after the other, as Discord web sends them.
     fn start_profile_save(&mut self, key: (Id, Option<Id>)) {
         let worn = self.profiles.get(&key).and_then(|r| r.as_ref().ok()).and_then(|p| if key.1.is_some() { p.guild_member_profile.as_ref() } else { p.user_profile.as_ref() }).and_then(|m| m.collectibles.clone()).unwrap_or_default();
+        let in_bio = InBio { colours: self.hidden_in_bio(), theme: self.theme_by() == ThemeBy::Bio };
+        let limit = self.bio_limit();
+        if self.profile_editor.draft.bio.trim().chars().count() > limit {
+            self.toast(crate::i18n::trf("With colors hidden in it, your bio can have {n} characters.", &[("n", &limit)]), true);
+            return;
+        }
         let e = &mut self.profile_editor;
-        e.steps = save_steps(key.1, &e.original, &e.draft, &worn);
+        e.steps = save_steps(key.1, &e.original, &e.draft, &worn, in_bio);
         e.failed = false;
         self.send_next_profile_step();
     }
@@ -746,6 +833,9 @@ impl RustCord {
             // (The clan's answer isn't a whole user: `set_server_tag` has
             // already shown the new tag.)
             Ok(v) if tag != TAG_STEP => {
+                if let Some(Step::Patch { body, .. }) = self.profile_editor.sending.clone() {
+                    self.saved_pictures_named(&body, &v);
+                }
                 if let Ok(u) = serde_json::from_value::<User>(v) {
                     if !u.username.is_empty() && self.store.me_id() == Some(u.id) {
                         self.store.me = Some(u);
@@ -786,6 +876,11 @@ impl RustCord {
         }
 
         let mut open: Option<(Tile, egui::Pos2)> = None;
+        ui.add_space(8.0);
+        let saved = super::button::Button::secondary("Saved Profiles").size(super::button::Size::Sm).width(ui.available_width()).show(ui, t);
+        if saved.clicked() {
+            open = Some((Tile::Saved, saved.rect.left_bottom()));
+        }
         let half = vec2((ui.available_width() - 8.0) / 2.0, 100.0);
         let user = &shown.profile.user;
         let server = guild.is_some();
@@ -870,13 +965,18 @@ impl RustCord {
             }
         });
 
-        if let Some((which, at)) = open {
+        if let Some((which, mut at)) = open {
             // As in Discord: a server's profile needs Nitro throughout; your
-            // main one for the name style, theme and banner.
-            let needs_nitro = server || matches!(which, Tile::NameStyle | Tile::Theme | Tile::Banner);
+            // main one for the name style, theme and banner. (The theme's
+            // popup says so itself, and what else there is.)
+            let needs_nitro = which != Tile::Saved && (server || matches!(which, Tile::NameStyle | Tile::Banner));
             if needs_nitro && !self.full_nitro() {
                 self.toast(crate::i18n::tr("You need Nitro to change this."), true);
             } else {
+                // (Themes are tried on the card: it stays in sight.)
+                if which == Tile::Theme {
+                    at.x = at.x.min(beside_card(ui.max_rect().right() + CARD_GAP));
+                }
                 self.profile_editor.picker = Some((which, at + vec2(0.0, 4.0), ui.ctx().cumulative_pass_nr()));
             }
         }
@@ -886,8 +986,7 @@ impl RustCord {
     /// The popup of the tile that was clicked.
     fn profile_picker_ui(&mut self, ctx: &egui::Context, t: &Theme) {
         if let Some(upload) = super::crop::Crop::show(&mut self.profile_editor.crop, ctx, t) {
-            let picture = preview_picture(ctx, upload);
-            self.profile_editor.pictures.push(picture.uri.clone());
+            let picture = self.draft_picture(upload);
             if picture.animated && !self.full_nitro() {
                 self.toast(crate::i18n::tr("You need Nitro to change this."), true);
             } else {
@@ -907,21 +1006,43 @@ impl RustCord {
             }
         }
         let mut done = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-        let area = egui::Area::new(egui::Id::new("profile_editor_picker")).order(Order::Tooltip).fixed_pos(at).constrain(true).show(ctx, |ui| {
+        let first = ctx.cumulative_pass_nr() <= opened + 1;
+        let wide = collectible || matches!(which, Tile::Theme | Tile::Bio | Tile::Saved);
+        let area = egui::Area::new(egui::Id::new("profile_editor_picker")).order(Order::Tooltip).fixed_pos(at).constrain_to(ctx.screen_rect().shrink(8.0)).show(ctx, |ui| {
             Frame::none().fill(t.bg_floating).rounding(8.0).stroke(Stroke::new(1.0_f32, t.border_subtle)).inner_margin(Margin::same(8.0)).show(ui, |ui| {
-                ui.set_width(if collectible { 328.0 } else { 232.0 });
+                ui.set_width(if wide { LIBRARY_W } else { 232.0 });
                 match which {
                     Tile::Avatar | Tile::Banner => done |= self.picture_menu(ui, t, which),
                     Tile::Theme => self.theme_menu(ui, t),
                     Tile::NameStyle => self.name_style_menu(ui, t),
                     Tile::Decoration | Tile::Effect | Tile::Nameplate => done |= self.cosmetic_menu(ui, t, which),
+                    Tile::Bio => self.bio_menu(ui, t),
+                    Tile::Saved => done |= self.saved_menu(ui, t, first),
                 }
             });
         });
         let outside = ctx.cumulative_pass_nr() > opened + 1 && super::pressed_outside(ctx, area.response.rect);
         if done || outside {
             self.profile_editor.picker = None;
+            self.profile_editor.library.popup_closed();
         }
+    }
+
+    /// Opens the bio templates beside the card, whose left edge is at `at`.
+    pub(super) fn open_bio_templates(&mut self, at: egui::Pos2) {
+        let pass = self.ctx.cumulative_pass_nr();
+        self.profile_editor.picker = Some((Tile::Bio, pos2(beside_card(at.x), at.y - 160.0), pass));
+    }
+
+    /// A picture for the draft, with its colours for the themes made of them.
+    pub(super) fn draft_picture(&mut self, upload: super::crop::Upload) -> Picture {
+        let colours = crate::net_images::decode_upright(&upload.bytes).ok().map(|im| im.thumbnail(128, 128).into_rgba8());
+        let picture = preview_picture(&self.ctx, upload);
+        if let Some(im) = colours {
+            crate::palette::remember(&picture.uri, crate::palette::pair(im.as_raw(), im.width() as usize, im.height() as usize));
+        }
+        self.profile_editor.pictures.push(picture.uri.clone());
+        picture
     }
 
     /// "Change Avatar" and, when there's one, "Remove Avatar" (on a server,
@@ -968,23 +1089,6 @@ impl RustCord {
             (true, Some(_)) => p.guild_member.as_ref().is_some_and(|m| m.avatar.is_some()),
             (false, None) => p.banner_url().is_some(),
             (false, Some(_)) => p.guild_member_profile.as_ref().is_some_and(|m| m.banner.is_some()),
-        }
-    }
-
-    fn theme_menu(&mut self, ui: &mut Ui, t: &Theme) {
-        // (Starting from the colours the card shows, your main ones on a server.)
-        let shown = self.profile_editor.preview.as_ref().and_then(|p| p.profile.theme_colors());
-        let server = self.profile_editor.guild.is_some();
-        let d = &mut self.profile_editor.draft;
-        let mut colours = d.theme.or(shown.map(|(a, b)| [a, b])).unwrap_or([BRAND, BRAND]);
-        let primary = colour_picker(ui, t, "Primary", &mut colours[0]);
-        let accent = colour_picker(ui, t, "Accent", &mut colours[1]);
-        if primary || accent {
-            d.theme = Some(colours);
-        }
-        // Discord offers going back to the main profile's theme on a server only.
-        if server && d.theme.is_some() && super::settings::secondary_button(ui, t, "Reset Theme").clicked() {
-            d.theme = None;
         }
     }
 
@@ -1115,10 +1219,10 @@ mod tests {
     #[test]
     fn nothing_changed_sends_nothing() {
         let was = Draft { name: "Crab".into(), bio: "hi".into(), ..Default::default() };
-        assert!(save_steps(None, &was, &was.clone(), &[]).is_empty());
+        assert!(save_steps(None, &was, &was.clone(), &[], InBio::default()).is_empty());
         // (Spaces Discord's boxes trim away change nothing either.)
         let spaced = Draft { name: "Crab ".into(), bio: " hi".into(), ..was.clone() };
-        assert!(save_steps(None, &was, &spaced, &[]).is_empty());
+        assert!(save_steps(None, &was, &spaced, &[], InBio::default()).is_empty());
     }
 
     #[test]
@@ -1137,7 +1241,7 @@ mod tests {
             ..was.clone()
         };
         let worn = [ProfileCollectible { sku_id: Id(7), kind: 1 }, ProfileCollectible { sku_id: Id(30), kind: 3 }];
-        let sent: Vec<Step> = save_steps(None, &was, &now, &worn).into();
+        let sent: Vec<Step> = save_steps(None, &was, &now, &worn, InBio::default()).into();
         assert_eq!(sent.len(), 2);
         assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/users/@me".into(), body: json!({ "global_name": "", "avatar": "data:image/png;base64,AA==", "avatar_decoration_sku_id": "10", "nameplate_sku_id": null }) });
         // The frame stays; the new effect takes the old one's place.
@@ -1148,7 +1252,7 @@ mod tests {
     fn a_server_profile_uses_the_servers_endpoints() {
         let was = Draft { theme: Some([1, 2]), ..Default::default() };
         let now = Draft { name: "Nick".into(), pronouns: "they/them".into(), nameplate: Some(cosmetic(4)), theme: None, ..Default::default() };
-        let sent: Vec<Step> = save_steps(Some(Id(5)), &was, &now, &[]).into();
+        let sent: Vec<Step> = save_steps(Some(Id(5)), &was, &now, &[], InBio::default()).into();
         assert_eq!(sent[0], Step::Patch { tag: "pe:user", path: "/guilds/5/members/@me".into(), body: json!({ "nick": "Nick" }) });
         // (Back to the main profile's theme.)
         assert_eq!(sent[1], Step::Patch { tag: "pe:profile", path: "/guilds/5/profile/@me".into(), body: json!({ "pronouns": "they/them", "theme_colors": [null, null] }) });
@@ -1157,17 +1261,17 @@ mod tests {
     #[test]
     fn a_cleared_nickname_is_sent_empty() {
         let was = Draft { name: "Nick".into(), ..Default::default() };
-        let sent: Vec<Step> = save_steps(Some(Id(5)), &was, &Draft::default(), &[]).into();
+        let sent: Vec<Step> = save_steps(Some(Id(5)), &was, &Draft::default(), &[], InBio::default()).into();
         assert_eq!(body(&sent[0]), &json!({ "nick": "" }));
     }
 
     #[test]
     fn a_name_style_is_sent_whole_and_cleared_whole() {
         let styled = Draft { style: Some(DisplayNameStyle { font_id: 3, effect_id: 2, colors: vec![1, 2] }), ..Default::default() };
-        let sent: Vec<Step> = save_steps(None, &Draft::default(), &styled, &[]).into();
+        let sent: Vec<Step> = save_steps(None, &Draft::default(), &styled, &[], InBio::default()).into();
         assert_eq!(sent.len(), 1);
         assert_eq!(body(&sent[0]), &json!({ "display_name_font_id": 3, "display_name_effect_id": 2, "display_name_colors": [1, 2] }));
-        let cleared: Vec<Step> = save_steps(None, &styled, &Draft::default(), &[]).into();
+        let cleared: Vec<Step> = save_steps(None, &styled, &Draft::default(), &[], InBio::default()).into();
         assert_eq!(body(&cleared[0]), &json!({ "display_name_font_id": null, "display_name_effect_id": null, "display_name_colors": null }));
     }
 
@@ -1175,7 +1279,7 @@ mod tests {
     fn a_new_server_tag_is_saved_last() {
         let was = Draft { tag: Some(Id(3)), ..Default::default() };
         let now = Draft { bio: "x".into(), tag: None, ..Default::default() };
-        let sent: Vec<Step> = save_steps(None, &was, &now, &[]).into();
+        let sent: Vec<Step> = save_steps(None, &was, &now, &[], InBio::default()).into();
         assert_eq!(sent.last(), Some(&Step::Tag(None)));
         assert_eq!(server_tag_body(None), json!({ "identity_guild_id": null, "identity_enabled": false }));
         assert_eq!(server_tag_body(Some(Id(3))), json!({ "identity_guild_id": "3", "identity_enabled": true }));
@@ -1195,6 +1299,27 @@ mod tests {
         assert_eq!(got[1].picture.as_deref(), Some("https://x/t.png"));
         assert_eq!(got[2].name, "Red");
         assert!(got[2].plate.as_ref().is_some_and(|u| u.nameplate_url().is_some()));
+    }
+
+    #[test]
+    fn colours_hidden_in_a_bio_stay_there() {
+        let was = Draft { bio: "hi".into(), ..Default::default() };
+        let kept = InBio { colours: Some([1, 2]), theme: false };
+        assert!(save_steps(None, &was, &was.clone(), &[], kept).is_empty());
+        let now = Draft { bio: "hello".into(), theme: Some([3, 4]), ..Default::default() };
+        let sent: Vec<Step> = save_steps(None, &was, &now, &[], kept).into();
+        assert_eq!(body(&sent[0]), &json!({ "bio": format!("hello{}", hidden::hide([1, 2])), "theme_colors": [3, 4] }));
+    }
+
+    #[test]
+    fn without_nitro_the_theme_goes_into_the_bio() {
+        let was = Draft { bio: "hi".into(), ..Default::default() };
+        let now = Draft { theme: Some([3, 4]), ..was.clone() };
+        let sent: Vec<Step> = save_steps(None, &was, &now, &[], InBio { colours: None, theme: true }).into();
+        assert_eq!(body(&sent[0]), &json!({ "bio": format!("hi{}", hidden::hide([3, 4])) }));
+        // Taken away again, the bio is only its text.
+        let sent: Vec<Step> = save_steps(None, &now, &was, &[], InBio { colours: Some([3, 4]), theme: true }).into();
+        assert_eq!(body(&sent[0]), &json!({ "bio": "hi" }));
     }
 
     #[test]

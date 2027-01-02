@@ -800,9 +800,7 @@ fn component_has_media_url(comps: &[Component], url: &str) -> bool {
     comps.iter().any(|c| {
         c.media.as_ref().is_some_and(matches)
             || c.items.iter().any(|i| matches(&i.media))
-            || c.accessory.as_deref().is_some_and(|a| component_has_media_url(std::slice::from_ref(a), url))
-            || c.component.as_deref().is_some_and(|child| component_has_media_url(std::slice::from_ref(child), url))
-            || component_has_media_url(&c.components, url)
+            || c.children().chain(c.component.as_deref()).any(|child| component_has_media_url(std::slice::from_ref(child), url))
     })
 }
 

@@ -29,8 +29,8 @@ Every adapted file keeps an attribution header naming its source. Linux screen s
 | `src/video_decode_windows.rs` | `crates/platform/src/video/live_windows.rs`, `crates/platform/src/video/media_foundation.rs` (`dxgi_manager`, `Runtime`) | RustCord's Media Foundation H.264 decoder for watched streams: low-latency mode and worker threads, DXVA through a Direct3D 11 device with a reused staging texture for read-back (Media Foundation's own read-back as fallback), output buffers reused, borrowed NV12 planes instead of copies |
 | `src/video.rs` | `crates/discord-voice/src/video.rs` | Unchanged apart from the header |
 | `src/video_sps.rs` | `crates/discord-voice/src/video_sps.rs` | Reading and writing the bits are functions of their own; `in_order`, for OpenH264's decoder, is RustCord's |
-| `src/video_codec.rs` | `crates/discord-voice/src/video_codec.rs` | H.264 only |
-| `src/video_receive.rs` | `crates/discord-voice/src/video_receive.rs` | H.264 only; Media Foundation (DXVA, then software) with OpenH264 as fallback, decoded to bounded RGBA (downscaled above 2560 wide) with buffer reuse; a decoder is replaced only when it fails (never for queueing), a backlog is decoded without being shown, keyframe requests at least 1 s apart per source; statistics; no diagnostics |
+| `src/video_codec.rs` | `crates/discord-voice/src/video_codec.rs` | H.264, and VP8 for streams that are watched |
+| `src/video_receive.rs` | `crates/discord-voice/src/video_receive.rs` | H.264, and VP8 with a decoder and a way of putting packets together of its own; for H.264 Media Foundation (DXVA, then software) with OpenH264 as fallback, decoded to bounded RGBA (downscaled above 2560 wide) with buffer reuse; a decoder is replaced only when it fails (never for queueing), a backlog is decoded without being shown, keyframe requests at least 1 s apart per source; statistics; no diagnostics |
 | `src/video_rgba.rs` | `crates/discord-voice/src/video_receive.rs` (`scale_i420_to_rgba`, `rgb`) | NV12/I420 to RGBA in parallel row bands (rayon), runtime-selected AVX2 row loop |
 | `src/video_reorder.rs` | `crates/discord-voice/src/video_reorder.rs` | Window holds a whole keyframe (2048 packets, 2.5 MiB) during repair |
 | `src/video_playout.rs` | `crates/discord-voice/src/video_playout.rs` | H.264 only; discarded-picture count |
@@ -137,6 +137,7 @@ Direct dependencies (versions pinned to Serein's lockfile):
 | windows (Windows only) | 0.61.3 | MIT OR Apache-2.0 |
 | windows-core, windows-future (Windows only) | 0.61.2, 0.2.1 | MIT OR Apache-2.0 |
 | openh264 (Go Live decoding and encoder fallback, as in Serein) | 0.9.8 | BSD-2-Clause (Ralf Biedert); openh264-sys2 0.9.8 compiles Cisco's bundled OpenH264 sources, BSD-2-Clause (Copyright (c) 2013, Cisco Systems); its SIMD helpers wide 1.7.1 and safe_arch 1.2.0 are Zlib OR Apache-2.0 OR MIT; build-time nasm-rs 0.3.2 is MIT OR Apache-2.0 (assembly is used only when `nasm` is installed) |
+| vp8-decoder (RustCord addition: streams in VP8) | 0.1.3 | (MIT OR Apache-2.0) AND BSD-3-Clause (Alakazam Labs; the reference decoder of RFC 6386, Google Inc.; notice in the root `THIRD_PARTY_NOTICES.md`) |
 | objc2, objc2-foundation, block2 (screen sharing and cameras on macOS; already in the macOS graph through cpal and the window crates) | 0.6.5, 0.3.2, 0.6.2 | MIT |
 | dispatch2 (screen sharing and cameras on macOS; already in the macOS graph through the window crates) | 0.3.1 | Zlib OR Apache-2.0 OR MIT |
 | objc2-av-foundation (cameras on macOS), objc2-core-audio-types, objc2-core-foundation, objc2-core-graphics, objc2-core-media, objc2-core-video, objc2-video-toolbox (screen sharing on macOS) | 0.3.2 | Zlib OR Apache-2.0 OR MIT |
@@ -162,7 +163,7 @@ C sources), BSD-2-Clause
 Apache-2.0 AND ISC (ring), Apache-2.0 (cpal), CDLA-Permissive-2.0 (webpki-roots),
 Unlicense OR MIT (memchr), BSD-2-Clause OR Apache-2.0 OR MIT (zerocopy).
 `cargo metadata` lists the exact package set. Binary distributions must carry the
-BSD-3-Clause notices of libopus, nnnoiseless (RNNoise) and sonora (WebRTC; both in the root `THIRD_PARTY_NOTICES.md`) and the dalek crates, the BSD-2-Clause notice of OpenH264
+BSD-3-Clause notices of libopus, nnnoiseless (RNNoise), sonora (WebRTC) and vp8-decoder (RFC 6386; all three in the root `THIRD_PARTY_NOTICES.md`) and the dalek crates, the BSD-2-Clause notice of OpenH264
 (in the root `THIRD_PARTY_NOTICES.md`), the ISC notices of ring and rustls-webpki, and
 the CDLA-Permissive-2.0 notice of webpki-roots. H.264 is patent-encumbered: the OpenH264
 copyright licence grants no patent rights, and Cisco's royalty coverage applies only to

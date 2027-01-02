@@ -5,7 +5,8 @@
 //! says (see `gpu_use.rs`), the last minute as graphs, and a button that
 //! hands unused memory back to the system.
 //!
-//! Nothing is sampled unless the page is open; then once a second.
+//! Nothing is sampled unless the page is open (then once a second), or its figures are wanted in
+//! the title bar (every two seconds).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, RichText, Se
 /// How much history the graphs show: a sample a second.
 const HISTORY: usize = 60;
 const SAMPLE_EVERY: Duration = Duration::from_secs(1);
+/// The same for the title bar.
+const TITLE_EVERY: Duration = Duration::from_secs(2);
 
 /// The system's name and its own process monitor, for the explanations.
 const SYSTEM: &str = if cfg!(windows) {
@@ -337,6 +340,40 @@ impl RustCord {
         }
     }
 
+    /// What RustCord uses, at the right end of `free` in the title bar, as far as there is room
+    /// for it. A click opens the Process Viewer.
+    pub(super) fn usage_readout(&mut self, ui: &mut Ui, t: &Theme, free: Rect) {
+        let pv = &mut self.process_viewer;
+        if pv.sampled.is_none_or(|at| at.elapsed() >= TITLE_EVERY) {
+            pv.sample();
+        }
+        ui.ctx().request_repaint_after(TITLE_EVERY);
+        // (Each in a place of its own, so that nothing moves as the figures change.)
+        let mut figures = vec![("CPU", percent(pv.cpu.values().sum()), 66.0), ("RAM", mb(pv.processes.iter().map(memory).sum()), 92.0)];
+        if let Some(gpu) = &pv.gpu {
+            figures.push(("GPU", percent(gpu_totals(gpu).0), 68.0));
+        }
+        let wide: f32 = figures.iter().map(|f| f.2).sum();
+        let place = Rect::from_min_max(pos2(free.right() - 8.0 - wide, free.center().y - 12.0), pos2(free.right() - 8.0, free.center().y + 12.0));
+        if place.left() < free.left() + 16.0 {
+            return;
+        }
+        let resp = ui.interact(place, egui::Id::new("title_usage"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let said = figures.iter().map(|(what, n, _)| format!("{what} {n}")).collect::<Vec<_>>().join(", ");
+        super::a11y(&resp, egui::WidgetType::Button, &said);
+        let mut x = place.left();
+        for (what, n, w) in &figures {
+            let label = ui.painter().text(pos2(x, place.center().y), Align2::LEFT_CENTER, what, medium(11.0), t.text_muted);
+            let color = if resp.hovered() { t.header_primary } else { t.interactive_normal };
+            ui.painter().text(pos2(label.right() + 4.0, place.center().y), Align2::LEFT_CENTER, n, medium(12.0), color);
+            x += w;
+        }
+        if resp.on_hover_text(crate::i18n::tr("What RustCord is using right now")).clicked() {
+            self.settings_tab = crate::app::SettingsTab::ProcessViewer;
+            self.settings_open = true;
+        }
+    }
+
     pub(super) fn process_viewer_tab(&mut self, ui: &mut Ui, t: &Theme) {
         // A fresh sample every second while the page is open.
         if self.process_viewer.sampled.is_none_or(|at| at.elapsed() >= SAMPLE_EVERY) {
@@ -358,6 +395,10 @@ impl RustCord {
             if let Some(on) = super::settings::toggle_row(ui, t, "Battery Saver", desc, self.prefs.battery_saver) {
                 self.set_battery_saver(on);
             }
+        }
+        if let Some(on) = super::settings::toggle_row(ui, t, "Show this in the title bar", "How much processor, memory and graphics card RustCord uses, beside the Inbox button.", self.prefs.usage_in_title) {
+            self.prefs.usage_in_title = on;
+            self.save_prefs();
         }
         ui.add_space(16.0);
         let pv = &self.process_viewer;

@@ -9,11 +9,14 @@
 //!
 //! A site on Discord's list of harmful ones (see `bad_domains`) gets a red
 //! dialog instead, which can't be told to trust it.
+//!
+//! Every window asks for itself: [`RustCord::check_link`] is the only way to
+//! the browser.
 
 use crate::app::RustCord;
 use discord::model::Id;
 use super::button::{Alert, Button};
-use eframe::egui::{self, vec2, Color32, FontId, Order, RichText, Sense, Stroke};
+use eframe::egui::{self, vec2, Color32, FontId, Order, Sense, Stroke};
 
 /// Discord's own sites: their links open straight away.
 const DISCORD_HOSTS: [&str; 10] = ["discord.com", "discord.gg", "discord.gift", "discord.new", "discord.media", "discord.co", "discordapp.com", "discordapp.net", "discordstatus.com", "dis.gd"];
@@ -28,8 +31,66 @@ fn under(host: &str, domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
-/// Where a link the middle button opened waits for the end of the frame.
-const AT_ONCE: &str = "link_opened_at_once";
+/// Where a link the middle button opened waits for the end of the frame, for
+/// each window by itself.
+fn at_once(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("link_opened_at_once", ctx.viewport_id()))
+}
+
+/// How high the address may get in the dialog before it scrolls.
+const ADDRESS_MOST: f32 = 140.0;
+
+/// A link in three parts, as the browser reads it: up to the site, the site,
+/// and the rest. What is written before an `@` is no site
+/// (`https://discord.com@evil.example`), and neither are letters that only
+/// look like those of another.
+fn parts(url: &str) -> [String; 3] {
+    use url::Position::{AfterPort, BeforeHost};
+    let Ok(u) = url::Url::parse(url) else { return [String::new(), url.to_owned(), String::new()] };
+    [format!("{}://", u.scheme()), u[BeforeHost..AfterPort].to_owned(), readable(&u[AfterPort..])]
+}
+
+/// `text` with the letters and digits of other languages as themselves
+/// ("K%C3%A4se": "Käse"). Everything else stays percent-encoded, so nothing
+/// invisible or misleading comes out of it.
+fn readable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let bytes: Vec<u8> = rest
+            .as_bytes()
+            .chunks(3)
+            .map_while(|c| match c {
+                [b'%', digits @ ..] => u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok().filter(|b| *b >= 0x80),
+                _ => None,
+            })
+            .collect();
+        let len = (3 * bytes.len()).max(1);
+        match std::str::from_utf8(&bytes) {
+            Ok(word) if !word.is_empty() && word.chars().all(char::is_alphanumeric) => out.push_str(word),
+            _ => out.push_str(&rest[..len]),
+        }
+        rest = &rest[len..];
+    }
+    out + rest
+}
+
+/// Starts the browser. Nothing else does: eframe is built without its own way
+/// there, so a window whose links nobody checks opens none.
+fn open_in_browser(url: &str) {
+    // On Linux RustCord starts it itself, so that it gets the desktop's
+    // environment rather than the X11 one RustCord's window runs with (see
+    // `linux::prefer_x11`).
+    #[cfg(target_os = "linux")]
+    if crate::linux::open_url(url) {
+        return;
+    }
+    if let Err(e) = webbrowser::open(url) {
+        log::warn!("couldn't open a link in the browser: {e}");
+    }
+}
 
 /// How a web link answers the mouse, as a browser's links do: a click opens
 /// it (asking first when it leaves Discord), a middle click opens it in a new
@@ -44,15 +105,11 @@ pub fn link_clicked(resp: &egui::Response, url: &str) -> bool {
         super::autoscroll::leave_middle_button(&resp.ctx, resp.interact_rect);
     }
     if resp.middle_clicked() {
-        resp.ctx.data_mut(|d| d.insert_temp(egui::Id::new(AT_ONCE), url.to_owned()));
+        let at = at_once(&resp.ctx);
+        resp.ctx.data_mut(|d| d.insert_temp(at, url.to_owned()));
         return true;
     }
     resp.clicked()
-}
-
-/// The link a middle click opened this frame, if any (taken: it's asked once a frame).
-pub fn take_opened_at_once(ctx: &egui::Context) -> Option<String> {
-    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::new(AT_ONCE)))
 }
 
 /// Where a Discord web link goes in the app, as Discord's own client
@@ -127,7 +184,8 @@ pub fn open_link(ctx: &egui::Context, url: &str) {
 /// [`open_link`] for a link in the text of `message`: an invite remembers
 /// the message it was clicked in (Discord's `invite_instance_id`).
 pub fn open_message_link(ctx: &egui::Context, url: &str, message: Option<Id>) {
-    let middle = ctx.data(|d| d.get_temp::<String>(egui::Id::new(AT_ONCE))).is_some_and(|a| a == url);
+    let at = at_once(ctx);
+    let middle = ctx.data(|d| d.get_temp::<String>(at)).is_some_and(|a| a == url);
     if !middle && in_app(url).is_some() {
         ctx.data_mut(|d| d.insert_temp(egui::Id::new(IN_APP), (url.to_owned(), message)));
     } else {
@@ -148,9 +206,55 @@ pub struct Leaving {
     trust: bool,
     /// Discord's list names its site.
     harmful: bool,
+    /// The window it was clicked in, which asks.
+    window: egui::ViewportId,
+}
+
+impl Leaving {
+    pub fn asks_in(&self, window: egui::ViewportId) -> bool {
+        self.window == window
+    }
 }
 
 impl RustCord {
+    /// What becomes of the link this window opened in this frame, if it did.
+    /// Every window with links in it calls this when it is drawn.
+    pub fn check_link(&mut self, ctx: &egui::Context) {
+        // (Taken in any case: it is asked about once.)
+        let at = at_once(ctx);
+        let at_once = ctx.data_mut(|d| d.remove_temp::<String>(at));
+        let Some(url) = ctx.output_mut(|o| o.open_url.take()).map(|u| u.url) else { return };
+        // Links come from other people (messages, embeds, profiles, a game's
+        // Rich Presence buttons). Only web addresses leave RustCord: anything
+        // else (`file:`, a program's own scheme, a network path) could start
+        // something instead of opening a page.
+        if !crate::embed_view::is_web(&url) {
+            log::warn!("refused to open a link that isn't a web address ({})", crate::login_view::short(&url));
+            return;
+        }
+        // One to somewhere that isn't Discord (or a site you trust) waits for
+        // "Leaving RustCord" first, unless the middle button opened it, as in
+        // a browser.
+        let middle = at_once.is_some_and(|a| a == url);
+        if middle || self.link_trusted(&url) {
+            self.follow_link(&url, middle);
+        } else {
+            self.ask_before_leaving(url);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Open a link that may: in the app it belongs to (OpenInApp), or in the browser.
+    pub(super) fn follow_link(&self, url: &str, middle: bool) {
+        // Dev aid: a test window logs the link instead of starting the browser
+        // of the person at the computer.
+        if crate::diagnostics::dev_var_os("RUSTCORD_DEV_NO_BROWSER").is_some() {
+            log::info!("dev: would open {} ({})", crate::login_view::short(url), if middle { "middle click" } else { "click" });
+        } else if middle || !self.open_app_link(url) {
+            open_in_browser(url);
+        }
+    }
+
     /// Follow a Discord link inside RustCord: to a server you're in, a
     /// channel you can see (at the message, when it names one), the profile
     /// of someone RustCord knows, a server's events, or an invite (clicked
@@ -196,13 +300,14 @@ impl RustCord {
         DISCORD_HOSTS.iter().any(|d| under(&h, d)) || self.prefs.trusted_domains.iter().any(|d| under(&h, d))
     }
 
-    /// A link that would leave RustCord: hold it and ask first.
+    /// A link that would leave RustCord: hold it and ask first, in the window
+    /// it was clicked in.
     pub fn ask_before_leaving(&mut self, url: String) {
         let host = host(&url).unwrap_or_default();
         if !host.is_empty() {
             self.backend.send(crate::backend::Command::CheckDomain(host.clone()));
         }
-        self.leaving = Some(Leaving { url, host, trust: false, harmful: false });
+        self.leaving = Some(Leaving { url, host, trust: false, harmful: false, window: self.ctx.viewport_id() });
     }
 
     /// Whether Discord's list names `host`, now that it was looked up.
@@ -213,7 +318,7 @@ impl RustCord {
     }
 
     pub fn leaving_ui(&mut self, ctx: &egui::Context) {
-        let Some(l) = self.leaving.as_mut() else { return };
+        let Some(l) = self.leaving.as_mut().filter(|l| l.asks_in(ctx.viewport_id())) else { return };
         let t = self.theme.clone();
         // Discord's confirm dialog, above any other (links open from profiles
         // and other dialogs too).
@@ -225,16 +330,30 @@ impl RustCord {
         };
         let alert = Alert::new("leaving", crate::i18n::tr(title), go).subtitle(crate::i18n::tr(text)).cancel("Go Back").order(Order::Tooltip);
         let answer = alert.show(ctx, &t, |ui| {
-            egui::Frame::none().fill(Color32::from_black_alpha(46)).rounding(6.0).inner_margin(10.0).show(ui, |ui| {
+            // (The bar of a long address scrolls in the margin beside it.)
+            let margin = egui::Margin { left: 10.0, right: 0.0, top: 10.0, bottom: 10.0 };
+            egui::Frame::none().fill(Color32::from_black_alpha(46)).rounding(6.0).inner_margin(margin).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(egui::Label::new(RichText::new(&l.url).font(crate::style::medium(14.0)).color(t.header_primary)).wrap());
+                egui::ScrollArea::vertical().id_salt("leaving_address").max_height(ADDRESS_MOST).show(ui, |ui| {
+                    ui.set_width(ui.available_width() - 10.0);
+                    let mut address = egui::text::LayoutJob::default();
+                    let [before, site, after] = parts(&l.url);
+                    for (text, font, color) in [(before, FontId::proportional(14.0), t.text_muted), (site, crate::style::medium(14.0), t.header_primary), (after, FontId::proportional(14.0), t.text_muted)] {
+                        address.append(&text, 0.0, egui::TextFormat { font_id: font, color, ..Default::default() });
+                    }
+                    ui.add(egui::Label::new(address).wrap());
+                });
             });
             if !l.host.is_empty() && !harmful {
                 ui.add_space(12.0);
-                // A box with its label, the whole row clickable.
-                let label = ui.painter().layout_no_wrap(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal);
-                let (row, resp) = ui.allocate_exact_size(vec2(24.0 + 8.0 + label.size().x, 24.0), Sense::click());
-                let b = egui::Rect::from_min_size(row.min + vec2(2.0, 2.0), vec2(20.0, 20.0));
+                // A box with its label, the whole row clickable. (In some
+                // languages, or with a long address, it takes two lines.)
+                let room = ui.available_width() - 32.0;
+                let mut text = egui::text::LayoutJob::simple(crate::i18n::trf("Trust {host} links from now on", &[("host", &l.host)]), FontId::proportional(14.0), t.text_normal, room);
+                text.wrap.break_anywhere = l.host.len() > 40;
+                let label = ui.painter().layout_job(text);
+                let (row, resp) = ui.allocate_exact_size(vec2(32.0 + label.size().x, label.size().y.max(24.0)), Sense::click());
+                let b = egui::Rect::from_min_size(egui::pos2(row.left() + 2.0, row.center().y - 10.0), vec2(20.0, 20.0));
                 if l.trust {
                     ui.painter().rect_filled(b, 4.0, t.accent);
                     let p = |x: f32, y: f32| b.min + vec2(x, y);
@@ -256,8 +375,7 @@ impl RustCord {
                 self.prefs.trusted_domains.push(l.host.clone());
                 self.save_prefs();
             }
-            self.allowed_link = Some(l.url.clone());
-            ctx.open_url(egui::OpenUrl::new_tab(l.url));
+            self.follow_link(&l.url, false);
         } else if back {
             self.leaving = None;
         }
@@ -275,6 +393,31 @@ mod tests {
         assert!(!under("discord.com.evil.example", "discord.com"));
         assert!(!under("notdiscord.com", "discord.com"));
         assert_eq!(host("not a url"), None);
+    }
+
+    #[test]
+    fn the_dialog_names_the_site_a_link_really_goes_to() {
+        for (url, shown) in [
+            ("https://discord.com/login?a=1#b", ["https://", "discord.com", "/login?a=1#b"]),
+            ("https://discord.com@evil.example/login", ["https://", "evil.example", "/login"]),
+            ("https://discord.com:443@evil.example:8443/", ["https://", "evil.example:8443", "/"]),
+            ("HTTPS://EVIL.example\\@discord.com", ["https://", "evil.example", "/@discord.com"]),
+            // (Its second "o" is a Cyrillic one.)
+            ("http://disc\u{43E}rd.com/login", ["http://", "xn--discrd-zqf.com", "/login"]),
+            ("not a url", ["", "not a url", ""]),
+        ] {
+            assert_eq!(parts(url), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn letters_of_other_languages_are_shown_as_themselves() {
+        assert_eq!(parts("https://de.wikipedia.org/wiki/Käse?q=Müsli")[2], "/wiki/Käse?q=Müsli");
+        assert_eq!(readable("/%E6%97%A5%E6%9C%AC/%41%2F%20%25C3%25A4"), "/日本/%41%2F%20%25C3%25A4");
+        // What isn't a letter or a digit, or no text at all, stays as it is.
+        for same in ["/%E2%80%AEgpj.exe", "/%E2%80%8B", "/%C3%A4%E2%80%8B", "/%C3", "/%ff%fe", "%", "%C", "100%", "%+9%zz", ""] {
+            assert_eq!(readable(same), same);
+        }
     }
 
     #[test]

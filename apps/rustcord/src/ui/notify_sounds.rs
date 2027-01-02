@@ -1,10 +1,11 @@
-//! Sounds of your own for new messages, and Quiet Mode (both under Settings →
-//! Notifications), and one for joining a call (Voice & Video → Soundboard).
+//! Sounds of your own for new messages and calls, and Quiet Mode (both under
+//! Settings → Notifications), and one for joining a call (Voice & Video →
+//! Soundboard).
 //!
 //! A sound can be for everything, for the channel you're reading, or for one
 //! person, channel or server ("Notification Sound…" in their right-click
 //! menu): the person's own comes before the channel's, that before the
-//! server's. Picked files are copied into RustCord's config folder, so that
+//! server's. A ringtone is for every call, or for one person's or group's. Picked files are copied into RustCord's config folder, so that
 //! they still play once the original is moved.
 
 use super::guild_menu::{self, footer, primary};
@@ -35,9 +36,33 @@ pub enum SoundFor {
     Reading,
     /// Not messages: you joining a server's voice channel.
     Joining,
+    /// Not messages: somebody calling you.
+    Ring,
+    /// The same for the calls of one person, or of a group (its channel).
+    RingFrom(Id),
     Guild(Id),
     Channel(Id),
     User(Id),
+}
+
+impl SoundFor {
+    /// Somebody's, or some place's: not for everything.
+    fn own(self) -> bool {
+        !matches!(self, Self::All | Self::Reading | Self::Joining | Self::Ring)
+    }
+
+    fn rings(self) -> bool {
+        matches!(self, Self::Ring | Self::RingFrom(_))
+    }
+
+    /// Discord's sound it is in place of.
+    fn cue(self) -> crate::audio::Cue {
+        if self.rings() {
+            crate::audio::Cue::Ringing
+        } else {
+            crate::audio::Cue::Message
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -72,11 +97,19 @@ fn pick(sounds: &[MessageSound], guild: Option<Id>, channel: Id, parent: Option<
         .or_else(|| of(SoundFor::All))
 }
 
+/// The ringtone for a call from a person or group (None: Discord's).
+fn pick_ring(sounds: &[MessageSound], from: Id) -> Option<&MessageSound> {
+    let of = |wanted: SoundFor| sounds.iter().find(|s| s.of == wanted);
+    of(SoundFor::RingFrom(from)).or_else(|| of(SoundFor::Ring))
+}
+
 /// The dialog of one person, channel or server.
 #[derive(Clone)]
 pub struct SoundDialog {
     of: SoundFor,
     label: String,
+    /// Who can ring you from here: the person, or the group's channel.
+    rings: Option<Id>,
 }
 
 /// What a row's drop-down was asked for.
@@ -105,7 +138,11 @@ impl RustCord {
         if let Some((_, bytes)) = self.sound_files.iter().find(|(f, _)| f == file) {
             return Some(bytes.clone());
         }
-        let bytes: Arc<[u8]> = std::fs::read(self.sounds_dir()?.join(file)).ok()?.into();
+        let path = self.sounds_dir().filter(|_| crate::paths::is_name(file))?.join(file);
+        if std::fs::metadata(&path).ok()?.len() > MAX_BYTES {
+            return None;
+        }
+        let bytes: Arc<[u8]> = std::fs::read(path).ok()?.into();
         if self.sound_files.len() >= 4 {
             self.sound_files.remove(0);
         }
@@ -129,6 +166,29 @@ impl RustCord {
         }
     }
 
+    /// The call sound that should go on now, `cue` or your own in its place.
+    /// (Called on every tick.)
+    pub(crate) fn ring_with(&mut self, cue: Option<crate::audio::Cue>) {
+        let volume = cue.map_or(0.0, |cue| self.cue_volume(cue));
+        let from = cue.filter(|c| *c == crate::audio::Cue::Ringing).and_then(|_| self.incoming_call());
+        let from = from.map(|c| self.store.channels.get(&c).and_then(ring_from).unwrap_or(c));
+        let Some(own) = from.and_then(|from| pick_ring(&self.prefs.message_sounds, from).cloned()) else {
+            if cue.is_none() && self.audio.rings() {
+                // (Up to 8 MB that nobody may need again for days.)
+                let ringtone = |file: &str| self.prefs.message_sounds.iter().any(|s| s.of.rings() && s.file == file);
+                self.sound_files.retain(|(file, _)| !ringtone(file));
+            }
+            return self.audio.set_ring(cue.map(|cue| crate::audio::Ring { cue, own: None }), volume);
+        };
+        if own.file.is_empty() {
+            return self.audio.set_ring(None, 0.0);
+        }
+        // (Gone from the folder: Discord's ring rather than none.)
+        let file = self.sound_bytes(&own.file);
+        let volume = if file.is_some() { volume * (own.volume / 100.0).clamp(0.0, 1.0) } else { volume };
+        self.audio.set_ring(cue.map(|cue| crate::audio::Ring { cue, own: file }), volume);
+    }
+
     /// How loud you hear a sound of yours.
     fn own_volume(&self, sound: &MessageSound) -> f32 {
         let volume = (sound.volume / 100.0).clamp(0.0, 1.0);
@@ -136,8 +196,9 @@ impl RustCord {
             // (As a soundboard sound, which is how the others get it.)
             return volume * self.voice_ui.prefs.soundboard_volume / 100.0 * self.voice_ui.prefs.output_volume / 100.0;
         }
-        // (As loud as Discord plays its own message sound.)
-        crate::audio::Cue::Message.gain(self.cue_volume(crate::audio::Cue::Message)) * volume
+        // (As loud as Discord plays its own.)
+        let cue = sound.of.cue();
+        cue.gain(self.cue_volume(cue)) * volume
     }
 
     /// Settings → Voice & Video → Soundboard: that sound.
@@ -154,7 +215,7 @@ impl RustCord {
             return;
         }
         // Gone from the folder: Discord's sound rather than none.
-        let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(crate::audio::Cue::Message, self.cue_volume(crate::audio::Cue::Message)) };
+        let Some(bytes) = self.sound_bytes(&sound.file) else { return self.audio.cue(sound.of.cue(), self.cue_volume(sound.of.cue())) };
         self.audio.own_sound(bytes, self.own_volume(sound));
     }
 
@@ -164,9 +225,14 @@ impl RustCord {
             SoundFor::Guild(g) => self.store.guilds.get(&g).map(|gs| gs.guild.name.clone()),
             SoundFor::Channel(c) => self.store.channels.get(&c).map(|c| if c.guild_id.is_some() { format!("#{}", crate::store::Store::channel_label(c)) } else { self.store.label(c) }),
             SoundFor::User(u) => self.store.users.get(&u).map(|u| u.display_name().to_string()),
-            SoundFor::All | SoundFor::Reading | SoundFor::Joining => None,
+            SoundFor::All | SoundFor::Reading | SoundFor::Joining | SoundFor::Ring | SoundFor::RingFrom(_) => None,
         };
-        self.sound_dialog = Some(SoundDialog { of, label: label.unwrap_or_default() });
+        let rings = match of {
+            SoundFor::User(u) => Some(u),
+            SoundFor::Channel(c) => self.store.channels.get(&c).filter(|c| c.kind == channel_kind::GROUP_DM).map(|c| c.id),
+            _ => None,
+        };
+        self.sound_dialog = Some(SoundDialog { of, label: label.unwrap_or_default(), rings });
     }
 
     pub(crate) fn sound_dialog_ui(&mut self, ctx: &egui::Context) {
@@ -177,6 +243,13 @@ impl RustCord {
             ui.label(RichText::new(tr("Plays for messages from here that notify you.")).size(14.0).color(t.text_muted));
             ui.add_space(12.0);
             self.sound_row(ui, &t, dialog.of, &dialog.label, None);
+            if let Some(from) = dialog.rings {
+                ui.add_space(12.0);
+                field_label(ui, &t, "Ringtone");
+                note(ui, &t, "Plays when a call from here rings you.");
+                ui.add_space(8.0);
+                self.sound_row(ui, &t, SoundFor::RingFrom(from), &dialog.label, None);
+            }
             ui.add_space(20.0);
             footer(ui, |ui| done |= primary(ui, &t, "Done").clicked());
         });
@@ -190,7 +263,7 @@ impl RustCord {
     fn sound_row(&mut self, ui: &mut Ui, t: &Theme, of: SoundFor, label: &str, title: Option<&str>) {
         let at = self.prefs.message_sounds.iter().position(|s| s.of == of);
         let now = at.map(|i| self.prefs.message_sounds[i].clone());
-        let own = !matches!(of, SoundFor::All | SoundFor::Reading | SoundFor::Joining);
+        let own = of.own();
         let joining = of == SoundFor::Joining;
         let unset = if joining { tr("None") } else if own { tr("Same as everywhere else") } else { tr("Discord's sound") };
         let mut choice = None;
@@ -260,10 +333,11 @@ impl RustCord {
             match self.prefs.message_sounds.iter().find(|s| s.of == of).cloned() {
                 Some(s) => self.play_own_sound(&s),
                 None if joining => {}
-                None if own => {
-                    match self.prefs.message_sounds.iter().find(|s| s.of == SoundFor::All).cloned() {
+                None if own || of.rings() => {
+                    let usual = if of.rings() { SoundFor::Ring } else { SoundFor::All };
+                    match self.prefs.message_sounds.iter().find(|s| s.of == usual).cloned() {
                         Some(s) => self.play_own_sound(&s),
-                        None => self.audio.message(matches!(of, SoundFor::Reading), self.cue_volume(crate::audio::Cue::Message)),
+                        None => self.audio.cue(of.cue(), self.cue_volume(of.cue())),
                     }
                 }
                 None => self.audio.message(matches!(of, SoundFor::Reading), self.cue_volume(crate::audio::Cue::Message)),
@@ -321,13 +395,15 @@ impl RustCord {
     /// Settings → Notifications → Sounds: the sounds of your own.
     pub(super) fn message_sounds_ui(&mut self, ui: &mut Ui, t: &Theme) {
         subheading(ui, t, "Your Own Sounds");
-        note(ui, t, "Play a file of yours for new messages. For one person, channel or server: right-click them and select Notification Sound.");
+        note(ui, t, "Play a file of yours for new messages and calls. For one person, channel or server: right-click them and select Notification Sound.");
         ui.add_space(8.0);
         self.sound_row(ui, t, SoundFor::All, "", Some(tr("New Message")));
         self.sound_row(ui, t, SoundFor::Reading, "", Some(tr("In the channel I'm reading")));
-        let own: Vec<(SoundFor, String)> = self.prefs.message_sounds.iter().filter(|s| !matches!(s.of, SoundFor::All | SoundFor::Reading | SoundFor::Joining)).map(|s| (s.of, s.label.clone())).collect();
+        self.sound_row(ui, t, SoundFor::Ring, "", Some(tr("Ringtone")));
+        let own: Vec<(SoundFor, String)> = self.prefs.message_sounds.iter().filter(|s| s.of.own()).map(|s| (s.of, s.label.clone())).collect();
         for (of, label) in own {
-            self.sound_row(ui, t, of, &label, Some(&label));
+            let title = if of.rings() { trf("Ringtone: {name}", &[("name", &label)]) } else { label.clone() };
+            self.sound_row(ui, t, of, &label, Some(&title));
         }
         ui.add_space(16.0);
     }
@@ -391,6 +467,14 @@ impl RustCord {
         }
         ui.add_space(8.0);
     }
+}
+
+/// Whose call it is in a DM: the other person's. (A group's is its own.)
+fn ring_from(c: &discord::model::Channel) -> Option<Id> {
+    if c.kind == channel_kind::DM {
+        return c.recipients.first().map(|u| u.id);
+    }
+    None
 }
 
 /// One set of hours: the days as round buttons, from, to, and remove.
@@ -459,6 +543,19 @@ mod tests {
         }
         // Someone else, elsewhere.
         assert_eq!(pick(&sounds, None, Id(9), None, Id(8), false).map(|s| s.of), Some(SoundFor::All));
+    }
+
+    #[test]
+    fn a_persons_own_ringtone_goes_before_the_one_for_everybody() {
+        let sound = |of: SoundFor| MessageSound { of, ..Default::default() };
+        let mut sounds = vec![sound(SoundFor::All), sound(SoundFor::User(Id(4)))];
+        let of = |s: &[MessageSound], from: u64| pick_ring(s, Id(from)).map(|s| s.of);
+        assert_eq!(of(&sounds, 4), None, "a sound for messages doesn't ring");
+        sounds.push(sound(SoundFor::Ring));
+        assert_eq!(of(&sounds, 4), Some(SoundFor::Ring));
+        sounds.push(sound(SoundFor::RingFrom(Id(4))));
+        assert_eq!((of(&sounds, 4), of(&sounds, 5)), (Some(SoundFor::RingFrom(Id(4))), Some(SoundFor::Ring)));
+        assert_eq!(pick(&sounds, None, Id(9), None, Id(8), false).map(|s| s.of), Some(SoundFor::All), "and a ringtone isn't for messages");
     }
 
     #[test]

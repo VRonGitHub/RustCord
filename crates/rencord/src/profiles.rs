@@ -3,10 +3,16 @@
 //! arbitrary text (URLs, notes, credentials) stays on the machine.
 
 use crate::{ConfigFile, Entry, Rencord, SettingDef, SettingKind, SettingValue};
+use discord::model::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type Profile = BTreeMap<String, Preferences>;
+
+/// The plugin no profile and no backup holds: what AI apps may do on this
+/// computer is said in its window and nowhere else, so a file from somebody
+/// can't let them in.
+const STAYS_HERE: &str = crate::plugins::mcp_server::ID;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +31,7 @@ fn secret(name: &str) -> bool {
 /// other secrets, and without what plugins recorded.
 pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
     let mut config: ConfigFile = serde_json::from_slice(file).ok()?;
+    config.plugins.remove(STAYS_HERE);
     for p in config.plugins.values_mut() {
         p.state = None;
         p.settings.retain(|k, _| !secret(k));
@@ -36,11 +43,18 @@ pub fn for_backup(file: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// `rencord.json` from such a backup, with the secrets and the records of the
-/// one it replaces, and the plugins the backup doesn't know as they are there.
-pub fn restored(backup: &[u8], current: &[u8]) -> Option<Vec<u8>> {
+/// one it replaces (if there is one), and the plugins the backup doesn't know
+/// as they are there. `theme_file` says where a theme's file is here, given
+/// where it was when the backup was made.
+pub fn restored(backup: &[u8], current: Option<&[u8]>, theme_file: impl FnOnce(&str) -> Option<String>) -> Option<Vec<u8>> {
     use std::collections::btree_map::Entry::{Occupied, Vacant};
     let mut config: ConfigFile = serde_json::from_slice(backup).ok()?;
-    let current: ConfigFile = serde_json::from_slice(current).ok()?;
+    config.plugins.remove(STAYS_HERE);
+    let current: ConfigFile = current.and_then(|now| serde_json::from_slice(now).ok()).unwrap_or_default();
+    let theme = &mut config.theme.source;
+    if *theme != current.theme.source && theme.as_ref().is_some_and(|source| !source.starts_with("https://")) {
+        *theme = theme.as_deref().and_then(theme_file);
+    }
     for (id, now) in current.plugins {
         match config.plugins.entry(id) {
             Vacant(place) => {
@@ -56,8 +70,13 @@ pub fn restored(backup: &[u8], current: &[u8]) -> Option<Vec<u8>> {
     serde_json::to_vec_pretty(&config).ok()
 }
 
-fn allowed(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
-    if secret(d.key) || secret(d.label) { return false; }
+/// Whether a setting may have this value from a profile, which holds no secrets.
+pub(crate) fn allowed(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
+    !secret(d.key) && !secret(d.label) && fits(d, value, file)
+}
+
+/// Whether a value is one this setting can have; out of a `file` comes no text.
+pub(crate) fn fits(d: &SettingDef, value: &SettingValue, file: bool) -> bool {
     match (&d.kind, value) {
         (SettingKind::Bool { .. }, SettingValue::Bool(_)) => true,
         (SettingKind::Number { min, max, .. }, SettingValue::Number(n)) => n.is_finite() && n >= min && n <= max,
@@ -78,13 +97,42 @@ fn preferences(e: &Entry, source: Option<&Preferences>, file: bool) -> Preferenc
     Preferences { enabled: source.map_or(e.on(), |p| p.enabled), settings }
 }
 
+impl Entry {
+    /// These settings and the switch in this position, as one change.
+    pub(crate) fn put(&mut self, me: Option<Id>, paused: bool, on: bool, settings: BTreeMap<String, SettingValue>) {
+        if self.enabled && !on {
+            self.guarded(me, (), |plugin, cx| plugin.stop(cx));
+            self.enabled = false;
+        }
+        let changed: Vec<_> = settings.into_iter().filter(|(k, v)| self.settings.get(k) != *v).collect();
+        for (key, v) in &changed {
+            self.settings.set(key, v.clone());
+        }
+        for (key, v) in &changed {
+            self.guarded(me, (), |plugin, cx| plugin.setting_changed(cx, key, v));
+        }
+        if paused {
+            // (Safe Mode starts none: it's on from the next start.)
+            self.paused = on;
+        } else if on && !self.enabled && self.crashed.is_none() {
+            self.enabled = true;
+            self.guarded(me, (), |plugin, cx| plugin.start(cx));
+        }
+    }
+}
+
 impl Rencord {
+    /// The plugins a profile holds.
+    fn profiled(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|e| e.meta.id != STAYS_HERE)
+    }
+
     pub fn snapshot(&self) -> Profile {
-        self.entries.iter().map(|e| (e.meta.id.to_owned(), preferences(e, None, false))).collect()
+        self.profiled().map(|e| (e.meta.id.to_owned(), preferences(e, None, false))).collect()
     }
 
     fn validated(&self, profile: &Profile, file: bool) -> Profile {
-        self.entries.iter().filter_map(|e| {
+        self.profiled().filter_map(|e| {
             let p = profile.get(e.meta.id)?;
             Some((e.meta.id.to_owned(), preferences(e, Some(p), file)))
         }).collect()
@@ -102,24 +150,9 @@ impl Rencord {
     }
 
     pub fn apply_profile(&mut self, profile: &Profile) {
-        let paused = self.paused;
         for (id, p) in self.validated(profile, false) {
-            let Some(e) = self.entries.iter_mut().find(|e| e.meta.id == id) else { continue };
-            if e.enabled && !p.enabled {
-                e.guarded(self.me, (), |plugin, cx| plugin.stop(cx));
-                e.enabled = false;
-            }
-            let changed: Vec<_> = p.settings.into_iter().filter(|(k, v)| e.settings.get(k) != *v).collect();
-            for (key, v) in &changed { e.settings.set(key, v.clone()); }
-            for (key, v) in &changed {
-                e.guarded(self.me, (), |plugin, cx| plugin.setting_changed(cx, key, v));
-            }
-            if paused {
-                // (Safe Mode starts none: the profile's are on from the next start.)
-                e.paused = p.enabled;
-            } else if p.enabled && !e.enabled && e.crashed.is_none() {
-                e.enabled = true;
-                e.guarded(self.me, (), |plugin, cx| plugin.start(cx));
+            if let Some(e) = self.entries.iter_mut().find(|e| e.meta.id == id) {
+                e.put(self.me, self.paused, p.enabled, p.settings);
             }
         }
         self.save();
@@ -148,12 +181,48 @@ fn files_cannot_transfer_secrets_state_or_unrecognised_values() {
 fn a_backup_leaves_the_plugins_it_does_not_know() {
     let backup = br#"{"plugins":{"Old":{"enabled":false,"settings":{"size":2.0}}}}"#;
     let now = br#"{"plugins":{"Old":{"enabled":true,"settings":{"size":1.0,"apiKey":"mine"},"state":"kept"},"New":{"enabled":true,"settings":{"size":3.0},"state":"its own"}}}"#;
-    let config: ConfigFile = serde_json::from_slice(&restored(backup, now).unwrap()).unwrap();
+    let config: ConfigFile = serde_json::from_slice(&restored(backup, Some(now), |_| None).unwrap()).unwrap();
     let (old, new) = (&config.plugins["Old"], &config.plugins["New"]);
     assert!(!old.enabled && old.state.as_deref() == Some("kept"));
     assert_eq!((old.settings.get("size"), old.settings.get("apiKey")), (Some(&SettingValue::Number(2.0)), Some(&SettingValue::Text("mine".into()))));
     assert!(new.enabled && new.state.as_deref() == Some("its own"));
     assert_eq!(new.settings.get("size"), Some(&SettingValue::Number(3.0)));
+}
+
+#[test]
+fn what_ai_apps_may_do_is_in_no_profile_and_no_backup() {
+    let mut r = Rencord::load(None);
+    let i = r.entries.iter().position(|e| e.meta.id == STAYS_HERE).unwrap();
+    assert!(!r.snapshot().contains_key(STAYS_HERE));
+    let theirs = br#"{"McpServer":{"enabled":true,"settings":{"mode":"all"}},"MessageLogger":{"enabled":true,"settings":{}}}"#;
+    let parsed: Profile = serde_json::from_slice(theirs).unwrap();
+    assert!(!r.import_profile(theirs).unwrap().contains_key(STAYS_HERE));
+    r.apply_profile(&parsed);
+    assert!(!r.entries[i].enabled && r.entries[i].settings.text("mode") == "ask");
+
+    let all = br#"{"plugins":{"McpServer":{"enabled":true,"settings":{"mode":"all"}}}}"#;
+    let mine = br#"{"plugins":{"McpServer":{"enabled":true,"settings":{"mode":"look"}}}}"#;
+    let plugins = |file: Vec<u8>| serde_json::from_slice::<ConfigFile>(&file).unwrap().plugins;
+    assert!(plugins(for_backup(all).unwrap()).is_empty());
+    assert!(plugins(restored(all, Some(b"{}"), |_| None).unwrap()).is_empty());
+    let kept = plugins(restored(all, Some(mine), |_| None).unwrap());
+    assert_eq!(kept[STAYS_HERE].settings.get("mode"), Some(&SettingValue::Text("look".into())));
+}
+
+#[test]
+fn a_backup_names_no_theme_file_of_its_own() {
+    let theme = |source: &str, now: Option<&str>| {
+        let config = |source| serde_json::to_vec(&ConfigFile { theme: crate::ThemeConfig { source, ..Default::default() }, ..Default::default() }).unwrap();
+        let now = now.map(|now| config(Some(now.to_owned())));
+        let restored = restored(&config(Some(source.to_owned())), now.as_deref(), |path| Some(format!("here:{path}"))).unwrap();
+        serde_json::from_slice::<ConfigFile>(&restored).unwrap().theme.source.unwrap()
+    };
+    assert_eq!(theme("https://a.b/c.css", None), "https://a.b/c.css");
+    assert_eq!(theme(r"D:\c.css", Some(r"D:\c.css")), r"D:\c.css");
+    for other in [r"D:\c.css", r"\\host\share\c.css", "http://a.b/c.css"] {
+        assert_eq!(theme(other, None), format!("here:{other}"));
+        assert_eq!(theme(other, Some("E:/d.css")), format!("here:{other}"));
+    }
 }
 
 #[test]

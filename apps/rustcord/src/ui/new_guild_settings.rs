@@ -6,7 +6,7 @@ use rencord::plugins::new_guild_settings::NewGuildSettings;
 use serde_json::json;
 
 impl RustCord {
-    pub(super) fn joining_server(&mut self, key: &str) {
+    pub(crate) fn joining_server(&mut self, key: &str) {
         let Some(me) = self.store.me_id() else { return };
         let Some(plugin) = self.rencord.plugin_mut::<NewGuildSettings>("NewGuildSettings") else { return };
         let existing = self.store.guilds.keys().filter(|g| !self.store.lurking.contains(*g)).chain(self.store.unavailable_guilds.iter()).copied();

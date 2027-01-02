@@ -317,7 +317,7 @@ impl RustCord {
         let inviter = inv.inviter.as_ref().map(|u| u.id);
         let (_, _, target_channel, target_message) = invites::key_parts(key);
         self.invites.window = None;
-        // (Settings' "Join the RustCord community" goes there too.)
+        // (Settings' "Join The Official Server" goes there too.)
         if self.settings_open {
             self.close_settings(&self.ctx.clone());
         }

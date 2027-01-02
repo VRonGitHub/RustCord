@@ -73,7 +73,7 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: ${{ github.ref_type == 'tag' && 'thin' || 'off' }}
     steps:
       - &checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -99,7 +99,9 @@ jobs:
             gstreamer1.0-plugins-base
 
       - &rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-12-10
+        with:
+          toolchain: stable
 
       - &pack-tighter
         if: github.event_name == 'workflow_dispatch'
@@ -109,7 +111,7 @@ jobs:
         # The compiled dependencies, kept between runs. Only the runs that build-cache.yml
         # starts store them: GitHub keeps 10 GB for the whole repository, and copies from every
         # other run mostly pushed out the ones that were still needed.
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # (v0's copies hold the build and the tests together, from when they were one job.)
           prefix-key: v1-rust
@@ -153,7 +155,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
           sh packaging/linux/memory-check.sh target/release/rustcord 75
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: rustcord-linux-${{ matrix.arch }}
           path: |
@@ -211,12 +213,23 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For GitHub's word on which commit the files were built from: sign-release-downloads.ps1
+      # signs no others.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: rustcord-linux-*
           merge-multiple: true
           path: dist
+
+      - name: Say where the files come from
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.AppImage
 
       - name: Attach to the draft release
         env:

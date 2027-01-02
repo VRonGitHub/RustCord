@@ -32,7 +32,7 @@ const CHAT_MIN_W: f32 = 300.0;
 const SECTION_BG: Color32 = Color32::from_rgb(10, 10, 12);
 const SECTION_BORDER: Color32 = Color32::from_rgba_premultiplied(24, 24, 25, 41);
 /// The name tag's and a tile button's backing (black at 56 %).
-const TAG_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 143);
+pub(super) const TAG_BG: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 143);
 /// Tile colours for people without a profile colour: deep, calm tones that
 /// keep white text readable (picked by user ID, so they stay put).
 const TILE_COLORS: [u32; 8] = [0x3d4f9f, 0x2e7470, 0x6d3f86, 0x8a5130, 0x2f6497, 0x5d6e2e, 0x96405f, 0x4b5470];
@@ -76,6 +76,8 @@ struct Tile {
     stream_muted: Option<bool>,
     /// USRBG banner behind the person's tile, when the plugin supplies one.
     background: Option<String>,
+    /// Who watches, on your own stream's tile.
+    viewers: Vec<Id>,
 }
 
 /// What a tile's own buttons asked for.
@@ -106,6 +108,7 @@ fn tiles_of(person: Tile, live: bool) -> impl Iterator<Item = Tile> {
         watched: false,
         stream_muted: None,
         background: None,
+        viewers: Vec::new(),
     });
     std::iter::once(person).chain(stream)
 }
@@ -295,7 +298,7 @@ impl RustCord {
             self.call_placeholder(ui, full);
             return;
         }
-        let can_invite = gid.is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
+        let can_invite = self.store.allowed_in(channel, permissions::CREATE_INSTANT_INVITE);
         let stage = self.is_stage(channel);
         let watching = self.focused_watch().filter(|w| w.channel == channel).map(|w| (w.streamer, w.viewers.clone()));
         let mut invite = false;
@@ -372,7 +375,7 @@ impl RustCord {
             r.on_hover_text(crate::i18n::tr(tip)).clicked()
         };
         let chat_on = self.golive_ui.chat_open;
-        if header_button(ui, "call_header_chat", crate::style::icon::MESSAGE, chat_on, if chat_on { "Hide Chat" } else { "Show Chat" }) {
+        if header_button(ui, "call_header_chat", crate::style::icon::CHAT, chat_on, if chat_on { "Hide Chat" } else { "Show Chat" }) {
             self.golive_ui.chat_open = !chat_on;
         }
         if in_call && ui.ctx().viewport_id() == egui::ViewportId::ROOT && header_button(ui, "call_header_popout", icon::WINDOW_LAUNCH, false, "Pop Out") {
@@ -481,28 +484,8 @@ impl RustCord {
             ui.interact(badge, egui::Id::new("call_quality_badge"), Sense::hover()).on_hover_text(crate::i18n::tr(tip));
             right = badge.left();
         }
-        // Viewers: up to four faces, then "+N".
         if !viewers.is_empty() {
-            right -= 10.0;
-            let extra = viewers.len().saturating_sub(4);
-            if extra > 0 {
-                let g = p.layout_no_wrap(format!("+{extra}"), bold_font(12.0), t.header_primary);
-                let r = Rect::from_center_size(pos2(right - 13.0, cy), vec2(26.0, 22.0));
-                p.rect_filled(r, 11.0, overlay(0.2));
-                p.galley(r.center() - g.size() / 2.0, g, t.header_primary);
-                right = r.left() + 6.0;
-            }
-            let names: Vec<String> = viewers.iter().filter_map(|v| self.store.users.get(v).map(|u| crate::streamer::name(u).into_owned())).collect();
-            let first = right;
-            for v in viewers.iter().take(4).rev() {
-                let user = self.store.users.get(v);
-                let av = Rect::from_center_size(pos2(right - 11.0, cy), vec2(22.0, 22.0));
-                p.circle_filled(av.center(), 12.5, Color32::BLACK);
-                paint_avatar(ui, av, user.map(|u| u.avatar_or_default(48)), user.map_or("?", |u| u.display_name()));
-                right -= 16.0;
-            }
-            let spectators = Rect::from_min_max(pos2(right, cy - 12.0), pos2(first, cy + 12.0));
-            ui.interact(spectators, egui::Id::new("call_spectators"), Sense::hover()).on_hover_text(crate::i18n::trf("Watching: {names}", &[("names", &names.join(", "))]));
+            right = self.viewer_faces(ui, egui::Id::new("call_spectators"), channel, viewers, right - 10.0, cy);
         }
         let mut x = left_start;
         if show_chevron {
@@ -569,7 +552,7 @@ impl RustCord {
                 let speaking = !ringing && self.is_speaking(id);
                 let person = Rc::new(Person { user, name, color, color2 });
                 let background = self.usrbg_voice_background(id);
-                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, watched: false, stream_muted: None, background }, live)
+                tiles_of(Tile { id, person, muted, deafened, server: flags.server_muted, speaking, screen: false, stream_preview: None, preview: None, me: me_tile, ringing, beside: false, watched: false, stream_muted: None, background, viewers: Vec::new() }, live)
             })
             .collect()
     }
@@ -625,6 +608,7 @@ impl RustCord {
                 }
             } else if tile.me {
                 tile.preview = own_stream.clone();
+                tile.viewers = self.own_stream_viewers();
             } else if let Some((_, frame)) = watched.iter().find(|(s, _)| *s == tile.id) {
                 tile.preview = frame.clone();
                 // On screen here: no picture-in-picture window for it.
@@ -684,6 +668,7 @@ impl RustCord {
             }
             if tile.screen {
                 self.stream_overlay(ui, rect, (!tile.me).then_some(tile.id));
+                self.viewers_on_picture(ui, rect, channel, &tile.viewers);
                 streams.push((tile.id, rect.size()));
             }
             if let Some(act) = tile_buttons(ui, rect, tile, names) {
@@ -784,7 +769,7 @@ impl RustCord {
         }
         let ephemeral = msg.flags & (1 << 6) != 0;
         let blocked = self.store.relationships.get(&msg.author.id).is_some_and(|r| r.kind == 2 || r.user_ignored);
-        if ephemeral || blocked || self.voice_ui.prefs.message_previews_off.contains(&channel.0) {
+        if ephemeral || blocked || self.voice_ui.prefs.message_previews_off.contains(&channel.0) || self.chat_covered(channel) {
             return;
         }
         let text = match super::chat::reply_placeholder(msg) {
@@ -1417,8 +1402,9 @@ fn paint_tile_body(ui: &mut Ui, t: &Theme, rect: Rect, tile: &Tile, watched: boo
         true => p.layout_no_wrap(person.name.clone(), font.clone(), Color32::WHITE).size().x,
     };
     let inner = mark.map_or(0.0, |_| 16.0) + if mark.is_some() && names { 4.0 } else { 0.0 } + name_w;
-    // (Clear of the Options button on the right.)
-    let tag_w = (inner + 16.0).min(rect.width() - 24.0 - 40.0).max(32.0);
+    // (Clear of the Options button, or your stream's viewers, on the right.)
+    let right = super::viewers::room_on_picture(rect, tile.viewers.len()).max(40.0);
+    let tag_w = (inner + 16.0).min(rect.width() - 24.0 - right).max(32.0);
     let tag = Rect::from_min_size(pos2(rect.left() + 12.0, rect.bottom() - 44.0), vec2(tag_w, 32.0));
     p.rect_filled(tag, 8.0, TAG_BG);
     let mut x = tag.left() + 8.0;
@@ -1505,12 +1491,13 @@ mod tests {
     #[test]
     fn a_live_person_has_a_camera_tile_and_a_stream_tile() {
         let person = Rc::new(Person { user: None, name: "a".into(), color: Color32::BLACK, color2: None });
-        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, watched: false, stream_muted: None, background: None };
+        let tile = || Tile { id: Id(5), person: person.clone(), muted: true, deafened: false, server: true, speaking: true, screen: false, stream_preview: None, preview: None, me: false, ringing: false, beside: false, watched: false, stream_muted: None, background: None, viewers: vec![Id(6)] };
         assert_eq!(tiles_of(tile(), false).count(), 1);
         let tiles: Vec<Tile> = tiles_of(tile(), true).collect();
         assert_eq!(tiles.iter().map(|t| t.screen).collect::<Vec<_>>(), [false, true]);
         assert!(tiles[0].muted && tiles[0].speaking);
         assert!(!tiles[1].muted && !tiles[1].server && !tiles[1].speaking, "the stream's tile has no voice marks");
+        assert!(tiles[1].viewers.is_empty(), "they are filled in for your own stream only");
         assert!(Rc::ptr_eq(&tiles[0].person, &tiles[1].person), "one copy of who they are");
     }
 

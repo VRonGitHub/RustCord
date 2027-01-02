@@ -520,6 +520,8 @@ fn parse_masked(chars: &[char]) -> Option<(String, String, usize)> {
     let mut inner = 0;
     while let Some(c) = chars.get(i) {
         match c {
+            // (A bracket after a backslash closes nothing.)
+            '\\' if chars.get(i + 1).is_some_and(|next| !next.is_whitespace()) => i += 1,
             '>' if angled => break,
             ')' if inner == 0 && !angled => break,
             '(' => inner += 1,
@@ -544,7 +546,72 @@ fn parse_masked(chars: &[char]) -> Option<(String, String, usize)> {
     if chars.get(i) != Some(&')') || !(url.starts_with("https://") || url.starts_with("http://")) {
         return None;
     }
-    Some((chars[1..close].iter().collect(), url, i + 1))
+    Some((chars[1..close].iter().collect(), unescaped(&url), i + 1))
+}
+
+/// An address without the backslashes that keep marks in it from meaning
+/// anything ("https://a.b/c\_d").
+fn unescaped(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let mut chars = url.chars().peekable();
+    while let Some(c) = chars.next() {
+        let escaped = if c == '\\' { chars.next_if(|next| !next.is_ascii_alphanumeric()) } else { None };
+        out.push(escaped.unwrap_or(c));
+    }
+    out
+}
+
+/// Whether a masked link hides where it goes or claims to go somewhere else:
+/// its text is an address, a place on Discord, a mention or nothing at all, or
+/// its address is none a person could read. Discord web (module 694403) shows
+/// such a link as it was written, address and all.
+fn misleading(text: &str, url: &str) -> bool {
+    let site = url.split('/').nth(2).unwrap_or_default();
+    if url.chars().any(unseen) || site.contains('%') || (url.contains('\\') && url.contains("discord")) || url::Url::parse(url).is_err() {
+        return true;
+    }
+    // The text as a person sees it: nothing invisible in it, no marks of
+    // styles, and letters that look like others read as those.
+    let said: String = text.chars().filter(|c| !unseen(*c) && !"*_~|`".contains(*c)).map(look_alike).collect();
+    let address = ["http://", "https://", "steam://"].into_iter().flat_map(|scheme| said.match_indices(scheme)).any(|(at, scheme)| said[at + scheme.len()..].starts_with(|c: char| c != ' ' && c != '<'));
+    let chars: Vec<char> = said.chars().collect();
+    let mention = (0..chars.len()).any(|i| match chars[i] {
+        '<' => parse_angle(&chars[i..]).is_some_and(|(inline, _)| !matches!(inline, Inline::Emoji { .. } | Inline::Timestamp { .. })),
+        '@' => starts(&chars, i, "@everyone") || starts(&chars, i, "@here"),
+        _ => false,
+    });
+    said.trim().is_empty() || address || mention || crate::invites::names_a_place(&said)
+}
+
+/// Characters that show nothing, turn the reading direction around, or are a
+/// space of another width.
+fn unseen(c: char) -> bool {
+    let odd_space = (c.is_control() || c.is_whitespace()) && !matches!(c, ' ' | '\n');
+    odd_space || matches!(c, '\u{AD}' | '\u{34F}' | '\u{600}'..='\u{605}' | '\u{61C}' | '\u{6DD}' | '\u{70F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{1D173}'..='\u{1D17A}' | '\u{E0000}'..='\u{E007F}')
+}
+
+/// The sign of "https://" that `c` can be taken for, or else `c` itself:
+/// Discord web's list, and the wide "T" and "/".
+fn look_alike(c: char) -> char {
+    match c {
+        'H' | '\u{4BB}' | '\u{570}' | '\u{13C2}' | '\u{210E}' | '\u{FF48}' => 'h',
+        'T' | '\u{FF54}' => 't',
+        'P' | '\u{3C1}' | '\u{3F1}' | '\u{440}' | '\u{48F}' | '\u{2374}' | '\u{2CA3}' | '\u{FF50}' => 'p',
+        'S' | '\u{1BD}' | '\u{455}' | '\u{A731}' | '\u{ABAA}' | '\u{10448}' | '\u{118C1}' | '\u{FF53}' => 's',
+        ';' | '\u{2D0}' | '\u{2F8}' | '\u{37E}' | '\u{589}' | '\u{5C3}' | '\u{703}' | '\u{704}' | '\u{903}' | '\u{A83}' | '\u{16EC}' | '\u{1803}' | '\u{1809}' | '\u{205A}' | '\u{2236}' | '\u{A4FD}' | '\u{A789}' | '\u{FE30}' | '\u{FF1A}' => ':',
+        '\u{1735}' | '\u{2041}' | '\u{2044}' | '\u{2215}' | '\u{2571}' | '\u{27CB}' | '\u{29F8}' | '\u{2CC6}' | '\u{2F03}' | '\u{3033}' | '\u{30CE}' | '\u{31D3}' | '\u{4E3F}' | '\u{FF0F}' | '\u{1D23A}' => '/',
+        // The bold, slanted, … letters of formulas: twice 26 of each kind.
+        '\u{1D400}'..='\u{1D6A3}' => match (c as u32 - 0x1D400) % 52 {
+            33 => 'h',
+            41 => 'p',
+            44 => 's',
+            45 => 't',
+            _ => c,
+        },
+        // And the Greek ones, 58 of each kind: a rho.
+        '\u{1D6A8}'..='\u{1D7CB}' if matches!((c as u32 - 0x1D6A8) % 58, 42 | 56) => 'p',
+        _ => c,
+    }
 }
 
 /// What opens and closes a style. The longest match wins, and of two as long the later one, as on Discord.
@@ -614,6 +681,8 @@ impl Reader<'_> {
         let chars = &text.chars[..to];
         let mut buf = String::new();
         let mut i = from;
+        // Up to here the text is shown as it was written.
+        let mut as_written = from;
 
         macro_rules! flush {
             () => {
@@ -636,6 +705,19 @@ impl Reader<'_> {
 
             if c == CODE && text.code[self.row] {
                 self.code_in[self.row] = st.spoiler;
+                i += 1;
+                continue;
+            }
+
+            if let Some(len) = crate::emoji::emoji_len(chars, i) {
+                flush!();
+                self.put(Inline::Unicode { seq: chars[i..i + len].iter().collect(), style: st.clone() }, st);
+                i += len;
+                continue;
+            }
+
+            if i < as_written {
+                buf.push(c);
                 i += 1;
                 continue;
             }
@@ -678,6 +760,10 @@ impl Reader<'_> {
 
             if c == '[' {
                 if let Some((text, url, len)) = parse_masked(&chars[self.reach(i, to)]) {
+                    if misleading(&text, &url) {
+                        as_written = i + len;
+                        continue;
+                    }
                     flush!();
                     // Formatting inside the link text: [**bold**](…), [*it*](…).
                     let mut style = st.clone();
@@ -737,6 +823,15 @@ impl Reader<'_> {
                 continue;
             }
 
+            if c == ':' {
+                if let Some((seq, len)) = named_emoji(&chars[i..]) {
+                    flush!();
+                    self.put(Inline::Unicode { seq, style: st.clone() }, st);
+                    i += len;
+                    continue;
+                }
+            }
+
             if c == '@' {
                 if let Some(word) = ["@everyone", "@here"].into_iter().find(|w| starts(chars, i, w)) {
                     flush!();
@@ -744,13 +839,6 @@ impl Reader<'_> {
                     i += word.len();
                     continue;
                 }
-            }
-
-            if let Some(len) = crate::emoji::emoji_len(chars, i) {
-                flush!();
-                self.put(Inline::Unicode { seq: chars[i..i + len].iter().collect(), style: st.clone() }, st);
-                i += len;
-                continue;
             }
 
             if depth < DEEPEST && matches!(c, '*' | '_' | '~' | '|') {
@@ -786,6 +874,22 @@ impl Reader<'_> {
         }
         flush!();
     }
+}
+
+/// An emoji called by its name at the start of `chars` (":basketball:"), as
+/// many bots send them, and how long that is.
+fn named_emoji(chars: &[char]) -> Option<(String, usize)> {
+    /// (The longest name, with a skin tone, has 84 characters.)
+    const LONGEST: usize = 90;
+    let colon = |from: usize| {
+        let len = chars.iter().skip(from).take(LONGEST).position(|c| *c == ':' || c.is_whitespace()).filter(|len| *len > 0)?;
+        (chars[from + len] == ':').then_some(from + len)
+    };
+    let named = |end: usize| crate::emoji::named(&chars[1..end].iter().collect::<String>()).map(|emoji| (emoji.into_owned(), end + 1));
+    let end = colon(1)?;
+    // (":wave::skin-tone-3:" is one.)
+    let toned = (chars.get(end + 1) == Some(&':')).then(|| colon(end + 2)).flatten();
+    toned.and_then(named).or_else(|| named(end))
 }
 
 /// Code between backticks at the start of `chars`, as many before it as
@@ -845,8 +949,8 @@ pub fn spoiler_word() -> String {
 }
 
 /// A message in plain words, as Discord's notifications put it: `name` says
-/// how a mention, a channel or a time reads, an emoji is `:name:`, and a
-/// spoiler is only named. Bold and the like keep their marks.
+/// how a mention, a channel or a time reads, a server's emoji is `:name:`,
+/// and a spoiler is only named. Bold and the like keep their marks.
 pub fn plain(text: &str, name: impl Fn(&Inline) -> Option<String>) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -872,6 +976,13 @@ pub fn plain(text: &str, name: impl Fn(&Inline) -> Option<String>) -> String {
                 if let Some(end) = starts(&chars, i, "||").then(|| closing(&chars, i, "||", Marker::Spoiler)).flatten() {
                     out.push_str(&spoiler_word());
                     i = end + 2;
+                    continue;
+                }
+            }
+            ':' => {
+                if let Some((emoji, len)) = named_emoji(&chars[i..]) {
+                    out.push_str(&emoji);
+                    i += len;
                     continue;
                 }
             }
@@ -1011,6 +1122,61 @@ mod tests {
     }
 
     #[test]
+    fn a_link_that_claims_to_go_elsewhere_is_shown_as_written() {
+        let all = [
+            // Its text is an address, however it is written…
+            "[https://discord.com](https://evil.example)",
+            "[HTTP://discord.com](https://evil.example)",
+            "[log in: https://discord.com](https://evil.example)",
+            "[ht\u{200B}tps://discord.com](https://evil.example)",
+            "[\u{FF48}t\u{1D42D}ps\u{A789}\u{2044}\u{2215}discord.com](https://evil.example)",
+            "[**https**://discord.com](https://evil.example)",
+            "[`https://discord.com`](https://evil.example)",
+            "[steam://run/5](https://evil.example)",
+            // … a place on Discord, someone, or nothing.
+            "[discord.gg/rust](https://evil.example)",
+            "[join discord.com/**invite**/rust](https://evil.example)",
+            "[a [b](https://x.y)](https://evil.example)",
+            "[hey <@5>](https://evil.example)",
+            "[</ban:5>](https://evil.example)",
+            "[<id:customize>](https://evil.example)",
+            "[@everyone](https://evil.example)",
+            "[](https://evil.example)",
+            "[ ** ](https://evil.example)",
+            "[\u{200B}](https://evil.example)",
+            // Its address can't be read.
+            "[a](https://evil%2Eexample)",
+            "[a](https://a@evil\u{202E}.example)",
+            "[a](https://discord.gg\\rust)",
+            "[a](https://)",
+        ];
+        for text in all {
+            assert_eq!(lines(text), [text]);
+        }
+        // What is in it means nothing, what is after it does, and its emoji
+        // are still pictures.
+        assert_eq!(lines("**a [*b* https://c.d](\nhttps://e.f) *g***"), ["[b a [*b* https://c.d](]", "[b https://e.f) ][bi g]"]);
+        assert!(line("[🦀 https://a.b](https://c.d)").iter().any(|i| matches!(i, Inline::Unicode { .. })));
+        assert_eq!(lines("||[@here](https://a.b)||"), ["[| [@here](https://a.b)]"]);
+    }
+
+    #[test]
+    fn other_masked_links_stay_links() {
+        for (text, address) in [
+            ("Rust's site", "https://rust-lang.org"),
+            // (The dialog names the site it goes to.)
+            ("discord.com/login", "https://evil.example"),
+            ("http: a protocol", "https://a.b"),
+            ("read me @home", "https://a.b/%41?c=%20"),
+            ("🦀 <:a:1> <t:1:R> a_b | `c`", "http://user:pass@a.b:81"),
+        ] {
+            assert_eq!(lines(&format!("[{text}]({address})")), [format!("({text}→{address})")]);
+        }
+        // A backslash before a mark isn't part of the address.
+        assert_eq!(lines("[a](https://b.c/d\\_e\\)f)"), ["(a→https://b.c/d_e)f)"]);
+    }
+
+    #[test]
     fn a_message_in_plain_words() {
         let name = |i: &Inline| match i {
             Inline::User(Id(5)) => Some("@Lars".to_string()),
@@ -1086,6 +1252,32 @@ mod tests {
         assert!(matches!(&v[1], Inline::Unicode { seq, .. } if seq == "🦀"));
         assert!(is_emoji_only(&parse("🦀 🦀")));
         assert!(!is_emoji_only(&parse("hi 🦀")));
+    }
+
+    #[test]
+    fn emoji_called_by_their_names_are_the_emoji() {
+        // (Each emoji in brackets, without U+FE0F; text as it is.)
+        let read = |text: &str| -> String {
+            line(text)
+                .iter()
+                .map(|i| match i {
+                    Inline::Unicode { seq, style } => format!("[{}{}]", if style.bold { "b " } else { "" }, seq.replace('\u{FE0F}', "")),
+                    Inline::Text(t, style) => format!("{}{t}", if style.code { "code " } else { "" }),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(read(":basketball: scores:goal:!"), "[🏀] scores[🥅]!");
+        assert_eq!(read("**:trophy: won** :wave::skin-tone-3::wave:"), "[b 🏆] won [👋🏽][👋]");
+        assert_eq!(read(":goal::nope:goal:"), "[🥅]:nope[🥅]");
+        // What is none stays as it was written, and so does code and what's escaped.
+        for same in ["10:30:15", "a: b :c", "::", ":::", ": goal :", ":de:", ":goal", "goal:"] {
+            assert_eq!(read(same), same);
+        }
+        assert_eq!(read("`:goal:`"), "code :goal:");
+        assert_eq!(read("\\:goal:"), ":goal:");
+        assert!(is_emoji_only(&parse(":goal: :basketball:")) && !is_emoji_only(&parse(":goal: a")));
+        assert_eq!(plain("won :basketball: at 10:30:15 `:goal:`", |_| None), "won 🏀 at 10:30:15 `:goal:`");
     }
 
     fn texts(v: &[Inline]) -> Vec<(String, Style)> {

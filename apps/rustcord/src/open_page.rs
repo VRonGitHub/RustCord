@@ -38,7 +38,7 @@ impl OpenPage {
 }
 
 impl RustCord {
-    fn open_page(&self) -> OpenPage {
+    pub(crate) fn open_page(&self) -> OpenPage {
         let home = self.current_guild.is_none();
         if self.screen != Screen::Main {
             OpenPage::None

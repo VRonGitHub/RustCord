@@ -29,7 +29,7 @@ impl RustCord {
             return;
         }
         // (Those that ran, the busiest first.)
-        let mut rows: Vec<(&str, rencord::Used, Option<usize>)> = self.rencord.entries().iter().map(|e| (e.meta.name, e.used, None)).collect();
+        let mut rows: Vec<(&str, rencord::Used, Option<usize>)> = self.rencord.entries().iter().map(|e| (e.title.as_str(), e.used, None)).collect();
         rows.extend(self.rencord.external.entries().iter().map(|e| (e.id.as_str(), e.used, e.memory())));
         rows.retain(|(_, used, memory)| used.calls > 0 || memory.is_some());
         rows.sort_by(|a, b| b.1.time.cmp(&a.1.time).then_with(|| a.0.cmp(b.0)));

@@ -383,6 +383,11 @@ impl RustCord {
 /// Entries per page (Discord's own client asks for 50).
 const AUDIT_PAGE: usize = 50;
 
+/// What Discord calls an entry of the audit log, by its `action_type`.
+pub(crate) fn audit_action(kind: u64) -> &'static str {
+    ACTIONS.iter().find(|(n, _)| *n == kind).map_or("another change", |(_, label)| *label)
+}
+
 /// Discord's "Filter by Action" list: (action_type, label).
 const ACTIONS: &[(u64, &str)] = &[
     (1, "Update Server"),

@@ -8,7 +8,9 @@ use crate::{
     output::OutputEvent,
     text_selection,
     text_selection::{
-        text_cursor_state::cursor_rect, visuals::paint_text_selection, CCursorRange, CursorRange,
+        text_cursor_state::cursor_rect,
+        visuals::{paint_composed_text, paint_text_selection},
+        CCursorRange, CursorRange,
     },
     vec2, Align, Align2, Color32, Context, CursorIcon, Event, EventFilter, FontSelection, Id,
     ImeEvent, Key, KeyboardShortcut, Margin, Modifiers, NumExt, Response, Sense, Shape, TextBuffer,
@@ -700,8 +702,12 @@ impl<'t> TextEdit<'t> {
             }
 
             let has_focus = ui.memory(|mem| mem.has_focus(id));
+            // RustCord: text that is still being composed isn't shown as
+            // selected, which every word of it was.
+            let composing =
+                state.ime_composed.is_some() && state.ime_composed == state.cursor.char_range();
 
-            if has_focus {
+            if has_focus && !composing {
                 if let Some(cursor_range) = state.cursor.range(&galley) {
                     // Add text selection rectangles to the galley:
                     paint_text_selection(&mut galley, ui.visuals(), &cursor_range, None);
@@ -712,6 +718,15 @@ impl<'t> TextEdit<'t> {
 
             if has_focus {
                 if let Some(cursor_range) = state.cursor.range(&galley) {
+                    if composing {
+                        paint_composed_text(
+                            &painter,
+                            galley_pos,
+                            &galley,
+                            &cursor_range,
+                            text_color,
+                        );
+                    }
                     let primary_cursor_rect =
                         cursor_rect(galley_pos, &galley, &cursor_range.primary, row_height);
 
@@ -760,6 +775,7 @@ impl<'t> TextEdit<'t> {
         // Ensures correct IME behavior when the text input area gains or loses focus.
         if state.ime_enabled && (response.gained_focus() || response.lost_focus()) {
             state.ime_enabled = false;
+            state.ime_composed = None;
             if let Some(mut ccursor_range) = state.cursor.char_range() {
                 ccursor_range.secondary.index = ccursor_range.primary.index;
                 state.cursor.set_char_range(Some(ccursor_range));
@@ -1029,7 +1045,9 @@ fn events(
                             text.insert_text_at(&mut ccursor, text_mark, char_limit);
                         }
                         state.ime_cursor_range = cursor_range;
-                        Some(CCursorRange::two(start_cursor, ccursor))
+                        let composed = CCursorRange::two(start_cursor, ccursor);
+                        state.ime_composed = Some(composed).filter(|_| !text_mark.is_empty());
+                        Some(composed)
                     }
                 }
                 ImeEvent::Commit(prediction) => {
@@ -1037,10 +1055,20 @@ fn events(
                         None
                     } else {
                         state.ime_enabled = false;
+                        state.ime_composed = None;
 
+                        // (By where they start: the first word composed
+                        // takes the place of what was selected, and that may
+                        // have been done from its end.)
+                        let start = |range: &CursorRange| {
+                            range
+                                .primary
+                                .ccursor
+                                .index
+                                .min(range.secondary.ccursor.index)
+                        };
                         if !prediction.is_empty()
-                            && cursor_range.secondary.ccursor.index
-                                == state.ime_cursor_range.secondary.ccursor.index
+                            && start(&cursor_range) == start(&state.ime_cursor_range)
                         {
                             let mut ccursor = text.delete_selected(&cursor_range);
                             text.insert_text_at(&mut ccursor, prediction, char_limit);
@@ -1053,6 +1081,7 @@ fn events(
                 }
                 ImeEvent::Disabled => {
                     state.ime_enabled = false;
+                    state.ime_composed = None;
                     None
                 }
             },
@@ -1178,5 +1207,94 @@ fn check_for_mutating_key_press(
         }
 
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SELECTED: Color32 = Color32::from_rgb(1, 2, 3);
+    const TEXT: Color32 = Color32::from_rgb(4, 5, 6);
+
+    /// One frame of a focused text field: whether it highlighted anything as
+    /// selected, and how many lines it drew under its text.
+    fn frame(ctx: &Context, text: &mut String, events: Vec<Event>) -> (bool, usize) {
+        let input = crate::RawInput { events, ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            crate::CentralPanel::default().show(ctx, |ui| {
+                ui.visuals_mut().selection.bg_fill = SELECTED;
+                let field = TextEdit::multiline(text).text_color(TEXT).frame(false);
+                ui.add(field).request_focus();
+            });
+        });
+        let (mut highlighted, mut lines) = (false, 0);
+        for shape in out.shapes {
+            match shape.shape {
+                Shape::Text(t) => {
+                    let mut drawn = t.galley.rows.iter().flat_map(|r| &r.visuals.mesh.vertices);
+                    highlighted |= drawn.any(|v| v.color == SELECTED);
+                }
+                Shape::Rect(r) if r.fill == TEXT && r.rect.height() == 1.0 => {
+                    assert!(r.rect.width() > 5.0);
+                    lines += 1;
+                }
+                _ => {}
+            }
+        }
+        (highlighted, lines)
+    }
+
+    /// Vietnamese, Japanese, Chinese and Korean are typed this way, and every
+    /// word was highlighted like selected text until it was done.
+    #[test]
+    fn a_word_being_composed_is_underlined_not_highlighted() {
+        let ctx = Context::default();
+        let mut text = String::from("xin ");
+        let ime = |e: ImeEvent| vec![Event::Ime(e)];
+        frame(&ctx, &mut text, vec![]);
+        frame(&ctx, &mut text, ime(ImeEvent::Enabled));
+        assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit("cha".into()))), (false, 1));
+        assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit("chào".into()))), (false, 1));
+        assert_eq!(text, "xin chào");
+        assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Commit("chào".into()))), (false, 0));
+        assert_eq!(text, "xin chào");
+        // What you select yourself is highlighted as ever.
+        let select_all = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        assert_eq!(frame(&ctx, &mut text, vec![select_all]), (true, 0));
+        // Composing takes its place; given up, nothing is left.
+        frame(&ctx, &mut text, ime(ImeEvent::Enabled));
+        assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit("a".into()))), (false, 1));
+        assert_eq!(frame(&ctx, &mut text, ime(ImeEvent::Preedit(String::new()))), (false, 0));
+        assert_eq!(text, "");
+    }
+
+    /// What was selected from its end to its start is replaced like any other.
+    #[test]
+    fn a_composed_word_replaces_what_was_selected_backwards() {
+        let ctx = Context::default();
+        let mut text = String::from("abc");
+        let press = |key, modifiers| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let back = press(Key::ArrowLeft, Modifiers::SHIFT);
+        frame(&ctx, &mut text, vec![]);
+        let select = vec![press(Key::End, Modifiers::NONE), back.clone(), back];
+        frame(&ctx, &mut text, select);
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Enabled)]);
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Preedit("n".into()))]);
+        assert_eq!(text, "an");
+        frame(&ctx, &mut text, vec![Event::Ime(ImeEvent::Commit("ん".into()))]);
+        assert_eq!(text, "aん");
     }
 }

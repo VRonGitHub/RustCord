@@ -237,7 +237,8 @@ impl RustCord {
         true
     }
 
-    fn end_stage(&mut self, ch: Id) {
+    /// The Stage is over, for everyone in it.
+    pub(crate) fn end_stage(&mut self, ch: Id) {
         self.api("stage:end", reqwest::Method::DELETE, format!("/stage-instances/{ch}"), None);
     }
 
@@ -332,24 +333,33 @@ impl RustCord {
         });
         let topic = d.topic.trim().to_string();
         if done && !topic.is_empty() && !busy {
-            let ch = d.channel;
             if d.editing {
-                let privacy = self.store.stage_instances.get(&ch).map_or(GUILD_ONLY, |s| s.privacy_level);
-                self.api("stage:edit", reqwest::Method::PATCH, format!("/stage-instances/{ch}"), Some(json!({ "topic": topic, "privacy_level": privacy })));
+                self.edit_stage(d.channel, &topic);
             } else {
-                // (Discord web joins the Stage first if you aren't in it.)
-                if self.voice.as_ref().map(|v| v.channel) != Some(ch) {
-                    self.join_voice(ch);
-                }
-                self.stage_ui.starting = Some(ch);
-                let body = json!({ "channel_id": ch.to_string(), "topic": topic, "privacy_level": GUILD_ONLY, "guild_scheduled_event_id": null, "send_start_notification": d.notify && can_notify });
-                self.api("stage:start", reqwest::Method::POST, "/stage-instances", Some(body));
+                self.start_stage(d.channel, &topic, d.notify && can_notify);
             }
             return;
         }
         if !close && !cancel {
             self.stage_ui.dialog = Some(d);
         }
+    }
+
+    /// Start a Stage, and go on it (Discord web joins it first if you aren't
+    /// in it). `notify`: everyone is told.
+    pub(crate) fn start_stage(&mut self, ch: Id, topic: &str, notify: bool) {
+        if self.voice.as_ref().map(|v| v.channel) != Some(ch) {
+            self.join_voice(ch);
+        }
+        self.stage_ui.starting = Some(ch);
+        let body = json!({ "channel_id": ch.to_string(), "topic": topic, "privacy_level": GUILD_ONLY, "guild_scheduled_event_id": null, "send_start_notification": notify });
+        self.api("stage:start", reqwest::Method::POST, "/stage-instances", Some(body));
+    }
+
+    /// Another topic for the Stage that is on.
+    pub(crate) fn edit_stage(&mut self, ch: Id, topic: &str) {
+        let privacy = self.store.stage_instances.get(&ch).map_or(GUILD_ONLY, |s| s.privacy_level);
+        self.api("stage:edit", reqwest::Method::PATCH, format!("/stage-instances/{ch}"), Some(json!({ "topic": topic, "privacy_level": privacy })));
     }
 
     /// A Stage that hasn't started (Discord web's waiting screen): its

@@ -207,6 +207,7 @@ mod tests {
                 data: vec![1],
                 keyframe: true,
                 rotation: 0,
+                codec: crate::video_receive::VideoCodec::H264,
             },
             source: 70,
         }

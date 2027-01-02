@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use eframe::egui::style::ScrollStyle;
-use eframe::egui::{Context, Event, Frame, InnerResponse, RawInput, ScrollArea, TouchPhase, Ui};
+use eframe::egui::{Align, Context, Event, Frame, InnerResponse, Layout, RawInput, ScrollArea, TouchPhase, Ui, UiBuilder};
 
 /// The last pointer input came from a touch screen.
 static TOUCH: AtomicBool = AtomicBool::new(false);
@@ -104,6 +104,20 @@ pub fn both() -> ScrollArea {
     ScrollArea::both().drag_to_scroll(touch())
 }
 
+/// `area` in a window with a `margin` right of it: as in Discord's windows,
+/// the margin scrolls too, and the bar stands in it, not over the content.
+pub fn in_margin<R>(ui: &mut Ui, margin: f32, area: ScrollArea, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let wide = room.with_max_x(room.right() + margin);
+    let mut list = ui.new_child(UiBuilder::new().max_rect(wide).layout(Layout::top_down(Align::Min)));
+    let out = area.auto_shrink([false, true]).show(&mut list, |ui| {
+        ui.set_max_width(room.width());
+        add(ui)
+    });
+    ui.advance_cursor_after_rect(out.inner_rect.with_max_x(room.right()));
+    out.inner
+}
+
 /// A menu's rows in its `frame`: in a window too short for them all they
 /// scroll, as in Discord's menus, so that none is out of reach. A menu that
 /// opens again starts at its top.
@@ -126,13 +140,33 @@ pub fn menu<R>(ui: &mut Ui, frame: Frame, rows: impl FnOnce(&mut Ui) -> R) -> In
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{pos2, vec2, CentralPanel, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
+    use eframe::egui::{pos2, vec2, Area, CentralPanel, Modifiers, MouseWheelUnit, PointerButton, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase};
 
     /// One frame's input; what is left of it for egui.
     fn frame(events: Vec<Event>) -> Vec<Event> {
         let mut raw = RawInput { events, ..Default::default() };
         note_input(&Context::default(), &mut raw);
         raw.events
+    }
+
+    #[test]
+    fn a_bar_in_the_margin_takes_no_room() {
+        let ctx = Context::default();
+        let mut seen = None;
+        for _ in 0..2 {
+            let _ = ctx.run(RawInput::default(), |ctx| {
+                Area::new("window".into()).show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_width(300.0);
+                    let width = in_margin(ui, 24.0, vertical().max_height(100.0), |ui| {
+                        ui.allocate_space(vec2(10.0, 400.0));
+                        ui.available_width()
+                    });
+                    seen = Some((width, ui.min_rect().size()));
+                });
+            });
+        }
+        assert_eq!(seen, Some((300.0, vec2(300.0, 100.0))));
     }
 
     #[test]

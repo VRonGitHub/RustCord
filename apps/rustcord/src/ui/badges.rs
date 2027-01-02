@@ -940,9 +940,9 @@ impl RustCord {
                 let m = egui::Area::new(egui::Id::new("badge_tile_menu")).order(Order::Tooltip).fixed_pos(at).constrain(true).show(ctx, |ui| {
                     ui.ctx().move_to_top(ui.layer_id());
                     super::ctx_menu_frame(&t).show(ui, |ui| {
-                        ui.set_width(161.0);
+                        super::menu_width(ui, 161.0);
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        let (hr, _) = ui.allocate_exact_size(vec2(161.0, 36.0), Sense::hover());
+                        let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
                         ui.painter().text(pos2(hr.left() + 8.0, hr.center().y), Align2::LEFT_CENTER, &b.name, crate::style::medium(14.0), t.text_muted);
                         if super::ctx_row(ui, &t, Some(icon::CIRCLE_INFO), "View Badge Details", None, false, true).clicked() {
                             menu_act = Some((id, 0));

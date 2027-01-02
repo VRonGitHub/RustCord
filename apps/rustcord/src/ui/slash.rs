@@ -17,15 +17,15 @@ use eframe::egui::{self, pos2, vec2, Align2, Color32, EventFilter, FontId, Key, 
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
-pub(super) const STRING: u64 = 3;
-pub(super) const INTEGER: u64 = 4;
-pub(super) const BOOLEAN: u64 = 5;
-pub(super) const USER: u64 = 6;
-pub(super) const CHANNEL: u64 = 7;
-pub(super) const ROLE: u64 = 8;
-pub(super) const MENTIONABLE: u64 = 9;
-pub(super) const NUMBER: u64 = 10;
-pub(super) const ATTACHMENT: u64 = 11;
+pub(crate) const STRING: u64 = 3;
+pub(crate) const INTEGER: u64 = 4;
+pub(crate) const BOOLEAN: u64 = 5;
+pub(crate) const USER: u64 = 6;
+pub(crate) const CHANNEL: u64 = 7;
+pub(crate) const ROLE: u64 = 8;
+pub(crate) const MENTIONABLE: u64 = 9;
+pub(crate) const NUMBER: u64 = 10;
+pub(crate) const ATTACHMENT: u64 = 11;
 
 /// Discord's limits on what a pill and the text after the pills hold.
 const MAX_VALUE: usize = 6000;
@@ -47,7 +47,7 @@ const AUTOCOMPLETE_KEPT: usize = 64;
 const ERROR_RED: Color32 = Color32::from_rgb(218, 62, 68);
 
 /// The option's type (3: string when it says nothing).
-pub(super) fn kind(def: &Value) -> u64 {
+pub(crate) fn kind(def: &Value) -> u64 {
     def["type"].as_u64().unwrap_or(STRING)
 }
 
@@ -64,10 +64,64 @@ pub(super) fn first_pills(defs: &[Value]) -> Vec<CommandOption> {
     defs.iter().filter(|d| required(d)).map(|d| CommandOption { name: name(d).to_string(), ..Default::default() }).collect()
 }
 
+/// Fills `pills` from what a pasted command says after its name ("query:
+/// Crab Rave volume: 50"), adding the optional ones it names. Returns what
+/// stands before the first option.
+pub(super) fn fill_pills(defs: &[Value], pills: &mut Vec<CommandOption>, given: &str) -> String {
+    // (An option's name starts a word; the longest wins: "user" and "user2".)
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    let mut from = 0;
+    while let Some(colon) = given[from..].find(':').map(|i| from + i) {
+        let word = given[..colon].rfind(char::is_whitespace).map_or(0, |i| i + given[i..].chars().next().map_or(1, char::len_utf8));
+        let called = &given[word..colon];
+        if let Some(def) = defs.iter().find(|d| name(d) == called && found.iter().all(|(_, n)| *n != called)) {
+            found.push((word, name(def)));
+        }
+        from = colon + 1;
+    }
+    for (i, (at, called)) in found.iter().enumerate() {
+        let end = found.get(i + 1).map_or(given.len(), |(next, _)| *next);
+        let text = given[at + called.len() + 1..end].trim().to_owned();
+        match pills.iter_mut().find(|p| p.name == *called) {
+            Some(pill) => pill.text = text,
+            None => pills.push(CommandOption { name: called.to_string(), text, ..Default::default() }),
+        }
+    }
+    given[..found.first().map_or(given.len(), |(at, _)| *at)].trim().to_owned()
+}
+
+/// A command being filled in as text, for copying: "/play query: Crab Rave".
+/// People, roles and channels go as mentions, so that pasting it means the
+/// same ones; a file can't be told in text.
+pub(super) fn as_text(d: &CommandDraft, defs: &[Value]) -> String {
+    let mut text = command_label(&d.cmd, &d.path);
+    for o in &d.options {
+        let of = defs.iter().find(|def| name(def) == o.name).map_or(STRING, kind);
+        let value = match &o.pick {
+            Some(p) if matches!(p.kind, PickKind::File | PickKind::Bytes(_)) => continue,
+            Some(p) => match (p.value.as_str(), of) {
+                (Some(id), USER) => format!("<@{id}>"),
+                (Some(id), ROLE) => format!("<@&{id}>"),
+                (Some(id), CHANNEL) => format!("<#{id}>"),
+                _ => p.label.clone(),
+            },
+            None => o.text.trim().to_owned(),
+        };
+        if !value.is_empty() {
+            text.push_str(&format!(" {}: {value}", o.name));
+        }
+    }
+    if !d.tail.trim().is_empty() {
+        text.push(' ');
+        text.push_str(d.tail.trim());
+    }
+    text
+}
+
 /// What typed values are looked up in. Built when values are checked (the
 /// caret leaving a pill, Enter), never every frame.
 #[derive(Default)]
-pub(super) struct Lookup {
+pub(crate) struct Lookup {
     /// (ID, username, the other names they go by here: display name, nickname).
     pub users: Vec<(Id, String, Vec<String>)>,
     pub roles: Vec<(Id, String)>,
@@ -203,7 +257,7 @@ fn bad_length(def: &Value, text: &str) -> Option<String> {
 
 /// The value an option sends, checked as Discord checks it: Ok(None) when an
 /// optional one is left empty, the message to show when it can't go.
-pub(super) fn check(def: &Value, opt: Option<&CommandOption>, look: &Lookup) -> Result<Option<Value>, String> {
+pub(crate) fn check(def: &Value, opt: Option<&CommandOption>, look: &Lookup) -> Result<Option<Value>, String> {
     let missing = || if required(def) { Err(crate::i18n::tr("This option is required. Specify a value.").to_string()) } else { Ok(None) };
     let Some(opt) = opt else { return missing() };
     if let Some(p) = &opt.pick {
@@ -499,7 +553,7 @@ impl RustCord {
     }
 
     /// Everything a typed value can name in this channel (see [`Lookup`]).
-    pub(super) fn command_lookup(&self, ch: Id) -> Lookup {
+    pub(crate) fn command_lookup(&self, ch: Id) -> Lookup {
         let guild = self.store.channels.get(&ch).and_then(|c| c.guild_id);
         let users = self
             .mention_pool(ch)
@@ -691,6 +745,46 @@ impl RustCord {
         }
         let mut send = false;
         let mut back_to_text = false;
+        // Ctrl+A takes all of the command, as it's one text on Discord: to
+        // copy, to cut, or to write over.
+        if in_row {
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+                d.all = true;
+            } else if d.all {
+                let (mut copy, mut gone, mut instead) = (false, false, None);
+                ui.input_mut(|i| {
+                    i.events.retain(|e| {
+                        match e {
+                            egui::Event::Copy => copy = true,
+                            egui::Event::Cut => (copy, gone) = (true, true),
+                            egui::Event::Text(s) | egui::Event::Paste(s) if !s.is_empty() => instead = Some(s.clone()),
+                            egui::Event::Key { key: Key::Backspace | Key::Delete, pressed: true, .. } => gone = true,
+                            _ => return true,
+                        }
+                        false
+                    });
+                    // (Any other key, or a click, lets go of it.)
+                    let other = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if !modifiers.command) || matches!(e, egui::Event::PointerButton { pressed: true, .. });
+                    d.all = !i.events.iter().any(other);
+                });
+                if copy {
+                    ui.ctx().copy_text(as_text(&d, &defs));
+                }
+                if gone || instead.is_some() {
+                    let text = instead.unwrap_or_default();
+                    let composer = egui::Id::new(("composer", ch.0));
+                    caret_to_end(ui, composer, &text);
+                    self.compose.focus_composer = true;
+                    self.compose.command_pick = Default::default();
+                    self.compose.command_auto = Default::default();
+                    self.drafts.insert(ch, text);
+                    ui.ctx().request_discard("the command is text again");
+                    return None;
+                }
+            }
+        } else {
+            d.all = false;
+        }
         if let Some(i) = d.at.filter(|&i| is_file_option(&defs, &d.options[i])) {
             if ui.input(crate::clipboard::pasted) {
                 if let Some(pick) = crate::clipboard::read_attachments().and_then(clip_pick) {
@@ -839,7 +933,13 @@ impl RustCord {
                     ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
                     ui.set_row_height(26.0);
                     let label = command_label(&d.cmd, &d.path);
-                    ui.add(egui::Label::new(egui::RichText::new(label).font(bold_font(16.0)).color(t.text_normal)).selectable(false));
+                    let all = d.all;
+                    let under = ui.painter().add(egui::Shape::Noop);
+                    let shown = ui.add(egui::Label::new(egui::RichText::new(label).font(bold_font(16.0)).color(t.text_normal)).selectable(false));
+                    let selected_bg = ui.visuals().selection.bg_fill;
+                    if all {
+                        ui.painter().set(under, egui::Shape::rect_filled(shown.rect.expand2(vec2(2.0, 1.0)), 2.0, selected_bg));
+                    }
                     let (picked_fg, picked_bg) = super::chat::pill_colors(&t, 0);
                     for opt in d.options.iter_mut() {
                         let id = pill_id(ch, &opt.name);
@@ -868,9 +968,11 @@ impl RustCord {
                             t.bg_tertiary
                         };
                         let p = ui.painter();
-                        p.rect_filled(r, 4.0, t.bg_selected);
+                        p.rect_filled(r, 4.0, if all { selected_bg } else { t.bg_selected });
                         let key_r = Rect::from_min_size(r.min + vec2(1.0, 1.0), vec2(key.size().x + 16.0, 24.0));
-                        p.rect_filled(key_r, egui::Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, t.surface_high);
+                        if !all {
+                            p.rect_filled(key_r, egui::Rounding { nw: 4.0, sw: 4.0, ne: 0.0, se: 0.0 }, t.surface_high);
+                        }
                         p.galley(pos2(key_r.left() + 8.0, key_r.center().y - key.size().y / 2.0), key, t.text_normal);
                         p.rect_stroke(r.shrink(0.5), 4.0, Stroke::new(1.0_f32, border));
                         let mut x = key_r.right() + 8.0;
@@ -1676,7 +1778,7 @@ fn file_target(d: &CommandDraft, defs: &[Value]) -> Option<usize> {
 }
 
 /// "/name group sub", as the command shows in the box.
-pub(super) fn command_label(cmd: &Value, path: &[String]) -> String {
+pub(crate) fn command_label(cmd: &Value, path: &[String]) -> String {
     let mut s = format!("/{}", cmd["name"].as_str().unwrap_or(""));
     for p in path {
         s.push(' ');
@@ -1894,11 +1996,37 @@ mod tests {
     }
 
     #[test]
+    fn a_copied_command_comes_back_when_it_is_pasted() {
+        let defs = [
+            serde_json::json!({ "type": STRING, "name": "query" }),
+            serde_json::json!({ "type": USER, "name": "user" }),
+            serde_json::json!({ "type": ATTACHMENT, "name": "image" }),
+        ];
+        let picked = |name: &str, value: &str, label: &str, kind| CommandOption {
+            text: label.into(),
+            pick: Some(OptionPick { value: value.into(), label: label.into(), kind }),
+            ..opt(name, "")
+        };
+        let options = vec![opt("query", "Crab: Rave "), picked("user", "1001", "@Ferris", PickKind::Mention), picked("image", "C:/a.png", "a.png", PickKind::File)];
+        let d = CommandDraft { channel: Id(1), cmd: serde_json::json!({ "name": "play" }), app_name: String::new(), app_icon: None, path: Vec::new(), options, tail: "please".into(), at: None, focus: None, all: true, error: None };
+        // (A file can't be told in text.)
+        assert_eq!(as_text(&d, &defs), "/play query: Crab: Rave user: <@1001> please");
+        let mut pills = vec![opt("query", "")];
+        assert_eq!(fill_pills(&defs, &mut pills, " query: Crab: Rave user: <@1001>"), "");
+        let got: Vec<_> = pills.iter().map(|p| (p.name.as_str(), p.text.as_str())).collect();
+        // ("Crab:" is no option: it belongs to the text.)
+        assert_eq!(got, [("query", "Crab: Rave"), ("user", "<@1001>")]);
+        // Nothing that names an option stays text.
+        assert_eq!(fill_pills(&defs, &mut pills, " see: this "), "see: this");
+        assert_eq!(pills.len(), 2);
+    }
+
+    #[test]
     fn a_removed_last_pill_is_no_file_target() {
         // Backspace in the last, empty pill removed it; the caret's pill
         // was still that one for the rest of the frame.
         let defs = [serde_json::json!({ "type": ATTACHMENT, "name": "image" })];
-        let mut d = CommandDraft { channel: Id(1), cmd: Value::Null, app_name: String::new(), app_icon: None, path: Vec::new(), options: vec![opt("image", "")], tail: String::new(), at: Some(1), focus: None, error: None };
+        let mut d = CommandDraft { channel: Id(1), cmd: Value::Null, app_name: String::new(), app_icon: None, path: Vec::new(), options: vec![opt("image", "")], tail: String::new(), at: Some(1), focus: None, all: false, error: None };
         assert_eq!(file_target(&d, &defs), Some(0), "the empty file option instead");
         d.options.clear();
         assert_eq!(file_target(&d, &defs), None);

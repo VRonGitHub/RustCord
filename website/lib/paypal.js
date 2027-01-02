@@ -2,7 +2,7 @@
 // every payment to /api/paypal/<key>. record() has PayPal confirm it and keeps the amount in the
 // site's database (schema.sql). The payer's name, e-mail address and note are in the message
 // too, and are never kept: people pay under their own name there and haven't chosen to show it.
-// Who connected Discord first (lib/discord.js) is shown under that name.
+// Who connected Discord first (lib/discord.js) is shown under that name, from LEAST on.
 import { thank } from "./discord.js";
 
 const CONFIRM = "https://ipnpb.paypal.com/cgi-bin/webscr";
@@ -18,6 +18,13 @@ const FAILED = new Set(["Denied", "Failed", "Expired", "Voided"]);
 // What can happen to one later, and whether the money goes or comes back.
 const LATER = new Map([["Refunded", -1], ["Reversed", -1], ["Canceled_Reversal", 1]]);
 const TOP = 10;
+
+// What a Discord account's donations have to come to, in US dollars, for its name on the site and
+// the role. PayPal's Donate button has no minimum, so any amount can come in.
+export const LEAST = 1;
+// Dollars reach an account in another currency at PayPal's own rate, which took 4.4 % in December
+// 2026: a dollar arrives as some 95 cents. Nobody who gave LEAST should miss out over that.
+const enough = (cents) => cents >= LEAST * 90;
 
 /**
  * Keeps the payment a message is about. Answers "recorded", "ignored" for what isn't a donation
@@ -65,16 +72,16 @@ export async function record(env, body) {
       donor?.code ?? null,
     )
     .run();
-  if (donor) await thank(env, donor);
+  if (donor) {
+    const own = (await gifts(db)).filter(({ discord }) => discord === donor.discord);
+    if (enough(own.reduce((sum, { cents }) => sum + cents, 0))) await thank(env, donor);
+  }
   return "recorded";
 }
 
-/**
- * How many donations came through PayPal and their total in dollars: each one's share that wasn't
- * paid back, at the exchange rate of the day it was made. For those who connected Discord also the
- * ten highest amounts and everyone's names, newest first; `names` false keeps every name off.
- */
-export async function summary(db, { names = true } = {}) {
+// Every donation there is, newest first: its share in US cents that wasn't paid back, at the exchange
+// rate of the day it was made, and who connected Discord for it.
+async function gifts(db) {
   const { results } = await db
     .prepare(
       `WITH later AS (SELECT parent, SUM(amount) AS amount FROM payments WHERE parent IS NOT NULL GROUP BY parent)
@@ -88,23 +95,38 @@ export async function summary(db, { names = true } = {}) {
        ORDER BY gift.received DESC, gift.rowid DESC`,
     )
     .all();
+  return results;
+}
+
+/**
+ * How many donations came through PayPal and their total in dollars. For those who connected
+ * Discord and gave enough also the ten highest amounts and everyone's names, newest first; `names`
+ * false keeps every name off.
+ */
+export async function summary(db, { names = true } = {}) {
+  const all = await gifts(db);
   const people = new Map();
   let total = 0;
   let unnamed = 0;
-  for (const { cents, discord, name } of results) {
+  for (const { cents, discord, name } of all) {
     if (!cents) continue;
     total += cents;
     if (!names || !name) {
       unnamed++;
       continue;
     }
-    const person = people.get(discord) ?? { name, cents: 0 };
+    const person = people.get(discord) ?? { name, cents: 0, times: 0 };
     person.cents += cents;
+    person.times++;
     people.set(discord, person);
   }
-  const named = [...people.values()];
+  const named = [];
+  for (const person of people.values()) {
+    if (enough(person.cents)) named.push(person);
+    else unnamed += person.times;
+  }
   return {
-    count: results.length,
+    count: all.length,
     unnamed,
     total: total / 100,
     top: named.toSorted((a, b) => b.cents - a.cents).slice(0, TOP).map(({ name, cents }) => ({ name, amount: cents / 100 })),

@@ -33,6 +33,9 @@ pub(crate) const OPUS_PAYLOAD_TYPE: u8 = 120;
 /// Go Live H.264 and its RFC 4588 retransmissions, as this client advertises them.
 pub(crate) const H264_PAYLOAD_TYPE: u8 = 101;
 pub(crate) const RTX_PAYLOAD_TYPE: u8 = 102;
+/// Go Live VP8 (receive-only) and its RFC 4588 retransmissions.
+pub(crate) const VP8_PAYLOAD_TYPE: u8 = 107;
+pub(crate) const VP8_RTX_PAYLOAD_TYPE: u8 = 108;
 /// Authenticated media-server bandwidth probes; never decoded.
 pub(crate) const PROBE_PAYLOAD_TYPE: u8 = 96;
 
@@ -384,7 +387,12 @@ impl Encryption {
             || packet[0] >> 6 != 2
             || !matches!(
                 packet[1] & 0x7f,
-                PROBE_PAYLOAD_TYPE | OPUS_PAYLOAD_TYPE | H264_PAYLOAD_TYPE | RTX_PAYLOAD_TYPE
+                PROBE_PAYLOAD_TYPE
+                    | OPUS_PAYLOAD_TYPE
+                    | H264_PAYLOAD_TYPE
+                    | RTX_PAYLOAD_TYPE
+                    | VP8_PAYLOAD_TYPE
+                    | VP8_RTX_PAYLOAD_TYPE
             )
         {
             return None;
@@ -903,11 +911,15 @@ impl Dave {
     pub fn prepare_protocol(&mut self, id: u16) {
         self.pending_protocol = Some(id);
     }
+    /// Discord carries out a transition it prepared. Where people come and go at the same
+    /// time it prepares the next one before that: the group is in the newest one's epoch
+    /// already, so an earlier one changes nothing any more, and neither does one RustCord
+    /// doesn't know (Discord's own client passes over it, too).
     pub fn execute(&mut self, id: u16) -> Result<(), &'static str> {
         let is_protocol = self.pending_protocol == Some(id);
         let is_mls = self.pending == Some(id);
         if !is_protocol && !is_mls {
-            return Err("Unexpected DAVE encryption transition");
+            return Ok(());
         }
         if is_protocol {
             self.pending_protocol = None;
@@ -1135,7 +1147,8 @@ mod tests {
         assert!(crypto.seal(&header, b"x").is_err());
         let mut dave = Dave::new(1, Some(2), 3).unwrap();
         assert!(!dave.ready);
-        assert!(dave.execute(0).is_err());
+        dave.execute(0).unwrap();
+        assert!(!dave.ready);
         let package = dave.key_package().unwrap();
         assert_eq!(&package[..5], &[26, 0, 1, 0, 2]);
         let package =

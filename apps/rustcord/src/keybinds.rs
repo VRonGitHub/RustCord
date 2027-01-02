@@ -83,6 +83,13 @@ pub type KeybindOverrides = BTreeMap<String, Option<Binding>>;
 const RECORDING: &str = "settings_keybind_recording";
 /// egui memory: Push to Talk's own key is being recorded.
 pub const PUSH_TO_TALK: &str = "settings_ptt_recording";
+pub const TOGGLE_RECORDING: &str = "settings_toggle_recording";
+
+/// While a custom shortcut is being recorded, the built-in ones stay quiet.
+pub fn recording_custom(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PUSH_TO_TALK)).unwrap_or(false)
+        || d.get_temp::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING)).is_some())
+}
 
 /// The shortcut being recorded in Settings, if any.
 pub fn recording(ctx: &egui::Context) -> Option<String> {
@@ -91,15 +98,25 @@ pub fn recording(ctx: &egui::Context) -> Option<String> {
 
 /// Record the next combination for shortcut `id`.
 pub fn start_recording(ctx: &egui::Context, id: &str) {
+    stop_recording(ctx);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new(RECORDING), id.to_string()));
 }
 
 /// Stop recording (the combination was taken, or cancelled).
 pub fn stop_recording(ctx: &egui::Context) {
+    crate::hotkey::end_recording();
     ctx.data_mut(|d| {
-        d.remove::<String>(egui::Id::new(RECORDING));
         d.remove::<bool>(egui::Id::new(PUSH_TO_TALK));
+        d.remove::<String>(egui::Id::new(RECORDING));
+        d.remove::<crate::hotkey::Toggle>(egui::Id::new(TOGGLE_RECORDING));
     });
+}
+
+/// The System and Voice & Video pages share the Push to Talk row.
+pub fn leave_system(ctx: &egui::Context, showing_push_to_talk: bool) {
+    if !showing_push_to_talk || !ctx.data(|d| d.get_temp::<bool>(egui::Id::new(PUSH_TO_TALK)).unwrap_or(false)) {
+        stop_recording(ctx);
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +125,19 @@ mod tests {
 
     fn keys(key: Key, modifier: bool, alt: bool, shift: bool) -> Binding {
         Binding { key: key.name().into(), modifier, alt, shift }
+    }
+
+    #[test]
+    fn voice_and_video_keeps_only_the_push_to_talk_recorder() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(PUSH_TO_TALK), true));
+        leave_system(&ctx, true);
+        assert!(recording_custom(&ctx));
+        leave_system(&ctx, false);
+        assert!(!recording_custom(&ctx));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(TOGGLE_RECORDING), crate::hotkey::Toggle::Mute));
+        leave_system(&ctx, true);
+        assert!(!recording_custom(&ctx));
     }
 
     #[test]

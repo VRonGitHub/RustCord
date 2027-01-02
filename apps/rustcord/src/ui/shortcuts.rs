@@ -826,7 +826,11 @@ impl RustCord {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("friends_search_edit")));
             }
         } else if let Some(ch) = self.current_channel.filter(|_| !self.guild_page_active() && !self.showing_call_view()) {
-            self.focus_channel_search(ctx, ch, prefill);
+            // (A post beside its forum is what you read there; a thread
+            // beside a channel, once you've clicked into its message box.)
+            let forum = self.store.channels.get(&ch).is_some_and(|c| discord::model::channel_kind::is_forum(c.kind));
+            let beside = self.split_thread().filter(|th| forum || self.compose.composer_owner == Some(*th));
+            self.focus_channel_search(ctx, beside.unwrap_or(ch), prefill);
         }
     }
 
@@ -884,7 +888,7 @@ impl RustCord {
             }
         }
         // While Settings records a shortcut, its keys belong to the recorder.
-        if self.settings_open && crate::keybinds::recording(ctx).is_some() {
+        if self.settings_open && (crate::keybinds::recording(ctx).is_some() || crate::keybinds::recording_custom(ctx)) {
             return;
         }
         let signed_in = self.screen == Screen::Main && !self.checks.is_up() && !self.account_held();

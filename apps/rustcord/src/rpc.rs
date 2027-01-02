@@ -6,15 +6,18 @@
 //! application ID, gets READY with your user, and sends SET_ACTIVITY; the
 //! activity goes into your presence next to your status and custom status. The
 //! first free pipe is used, so with the official app open, games keep talking
-//! to it.
+//! to it. A game that asked for it (SUBSCRIBE to ACTIVITY_JOIN) is told when
+//! you join a friend's party in it ([`crate::game_join`]).
 //!
 //! Only Rich Presence is served. The rest of the RPC API (OAuth authorize,
 //! guild and voice control) answers with an error: it would hand your account
 //! to any program on the PC.
 
+use crate::backend::{Emitter, Event};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc;
 
 /// Biggest frame RustCord accepts (activities are a few hundred bytes).
 const MAX_FRAME: usize = 64 * 1024;
@@ -23,6 +26,8 @@ const MAX_FRAME: usize = 64 * 1024;
 pub enum RpcEvent {
     /// A program set (Some) or cleared (None) its activity.
     Activity { socket: u64, client_id: String, activity: Option<Value> },
+    /// It wants to hear of the parties you join, or no longer.
+    Joins { socket: u64, client_id: String, on: bool },
     /// It disconnected (its activity goes with it).
     Closed { socket: u64 },
 }
@@ -30,8 +35,56 @@ pub enum RpcEvent {
 /// The user READY reports to games (set once you're logged in).
 pub type SharedUser = Arc<Mutex<Value>>;
 
+/// The programs to be told of the parties you join, by connection: for which
+/// application, and the way to them.
+type Listeners = Arc<Mutex<HashMap<u64, (String, mpsc::Sender<(u32, Value)>)>>>;
+
+/// The pipe as the backend holds it.
+#[derive(Default)]
+pub struct Pipe {
+    user: SharedUser,
+    listeners: Listeners,
+    server: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Pipe {
+    /// Open to programs from now on, as this user; closed again with `Null`.
+    pub fn set(&mut self, user: Value, em: &Emitter) {
+        if user.is_null() {
+            if let Some(server) = self.server.take() {
+                server.abort();
+            }
+            if let Ok(mut l) = self.listeners.lock() {
+                l.clear();
+            }
+        } else if self.server.is_none() {
+            let em = em.clone();
+            self.server = Some(tokio::spawn(serve(self.user.clone(), self.listeners.clone(), move |e| em.emit(Event::Rpc(e)))));
+        }
+        if let Ok(mut u) = self.user.lock() {
+            *u = user;
+        }
+    }
+
+    /// Tell the game of application `app` which party you join. False if it
+    /// isn't there to hear it.
+    pub fn join(&self, app: &str, secret: &str) -> bool {
+        tell_of_join(&self.listeners, app, secret)
+    }
+}
+
+fn tell_of_join(listeners: &Listeners, app: &str, secret: &str) -> bool {
+    let Ok(listeners) = listeners.lock() else { return false };
+    let join = json!({ "cmd": "DISPATCH", "data": { "secret": secret }, "evt": "ACTIVITY_JOIN", "nonce": Value::Null });
+    let mut told = false;
+    for (_, to) in listeners.values().filter(|(id, _)| id == app) {
+        told |= to.try_send((1, join.clone())).is_ok();
+    }
+    told
+}
+
 #[cfg(windows)]
-pub async fn serve<F>(user: SharedUser, on_event: F)
+async fn serve<F>(user: SharedUser, listeners: Listeners, on_event: F)
 where
     F: Fn(RpcEvent) + Send + Sync + Clone + 'static,
 {
@@ -58,10 +111,10 @@ where
         } else {
             let id = next;
             next += 1;
-            let (user, on_event) = (user.clone(), on_event.clone());
+            let (user, listeners, on_event) = (user.clone(), listeners.clone(), on_event.clone());
             let conn = server;
             while games.try_join_next().is_some() {}
-            games.spawn(async move { handle(conn, id, user, on_event).await });
+            games.spawn(async move { handle(conn, id, user, listeners, on_event).await });
         }
         server = match ServerOptions::new().create(&name) {
             Ok(s) => s,
@@ -76,7 +129,7 @@ where
 /// Linux and macOS: Discord's `discord-ipc-N` Unix socket, in the runtime folder
 /// where games look for it.
 #[cfg(unix)]
-pub async fn serve<F>(user: SharedUser, on_event: F)
+async fn serve<F>(user: SharedUser, listeners: Listeners, on_event: F)
 where
     F: Fn(RpcEvent) + Send + Sync + Clone + 'static,
 {
@@ -94,7 +147,15 @@ where
         if path.exists() && std::os::unix::net::UnixStream::connect(&path).is_err() {
             let _ = std::fs::remove_file(&path);
         }
-        if let Ok(listener) = UnixListener::bind(&path) {
+        // Only this user may connect, from the moment the socket is there:
+        // without XDG_RUNTIME_DIR it sits in a shared folder. Games run as the
+        // same user, so nothing changes for them.
+        // SAFETY: the umask only says how private new files are, and is put
+        // back at once.
+        let before = unsafe { libc::umask(0o077) };
+        let bound = UnixListener::bind(&path);
+        unsafe { libc::umask(before) };
+        if let Ok(listener) = bound {
             chosen = Some((path, listener));
             break;
         }
@@ -103,15 +164,6 @@ where
         log::warn!("rpc: every discord-ipc socket is in use; Rich Presence is off");
         return;
     };
-    // Only this user may connect. Without XDG_RUNTIME_DIR the socket sits in
-    // a shared folder, and its mode would otherwise depend on the umask. Games
-    // run as the same user, so nothing changes for them.
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-            log::warn!("rpc: could not make {} private: {e}", path.display());
-        }
-    }
     log::info!("rpc: serving Rich Presence on {}", path.display());
     // (Dropped with this task, which hangs up on the games.)
     let mut games = tokio::task::JoinSet::new();
@@ -121,9 +173,9 @@ where
             Ok((conn, _)) => {
                 let id = next;
                 next += 1;
-                let (user, on_event) = (user.clone(), on_event.clone());
+                let (user, listeners, on_event) = (user.clone(), listeners.clone(), on_event.clone());
                 while games.try_join_next().is_some() {}
-                games.spawn(async move { handle(conn, id, user, on_event).await });
+                games.spawn(async move { handle(conn, id, user, listeners, on_event).await });
             }
             Err(e) => {
                 log::warn!("rpc: accept failed: {e}");
@@ -159,19 +211,38 @@ async fn write_frame<S: tokio::io::AsyncWrite + Unpin>(s: &mut S, op: u32, paylo
 }
 
 /// One program's connection: handshake, then commands until it goes away.
-async fn handle<S, F>(mut s: S, socket: u64, user: SharedUser, on_event: F)
+async fn handle<S, F>(s: S, socket: u64, user: SharedUser, listeners: Listeners, on_event: F)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     F: Fn(RpcEvent),
 {
+    let (from, mut to) = tokio::io::split(s);
+    // (Few at a time: a program that doesn't read its answers isn't read either.)
+    let (tx, mut rx) = mpsc::channel::<(u32, Value)>(16);
+    let answers = async move {
+        while let Some((op, body)) = rx.recv().await {
+            if write_frame(&mut to, op, &body).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::join!(listen(from, tx, socket, user, listeners, on_event), answers);
+}
+
+/// What one program says; the answers go to `tx`.
+async fn listen<R, F>(mut from: R, tx: mpsc::Sender<(u32, Value)>, socket: u64, user: SharedUser, listeners: Listeners, on_event: F)
+where
+    R: tokio::io::AsyncRead + Unpin,
+    F: Fn(RpcEvent),
+{
     let mut client_id: Option<String> = None;
-    while let Ok((op, payload)) = read_frame(&mut s).await {
+    while let Ok((op, payload)) = read_frame(&mut from).await {
         let reply = match op {
             // Handshake: {"v": 1, "client_id": "…"}
             0 => {
                 let id = payload["client_id"].as_str().filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit())).map(String::from);
                 let Some(id) = id else {
-                    let _ = write_frame(&mut s, 2, &json!({ "code": 4000, "message": "Invalid Client ID" })).await;
+                    let _ = tx.send((2, json!({ "code": 4000, "message": "Invalid Client ID" }))).await;
                     break;
                 };
                 log::info!("rpc: program connected (application {id})");
@@ -183,18 +254,35 @@ where
                 let Some(cid) = client_id.clone() else { break };
                 let cmd = payload["cmd"].as_str().unwrap_or("").to_string();
                 let nonce = payload["nonce"].clone();
-                Some((1, command(&cmd, &payload, nonce, socket, &cid, &on_event)))
+                if tx.send((1, command(&cmd, &payload, nonce, socket, &cid, &on_event))).await.is_err() {
+                    break;
+                }
+                if payload["evt"] == "ACTIVITY_JOIN" && matches!(cmd.as_str(), "SUBSCRIBE" | "UNSUBSCRIBE") {
+                    let on = cmd == "SUBSCRIBE";
+                    if let Ok(mut l) = listeners.lock() {
+                        if on {
+                            l.insert(socket, (cid.clone(), tx.clone()));
+                        } else {
+                            l.remove(&socket);
+                        }
+                    }
+                    on_event(RpcEvent::Joins { socket, client_id: cid, on });
+                }
+                None
             }
             2 => break,
             // Ping → pong with the same body.
             3 => Some((4, payload)),
             _ => None,
         };
-        if let Some((op, body)) = reply {
-            if write_frame(&mut s, op, &body).await.is_err() {
+        if let Some(reply) = reply {
+            if tx.send(reply).await.is_err() {
                 break;
             }
         }
+    }
+    if let Ok(mut l) = listeners.lock() {
+        l.remove(&socket);
     }
     if client_id.is_some() {
         on_event(RpcEvent::Closed { socket });
@@ -230,6 +318,21 @@ fn command(cmd: &str, payload: &Value, nonce: Value, socket: u64, client_id: &st
         }
         "SUBSCRIBE" | "UNSUBSCRIBE" => json!({ "cmd": cmd, "data": { "evt": payload["evt"] }, "evt": Value::Null, "nonce": nonce }),
         _ => json!({ "cmd": cmd, "evt": "ERROR", "data": { "code": 1000, "message": "RustCord only supports Rich Presence" }, "nonce": nonce }),
+    }
+}
+
+/// Where [`open_to`] notes its answer in a game's activity.
+const OPEN_TO: &str = "rustcord_open_to";
+
+/// Notes in a game's activity who may join its party unasked, if the game
+/// opens it to them (`party.privacy` 1): your friends, and whoever is in a
+/// voice channel with you, by your settings for that.
+pub fn open_to(activity: &mut Value, friends: bool, voice_channel: bool) {
+    if let Some(a) = activity.as_object_mut() {
+        a.remove(OPEN_TO);
+        if a.get("party").is_some_and(|p| p["privacy"] == 1) {
+            a.insert(OPEN_TO.into(), json!(u64::from(friends) << 6 | u64::from(voice_channel) << 7));
+        }
     }
 }
 
@@ -278,15 +381,33 @@ fn gateway_assets(a: &Value, assets: &HashMap<String, String>) -> Option<Value> 
 /// presences carry the asset's ID or an `mp:` external-asset path. `assets`
 /// maps both: key → ID (this application's) and URL → `mp:…`. A picture
 /// that is in neither is left out, as Discord's client does.
+///
+/// What others may do is in its `flags`: join you (the game gave a secret for
+/// that), and who may do so unasked when the party is open ([`open_to`]).
 pub fn to_gateway(client_id: &str, name: &str, a: &Value, assets: &HashMap<String, String>) -> Value {
     let mut out = json!({ "application_id": client_id, "name": name, "type": activity_type(a) });
-    for k in ["details", "state", "party", "secrets", "instance", "details_url", "state_url", "status_display_type"] {
+    for k in ["details", "state", "party", "details_url", "state_url", "status_display_type"] {
         if !a[k].is_null() {
             out[k] = a[k].clone();
         }
     }
+    if let Some(party) = out["party"].as_object_mut() {
+        party.remove("privacy");
+    }
+    // (Discord refuses secrets beside buttons.)
+    let secrets = a["secrets"].is_object() && !a["buttons"].as_array().is_some_and(|b| !b.is_empty());
+    if secrets {
+        out["secrets"] = a["secrets"].clone();
+    }
+    let mut flags = a[OPEN_TO].as_u64().unwrap_or(0);
     if a["instance"].as_bool() == Some(true) {
-        out["flags"] = json!(1);
+        flags |= 1;
+    }
+    if secrets && a["secrets"]["join"].as_str().is_some_and(|s| !s.is_empty()) {
+        flags |= 2;
+    }
+    if flags > 0 {
+        out["flags"] = json!(flags);
     }
     let ms = |v: &Value| {
         v.as_f64().map(|t| {
@@ -445,6 +566,27 @@ pub fn spotify_same(a: Option<&Value>, b: Option<&Value>) -> bool {
 mod tests {
     use super::*;
 
+    /// Any program on this PC can send a frame: what it packs into one only
+    /// costs as much as the frame is big. (serde_json 1.0.154 went one call
+    /// deeper for each of these layers, past the end of the stack: it took its
+    /// own name for a raw value from others, too.)
+    #[test]
+    fn layers_in_a_frame_do_no_harm() {
+        const NAME: &str = "$serde_json::private::RawValue";
+        let mut frame = String::from("null");
+        for _ in 0..68 {
+            let inside = format!("{}{frame}{}", "[".repeat(120), "]".repeat(120)).replace('\\', "\\u005c").replace('"', "\\u0022");
+            let layer = format!("{{\"{NAME}\":\"{inside}\"}}");
+            if layer.len() > MAX_FRAME {
+                break;
+            }
+            frame = layer;
+        }
+        assert!(frame.len() > MAX_FRAME / 2);
+        let read = std::thread::Builder::new().stack_size(2 << 20).spawn(move || serde_json::from_str::<Value>(&frame).is_ok());
+        assert!(read.unwrap().join().is_ok());
+    }
+
     #[test]
     fn spotify_tracks_become_listening_activities() {
         let playing = json!({
@@ -602,7 +744,7 @@ mod tests {
         let user: SharedUser = Arc::new(Mutex::new(json!({ "id": "1", "username": "me" })));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s2 = seen.clone();
-        let task = tokio::spawn(handle(server, 7, user, move |e| s2.lock().unwrap().push(e)));
+        let task = tokio::spawn(handle(server, 7, user, Default::default(), move |e| s2.lock().unwrap().push(e)));
         write_frame(&mut client, 0, &json!({ "v": 1, "client_id": "42" })).await.unwrap();
         let (op, ready) = read_frame(&mut client).await.unwrap();
         assert_eq!(op, 1);
@@ -620,5 +762,58 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(matches!(&seen[0], RpcEvent::Activity { socket: 7, client_id, activity: Some(_) } if client_id == "42"));
         assert!(matches!(seen.last(), Some(RpcEvent::Closed { socket: 7 })));
+    }
+
+    #[tokio::test]
+    async fn a_game_that_asked_is_told_of_the_party_you_join() {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let listeners: Listeners = Default::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        let task = tokio::spawn(handle(server, 7, Default::default(), listeners.clone(), move |e| s2.lock().unwrap().push(e)));
+        write_frame(&mut client, 0, &json!({ "v": 1, "client_id": "42" })).await.unwrap();
+        read_frame(&mut client).await.unwrap();
+        assert!(!tell_of_join(&listeners, "42", "party"), "it hasn't asked yet");
+        write_frame(&mut client, 1, &json!({ "cmd": "SUBSCRIBE", "evt": "ACTIVITY_JOIN", "nonce": "n1" })).await.unwrap();
+        let (_, reply) = read_frame(&mut client).await.unwrap();
+        assert_eq!((&reply["nonce"], &reply["data"]["evt"]), (&json!("n1"), &json!("ACTIVITY_JOIN")));
+        // (Noted right after the answer: the next one comes after that.)
+        write_frame(&mut client, 3, &json!({ "ping": 1 })).await.unwrap();
+        assert_eq!(read_frame(&mut client).await.unwrap().0, 4);
+        assert!(!tell_of_join(&listeners, "43", "party"), "another game's party");
+        assert!(tell_of_join(&listeners, "42", "party"));
+        let (op, join) = read_frame(&mut client).await.unwrap();
+        assert_eq!(op, 1);
+        assert_eq!(join, json!({ "cmd": "DISPATCH", "data": { "secret": "party" }, "evt": "ACTIVITY_JOIN", "nonce": null }));
+        drop(client);
+        task.await.unwrap();
+        assert!(!tell_of_join(&listeners, "42", "party"), "it's gone");
+        let seen = seen.lock().unwrap();
+        assert!(matches!(&seen[0], RpcEvent::Joins { socket: 7, client_id, on: true } if client_id == "42"));
+        assert!(matches!(seen.last(), Some(RpcEvent::Closed { socket: 7 })));
+    }
+
+    #[test]
+    fn a_game_with_a_secret_can_be_joined() {
+        let none = HashMap::new();
+        let mut a = json!({ "instance": true, "party": { "id": "p", "size": [1, 4], "privacy": 1 }, "secrets": { "join": "s" } });
+        let g = to_gateway("123", "Some Game", &a, &none);
+        assert_eq!(g["flags"], 1 | 2);
+        assert_eq!(g["party"], json!({ "id": "p", "size": [1, 4] }));
+        assert_eq!(g["secrets"]["join"], "s");
+        assert!(g["instance"].is_null());
+        // An open party: who may come unasked is up to your settings.
+        open_to(&mut a, true, false);
+        assert_eq!(to_gateway("123", "Some Game", &a, &none)["flags"], 1 | 2 | 64);
+        open_to(&mut a, true, true);
+        assert_eq!(to_gateway("123", "Some Game", &a, &none)["flags"], 1 | 2 | 64 | 128);
+        a["party"]["privacy"] = json!(0);
+        open_to(&mut a, true, true);
+        assert_eq!(to_gateway("123", "Some Game", &a, &none)["flags"], 1 | 2);
+        // Discord refuses secrets beside buttons, and a party without one can't be joined.
+        a["buttons"] = json!([{ "label": "Watch", "url": "https://example.com/w" }]);
+        let g = to_gateway("123", "Some Game", &a, &none);
+        assert_eq!((&g["flags"], &g["secrets"]), (&json!(1), &Value::Null));
+        assert!(to_gateway("123", "Some Game", &json!({ "party": { "id": "p" } }), &none)["flags"].is_null());
     }
 }

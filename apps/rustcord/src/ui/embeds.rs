@@ -28,6 +28,11 @@ const GRID_W: f32 = 516.0;
 pub(super) const SPOILER_KEY: usize = 1_000_000;
 /// `revealed` keys for spoilered Components V2 media (below `sensitive::KEY`).
 const COMPONENT_SPOILER_KEY: usize = 2_000_000;
+
+/// The kind of component that folds sections away under their titles.
+const COLLAPSIBLE: u8 = 24;
+/// The kind that is a "…" with more buttons in its menu.
+const OVERFLOW_MENU: u8 = 25;
 /// The external-link glyph (Discord's "open in browser" on players).
 const EXTERNAL: &str = "\u{E8A7}";
 
@@ -218,7 +223,7 @@ fn valid(m: &&EmbedMedia) -> bool {
 }
 
 /// Image URL for a component / reaction emoji.
-fn emoji_url(e: &ReactionEmoji) -> Option<String> {
+pub(super) fn emoji_url(e: &ReactionEmoji) -> Option<String> {
     match (e.id, e.name.as_deref()) {
         (Some(id), _) => Some(super::emoji_img(id, e.animated, 48)),
         (None, Some(n)) if !n.is_empty() => Some(crate::emoji::twemoji_url(n)),
@@ -455,13 +460,13 @@ impl RustCord {
     /// All of a message's embeds, below its text.
     pub(super) fn embeds_ui(&self, ui: &mut Ui, m: &Message, actions: &mut Vec<UiAction>) {
         let cards = self.discord_setting("render_embeds", true);
-        let (me, guild) = (self.store.me_id(), m.guild_id.or_else(|| self.store.channels.get(&m.channel_id).and_then(|c| c.guild_id)));
+        let me = self.store.me_id();
         // Discord: embeds come off your own messages, and with Manage
         // Messages anyone's; never Clyde's, an ephemeral one's, or a message
         // that would be left with nothing (no text, stickers, components,
         // forward or poll).
         let keeps_something = !m.content.is_empty() || !m.sticker_items.is_empty() || !m.components.is_empty() || !m.message_snapshots.is_empty() || m.poll.is_some();
-        let can_suppress = (me == Some(m.author.id) || guild.is_some_and(|g| self.store.has_perm(g, 1 << 13))) && m.author.id != discord::model::CLYDE && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
+        let can_suppress = (me == Some(m.author.id) || self.store.allowed_in(m.channel_id, 1 << 13)) && m.author.id != discord::model::CLYDE && m.flags & 64 == 0 && keeps_something && !m.meta.snapshot;
         // Discord's accessories box: 2 px above its first item, 4 px between
         // items, 2 px below the last.
         let mut shown = 0usize;
@@ -628,7 +633,11 @@ impl RustCord {
             if !super::vencord_extras::cover_blurred(ui, rect, 8.0, media.placeholder.as_deref()) {
                 let px = rect.size() * ui.ctx().pixels_per_point();
                 let url = match video.as_deref().map(|v| crate::video::shown_key(v, px.x, px.y)) {
-                    Some(v) if !crate::video::failed(&v) => crate::video::current_frame(ui.ctx(), &v, super::chat_gif_plays(ui, rect)).unwrap_or_else(|| still.clone()),
+                    Some(v) if !crate::video::failed(&v) => {
+                        let play = super::chat_gif_plays(ui, rect);
+                        let frame = if play && !ui.is_rect_visible(rect) { crate::video::nearby_frame(&v) } else { crate::video::current_frame(ui.ctx(), &v, play) };
+                        frame.unwrap_or_else(|| still.clone())
+                    }
                     _ => super::animated_or_still(ui, rect, e.gif_url().as_deref(), &still),
                 };
                 egui::Image::new(url).rounding(8.0).paint_at(ui, rect);
@@ -1066,7 +1075,7 @@ impl RustCord {
                 let actions = &mut local;
                 // Footer: icon, text • timestamp (12 px medium, wraps).
                 let footer = e.footer.as_ref().filter(|f| !f.text.is_empty());
-                let footer_icon = footer.and_then(|f| f.proxy_icon_url.clone().or_else(|| f.icon_url.clone())).filter(|u| !u.is_empty());
+                let footer_icon = footer.and_then(|f| f.icon()).map(str::to_string);
                 let mut footer_text = footer.map(|f| f.text.clone()).unwrap_or_default();
                 if let Some(ts) = &e.timestamp {
                     let when = footer_time(ts);
@@ -1215,7 +1224,7 @@ impl RustCord {
         }
         if let Some(a) = e.author.as_ref().filter(|a| !a.name.is_empty()) {
             ui.add_space(8.0);
-            let icon_url = a.proxy_icon_url.clone().or_else(|| a.icon_url.clone()).filter(|u| !u.is_empty());
+            let icon_url = a.icon().map(str::to_string);
             let name_w = super::text_emoji_width(ui, &a.name, &bold_font(14.0)).ceil() + if icon_url.is_some() { 32.0 } else { 0.0 };
             let name_w = if super::emoji_line_bidi(&a.name, &a.name.chars().collect::<Vec<_>>(), false, true).is_some_and(|(rtl, _)| rtl) { w } else { name_w };
             let (row, resp) = ui.allocate_exact_size(vec2(name_w.min(w), if icon_url.is_some() { 24.0 } else { 22.0 }), Sense::click());
@@ -1464,23 +1473,30 @@ impl RustCord {
                 }
             }
             3 | 5 | 6 | 7 | 8 => self.select_menu(ui, m, c, actions),
-            // Section: text on the left, a thumbnail / button on the right.
-            9 => {
+            // Section: text on the left, a thumbnail / button on the right;
+            // the newer kind (29) can have a thumbnail on the left, too.
+            9 | 29 => {
                 ui.add_space(4.0);
                 let w = ui.available_width().min(560.0);
+                let (left, right) = (c.leading_accessory.as_deref(), c.accessory.as_deref().or(c.trailing_accessory.as_deref()));
                 ui.horizontal_top(|ui| {
-                    let side = match c.accessory.as_deref().map(|a| a.kind) {
+                    let side = |of: Option<&Component>| match of.map(|a| a.kind) {
                         Some(11) => 85.0 + 16.0,
                         Some(2) => 140.0,
+                        Some(OVERFLOW_MENU) => 32.0 + 16.0,
                         _ => 0.0,
                     };
+                    if let Some(acc) = left {
+                        ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
+                        ui.add_space(16.0);
+                    }
                     ui.vertical(|ui| {
-                        ui.set_width((w - side).max(120.0));
+                        ui.set_width((w - side(left) - side(right)).max(120.0));
                         for child in &c.components {
                             self.component_ui(ui, m, child, actions);
                         }
                     });
-                    if let Some(acc) = c.accessory.as_deref() {
+                    if let Some(acc) = right {
                         ui.add_space(16.0);
                         ui.vertical(|ui| self.component_ui(ui, m, acc, actions));
                     }
@@ -1565,7 +1581,10 @@ impl RustCord {
                         ui.set_width(w - 36.0);
                         ui.spacing_mut().item_spacing.y = 4.0;
                         for child in &c.components {
-                            self.component_ui(ui, m, child, actions);
+                            match child.kind {
+                                COLLAPSIBLE => self.folds_ui(ui, m, child, true, actions),
+                                _ => self.component_ui(ui, m, child, actions),
+                            }
                         }
                     });
                 if let Some(col) = c.accent_color {
@@ -1574,8 +1593,69 @@ impl RustCord {
                     paint_embed_bar(ui.painter(), r, 8.0, outline.width, bar);
                 }
             }
+            COLLAPSIBLE => self.folds_ui(ui, m, c, false, actions),
+            OVERFLOW_MENU => self.overflow_menu(ui, m, c, actions),
             _ => {}
         }
+    }
+
+    /// Components V2 `Collapsible` (type 24): sections folded away under their
+    /// titles. Each starts open or closed as the app says, and a press on its
+    /// title turns that round while RustCord runs. `inside`: in a container.
+    fn folds_ui(&self, ui: &mut Ui, m: &Message, c: &Component, inside: bool, actions: &mut Vec<UiAction>) {
+        let t = &self.theme;
+        const PAD: f32 = 12.0;
+        const ARROW: f32 = 18.0;
+        ui.add_space(4.0);
+        let w = if inside { ui.available_width() } else { ui.available_width().min(600.0) };
+        let edge = Stroke::new(1.0_f32, t.border_subtle);
+        let fill = if inside { Color32::TRANSPARENT } else { t.surface_high };
+        Frame::none().fill(fill).stroke(edge).rounding(8.0).show(ui, |ui| {
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, section) in c.items.iter().enumerate() {
+                let Some(label) = section.label.as_deref() else { continue };
+                let id = egui::Id::new(("fold", m.id.0, c.id, i));
+                let open = ui.data(|d| d.get_temp(id)).unwrap_or(section.expanded);
+                // The title, 14 px medium, on one line; in 12 px what it's
+                // about, on two at most; an arrow at the right.
+                let room = w - 3.0 * PAD - ARROW;
+                let about = section.description.as_deref().filter(|d| !d.is_empty()).map(|d| {
+                    let mut job = egui::text::LayoutJob::simple(d.to_owned(), FontId::proportional(12.0), t.text_muted, room);
+                    (job.wrap.max_rows, job.wrap.overflow_character) = (2, Some('…'));
+                    ui.painter().layout_job(job)
+                });
+                let about_h = about.as_ref().map_or(0.0, |g| g.size().y);
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 2.0 * PAD + 18.0 + about_h), Sense::click());
+                super::a11y(&resp, egui::WidgetType::CollapsingHeader, label);
+                if i > 0 {
+                    ui.painter().hline(r.x_range(), r.top(), edge);
+                }
+                if resp.hovered() {
+                    ui.painter().rect_filled(r.shrink(4.0), 4.0, t.bg_hover);
+                }
+                let at = r.min + vec2(PAD, PAD);
+                let line = Rect::from_min_size(at, vec2(room, 18.0));
+                super::paint_text_emoji(ui, &ui.painter_at(line), pos2(line.left(), line.center().y), label, crate::style::medium(14.0), t.text_normal);
+                if let Some(about) = about {
+                    ui.painter().galley(pos2(at.x, line.bottom()), about, t.text_muted);
+                }
+                let arrow = Rect::from_center_size(pos2(r.right() - PAD - ARROW / 2.0, r.center().y), vec2(ARROW, ARROW));
+                super::paint_icon(ui.painter(), arrow, if open { crate::style::icon::CHEVRON_DOWN } else { crate::style::icon::CHEVRON_SMALL_RIGHT }, t.interactive_hover);
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    ui.data_mut(|d| d.insert_temp(id, !open));
+                }
+                if open {
+                    Frame::none().inner_margin(Margin { left: PAD, right: PAD, top: 0.0, bottom: PAD }).show(ui, |ui| {
+                        ui.set_width(w - 2.0 * PAD);
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        for child in &section.components {
+                            self.component_ui(ui, m, child, actions);
+                        }
+                    });
+                }
+            }
+        });
     }
 
     /// Components V2 `MediaGallery` (type 12): 1–10 pictures and/or videos,
@@ -1704,40 +1784,105 @@ impl RustCord {
         }
     }
 
-    /// A select menu like Discord's: a 400 × 40 box with the placeholder (or
-    /// the default pick) and a chevron; clicking drops the option list
-    /// (above when there is no room below); choosing one sends it to the app.
+    /// An app's select menu under its message. What you pick goes to the app
+    /// when the menu shuts, all of it at once: an app that gives you a role
+    /// for each pick takes the ones it isn't told of away again.
     fn select_menu(&self, ui: &mut Ui, m: &Message, c: &Component, actions: &mut Vec<UiAction>) {
-        let t = &self.theme;
-        let w = ui.available_width().min(400.0);
         let custom_id = c.custom_id.clone().unwrap_or_default();
         let waiting = self.interaction_state(m.id, Some(&custom_id));
         let off = control_off(c, waiting.is_some(), self.store.lurking_in(m.channel_id));
-        let fade = if off { 0.5 } else { 1.0 };
-        let current = c.options.iter().find(|o| o.default);
-        let label = current.map(|o| o.label.clone()).or_else(|| c.placeholder.clone()).unwrap_or_else(|| crate::i18n::tr("Make a selection").into());
         // (By where it's drawn: a message can be in the chat and in a search's
         // results at once.)
         let menu = ui.id().with(("select_menu", m.id.0, &custom_id));
-        let open = !off && self.open_select == Some(menu);
+        let open = self.open_select == Some(menu);
+        // What the app was told last, else what it picked itself.
+        let key = (m.id, custom_id);
+        let before = self.menu_picks.get(&key).cloned().unwrap_or_else(|| self.default_picks(c, m.channel_id));
+        let collected = menu.with("picks");
+        let mut picked = open.then(|| ui.data(|d| d.get_temp::<Vec<SelectOption>>(collected))).flatten().unwrap_or_else(|| before.clone());
+        let look = MenuBox {
+            id: menu,
+            menu: c,
+            channel: m.channel_id,
+            width: ui.available_width().min(400.0),
+            open: open && !off,
+            off,
+            waiting: waiting == Some(true),
+            clearable: picks_allowed(c, 0, false),
+        };
+        let toggled = self.menu_box(ui, look, &mut picked);
+        if !open {
+            if toggled {
+                ui.data_mut(|d| d.insert_temp(collected, before));
+                actions.push(UiAction::OpenSelect(menu));
+            }
+        } else if off || toggled {
+            if !off && worth_telling(c, &before, &picked) {
+                actions.push(UiAction::Interact { channel: m.channel_id, msg: m.id, component_type: c.kind, custom_id: key.1, values: Some(picked) });
+            }
+            ui.data_mut(|d| d.remove::<Vec<SelectOption>>(collected));
+            actions.push(UiAction::CloseSelect(menu));
+        } else {
+            ui.data_mut(|d| d.insert_temp(collected, picked));
+        }
+    }
+
+    /// What a menu has picked to begin with: the options its app marked, and
+    /// the people, roles and channels it named (those known here).
+    pub(super) fn default_picks(&self, c: &Component, channel: Id) -> Vec<SelectOption> {
+        let guild = self.store.channels.get(&channel).and_then(|ch| ch.guild_id);
+        let named = c.default_values.iter().filter_map(|v| {
+            let label = match v.kind.as_str() {
+                "user" => self.menu_name(guild, v.id)?,
+                "role" => self.store.guilds.get(&guild?)?.guild.roles.iter().find(|r| r.id == v.id)?.name.clone(),
+                "channel" => channel_label(self.store.channels.get(&v.id).filter(|x| x.guild_id == guild && offers_kind(c, x.kind))?),
+                _ => return None,
+            };
+            Some(choice(label, v.id))
+        });
+        c.options.iter().filter(|o| o.default).cloned().chain(named).collect()
+    }
+
+    /// A select menu like Discord's, for a message or a form: a 40 px tall box
+    /// with the placeholder (or what is picked) and a chevron, and while it's
+    /// open its list, over the box when there is no room below. What you click
+    /// there changes `picked`. True when the menu is to open or to shut.
+    pub(super) fn menu_box(&self, ui: &mut Ui, look: MenuBox, picked: &mut Vec<SelectOption>) -> bool {
+        let t = &self.theme;
+        let MenuBox { id: menu, menu: c, channel, width: w, open, off, waiting, clearable } = look;
+        let fade = if off { 0.5 } else { 1.0 };
+        let placeholder = c.placeholder.as_deref().unwrap_or_else(|| crate::i18n::tr("Make a selection"));
         // Discord sends no options for user, role, mentionable and channel
         // menus: the app lists them, searched in the menu's box.
         let listed = c.kind != 3 && c.options.is_empty();
         let (rect, resp) = ui.allocate_exact_size(vec2(w, 40.0), if off { Sense::hover() } else { Sense::click() });
         let border = if open { t.accent } else { overlay(0.2) };
         ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31).gamma_multiply(fade), Stroke::new(1.0_f32, border.gamma_multiply(fade)));
-        let choices = (open && listed).then(|| self.listed_menu(ui, m, c, menu, rect, &label));
-        if waiting == Some(true) {
+        let choices = (open && listed).then(|| self.listed_menu(ui, channel, c, menu, rect, picked, placeholder));
+        if waiting {
             super::interactions::loading_dots(ui, rect.center(), t.text_normal);
         } else if choices.is_none() {
-            let mut x = rect.left() + 12.0;
-            if let Some(url) = current.and_then(|o| o.emoji.as_ref()).and_then(emoji_url) {
-                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
-                x += 30.0;
+            let (mut x, end) = (rect.left() + 12.0, rect.right() - 34.0);
+            let p = ui.painter_at(Rect::from_min_max(pos2(x, rect.top()), pos2(end, rect.bottom())));
+            let font = crate::style::medium(16.0);
+            if picked.is_empty() {
+                super::paint_text_emoji(ui, &p, pos2(x, rect.center().y), placeholder, font.clone(), t.text_muted.gamma_multiply(fade));
             }
-            let fg = if current.is_some() { t.text_normal } else { t.text_muted };
-            let p = ui.painter_at(Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right() - 34.0, rect.bottom())));
-            super::paint_text_emoji(ui, &p, pos2(x, rect.center().y), &label, crate::style::medium(16.0), fg.gamma_multiply(fade));
+            // (A person's picture and the like: smaller where there can be several.)
+            let px = if most_picks(c) > 1 { 16.0 } else { 24.0 };
+            for (i, o) in picked.iter().enumerate() {
+                if x + 22.0 > end {
+                    break;
+                }
+                if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
+                    super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, rect.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
+                    x += 30.0;
+                } else if listed && self.menu_picture(ui, channel, c.kind, o, Rect::from_center_size(pos2(x + px / 2.0, rect.center().y), vec2(px, px)), fade, None) {
+                    x += px + 8.0;
+                }
+                let name = if i + 1 < picked.len() { format!("{},", o.label) } else { o.label.clone() };
+                x = super::paint_text_emoji(ui, &p, pos2(x, rect.center().y), &name, font.clone(), t.text_normal.gamma_multiply(fade)).right() + 5.0;
+            }
         }
         // Discord's chevron (18 px box; up while open).
         let cc = pos2(rect.right() - 17.0, rect.center().y);
@@ -1745,19 +1890,24 @@ impl RustCord {
         let chevron = vec![pos2(cc.x - 5.0, cc.y - dy), pos2(cc.x, cc.y + dy), pos2(cc.x + 5.0, cc.y - dy)];
         ui.painter().add(egui::Shape::line(chevron, Stroke::new(1.8_f32, t.interactive_normal.gamma_multiply(fade))));
         let resp = resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand });
-        if resp.clicked() {
-            actions.push(UiAction::ToggleSelect(menu));
-        }
+        let mut toggled = resp.clicked();
         if !open {
-            return;
+            return toggled;
         }
         let options: &[SelectOption] = choices.as_deref().map_or(&c.options, |v| v.as_slice());
-        // The list: 8 px from the box, at most 282 px tall.
-        let row_h = |o: &SelectOption| if o.description.is_some() { 56.0 } else { 40.0 };
-        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(282.0);
+        let (several, full) = (most_picks(c) > 1, picked.len() >= most_picks(c));
+        // The list: 8 px from the box, at most 282 px tall; five people, roles
+        // or channels.
+        let row_h = |o: &SelectOption| match &o.description {
+            _ if listed => 44.0,
+            Some(_) => 56.0,
+            None => 40.0,
+        };
+        let list_h = (options.iter().map(row_h).sum::<f32>().max(40.0) + 2.0).min(if listed { 222.0 } else { 282.0 });
         let below = rect.bottom() + 8.0 + list_h <= ui.ctx().screen_rect().bottom() - 8.0;
         let pos = if below { pos2(rect.left(), rect.bottom() + 8.0) } else { pos2(rect.left(), rect.top() - 8.0 - list_h) };
-        let area = egui::Area::new(menu.with("list")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+        let order = ui.layer_id().order.max(egui::Order::Foreground);
+        let area = egui::Area::new(menu.with("list")).order(order).fixed_pos(pos).show(ui.ctx(), |ui| {
             Frame::none()
                 .fill(t.bg_floating)
                 .stroke(Stroke::new(1.0_f32, t.border_subtle))
@@ -1770,50 +1920,81 @@ impl RustCord {
                         ui.set_width(w - 2.0);
                         if options.is_empty() {
                             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-                            ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, crate::i18n::tr("No results found."), FontId::proportional(14.0), t.text_muted);
+                            ui.painter().text(r.center(), Align2::CENTER_CENTER, crate::i18n::tr("No results found."), FontId::proportional(16.0), t.text_muted);
                         }
                         for o in options {
-                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), Sense::click());
-                            if resp.hovered() || o.default {
+                            let on = picked.iter().any(|p| p.value == o.value);
+                            // (With as many picked as can be, the others wait.)
+                            let waits = several && full && !on;
+                            let fade = if waits { 0.5 } else { 1.0 };
+                            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h(o)), if waits { Sense::hover() } else { Sense::click() });
+                            if on || (resp.hovered() && !waits) {
                                 ui.painter().rect_filled(r, 0.0, t.bg_hover);
                             }
-                            let mut x = r.left() + 8.0;
+                            let pad = if listed { 12.0 } else { 8.0 };
+                            let mut x = r.left() + pad;
                             if let Some(url) = o.emoji.as_ref().and_then(emoji_url) {
-                                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url));
+                                super::paint_contained(ui, Rect::from_center_size(pos2(x + 11.0, r.center().y), vec2(22.0, 22.0)), egui::Image::new(url).tint(Color32::WHITE.gamma_multiply(fade)));
                                 x += 30.0;
+                            } else if listed {
+                                let ground = if on || (resp.hovered() && !waits) { super::over(t.bg_floating, t.bg_hover) } else { t.bg_floating };
+                                if self.menu_picture(ui, channel, c.kind, o, Rect::from_center_size(pos2(x + 12.0, r.center().y), vec2(24.0, 24.0)), fade, Some(ground)) {
+                                    x += 32.0;
+                                }
                             }
-                            let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if o.default { 36.0 } else { 8.0 }, r.bottom())));
-                            let ty = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
-                            super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, bold_font(14.0), t.header_primary);
-                            if let Some(d) = &o.description {
-                                super::paint_text_emoji(ui, &p, pos2(x, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted);
+                            // (Several people, roles or channels have a box each.)
+                            let boxed = several && listed;
+                            let p = ui.painter_at(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - if on || boxed { pad + 28.0 } else { pad }, r.bottom())));
+                            if listed {
+                                let (font, ink) = if on { (crate::style::medium(16.0), t.text_normal) } else { (FontId::proportional(16.0), if resp.hovered() { t.text_normal } else { t.interactive_normal }) };
+                                let name = super::paint_text_emoji(ui, &p, pos2(x, r.center().y), &o.label, font, ink.gamma_multiply(fade));
+                                if let Some(u) = self.menu_person(channel, c.kind, o) {
+                                    let tag = crate::streamer::tag(u, crate::streamer::Identifiable::Auto);
+                                    p.text(pos2(name.right() + 6.0, r.center().y), Align2::LEFT_CENTER, tag, FontId::proportional(14.0), t.text_muted.gamma_multiply(fade));
+                                }
+                            } else {
+                                let ty = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
+                                super::paint_text_emoji(ui, &p, pos2(x, ty), &o.label, bold_font(14.0), t.header_primary.gamma_multiply(fade));
+                                if let Some(d) = &o.description {
+                                    super::paint_text_emoji(ui, &p, pos2(x, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted.gamma_multiply(fade));
+                                }
                             }
-                            if o.default {
-                                let cc = pos2(r.right() - 20.0, r.center().y);
+                            let cc = pos2(r.right() - pad - 10.0 - if listed { 0.0 } else { 2.0 }, r.center().y);
+                            if boxed {
+                                super::guild_menu::paint_check(ui, t, Rect::from_center_size(cc, vec2(20.0, 20.0)), on);
+                            } else if on {
                                 ui.painter().circle_filled(cc, 10.0, t.accent);
                                 ui.painter().text(cc, Align2::CENTER_CENTER, icon::CHECK, icon_font(10.0), Color32::WHITE);
                             }
-                            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                actions.push(UiAction::Interact { channel: m.channel_id, msg: m.id, component_type: c.kind, custom_id: custom_id.clone(), values: Some(vec![o.value.clone()]) });
+                            if resp.on_hover_cursor(if waits { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked() {
+                                pick(picked, o, several, clearable);
+                                toggled |= !several;
                             }
                         }
                     });
                 });
         });
-        // A click anywhere else (not on the box, which toggles) or Esc closes it.
-        let outside = area.response.clicked_elsewhere() && !resp.clicked() && !ui.rect_contains_pointer(rect);
-        if outside || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            actions.push(UiAction::ToggleSelect(menu));
+        // (Right above the form it opened from, see `select::Select`.)
+        let (host, list) = (ui.layer_id(), area.response.layer_id);
+        if host.order == list.order {
+            ui.ctx().set_sublayer(host, list);
         }
+        // A click anywhere else (not on the box, which toggles) or Esc closes it.
+        toggled |= area.response.clicked_elsewhere() && !resp.clicked() && !ui.rect_contains_pointer(rect);
+        toggled | ui.input(|i| i.key_pressed(egui::Key::Escape))
     }
 
     /// An open user, role, mentionable or channel menu: a search in its box
     /// (focused as it opens) and what it lists, built when it opens and again
     /// only when the search, or the members and channels RustCord knows,
     /// change. Members RustCord hasn't met are asked of Discord by name once
-    /// typing pauses, as Discord's client does.
-    fn listed_menu(&self, ui: &mut Ui, m: &Message, c: &Component, menu: egui::Id, rect: Rect, hint: &str) -> Arc<Vec<SelectOption>> {
+    /// typing pauses, as Discord's client does. Until you search, what is
+    /// picked already comes first.
+    #[allow(clippy::too_many_arguments)]
+    fn listed_menu(&self, ui: &mut Ui, channel: Id, c: &Component, menu: egui::Id, rect: Rect, picked: &[SelectOption], placeholder: &str) -> Arc<Vec<SelectOption>> {
         let t = &self.theme;
+        let hint = picked.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ");
+        let hint = if hint.is_empty() { placeholder } else { &hint };
         let id = egui::Id::new("listed_menu");
         let pass = ui.ctx().cumulative_pass_nr();
         let now = ui.input(|i| i.time);
@@ -1845,7 +2026,7 @@ impl RustCord {
             st.typed_at = now;
         }
         // Discord asks once per search (lowercased), 200 ms after the last key.
-        let guild = self.store.channels.get(&m.channel_id).and_then(|ch| ch.guild_id);
+        let guild = self.store.channels.get(&channel).and_then(|ch| ch.guild_id);
         let asking = st.query.trim().to_lowercase();
         if let Some(g) = guild.filter(|_| matches!(c.kind, 5 | 7) && !asking.is_empty() && st.asked != asking) {
             let wait = st.typed_at + 0.2 - now;
@@ -1858,7 +2039,12 @@ impl RustCord {
         }
         let known = (self.store.members.len(), self.store.channels.len());
         if !st.built.as_ref().is_some_and(|(q, n)| *q == st.query && *n == known) {
-            st.options = Arc::new(self.menu_choices(m.channel_id, c, &st.query));
+            let mut found = self.menu_choices(channel, c, &st.query);
+            if st.query.trim().is_empty() {
+                found.retain(|o| !picked.iter().any(|p| p.value == o.value));
+                found.splice(0..0, picked.iter().cloned());
+            }
+            st.options = Arc::new(found);
             st.built = Some((st.query.clone(), known));
         }
         let options = st.options.clone();
@@ -1891,7 +2077,6 @@ impl RustCord {
     /// (not @everyone, highest first); channels of the kinds the app asked
     /// for that you can see. Closer matches first.
     fn menu_choices(&self, channel: Id, c: &Component, query: &str) -> Vec<SelectOption> {
-        use discord::model::channel_kind;
         const LIMIT: usize = 15;
         let Some(ch) = self.store.channels.get(&channel) else { return Vec::new() };
         let needle = query.trim().to_lowercase();
@@ -1908,25 +2093,19 @@ impl RustCord {
                 })
                 .min()
         };
-        let choice = |label: String, value: Id| SelectOption { label, value: value.to_string(), ..Default::default() };
         let mut found: Vec<(u8, String, Id)> = Vec::new();
         if c.kind == 8 {
-            let fits = |k: u8| if c.channel_types.is_empty() { k != channel_kind::GUILD_CATEGORY } else { c.channel_types.contains(&k) };
             let Some(g) = ch.guild_id else {
                 // A DM offers only itself.
                 let name = ch.name.clone().unwrap_or_else(|| ch.recipients.iter().map(|u| u.display_name()).collect::<Vec<_>>().join(", "));
-                return if fits(ch.kind) && rank(&[&name]).is_some() { vec![choice(name, ch.id)] } else { Vec::new() };
+                return if offers_kind(c, ch.kind) && rank(&[&name]).is_some() { vec![choice(name, ch.id)] } else { Vec::new() };
             };
             let mut chans: Vec<(u8, i32, Id, String)> = self
                 .store
                 .channels
                 .values()
-                .filter(|x| x.guild_id == Some(g) && fits(x.kind) && self.store.can_view(x))
-                .filter_map(|x| {
-                    let name = x.name.as_deref().unwrap_or_default();
-                    let mark = if channel_kind::is_voice(x.kind) || x.kind == channel_kind::GUILD_CATEGORY { "" } else { "#" };
-                    rank(&[name]).map(|r| (r, x.position, x.id, format!("{mark}{name}")))
-                })
+                .filter(|x| x.guild_id == Some(g) && offers_kind(c, x.kind) && self.store.can_view(x))
+                .filter_map(|x| rank(&[x.name.as_deref().unwrap_or_default()]).map(|r| (r, x.position, x.id, channel_label(x))))
                 .collect();
             chans.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
             return chans.into_iter().take(LIMIT).map(|(_, _, id, label)| choice(label, id)).collect();
@@ -1942,8 +2121,7 @@ impl RustCord {
                         let username = user.map_or("", |x| x.username.as_str());
                         let shown = member.nick.as_deref().or(user.map(|x| x.display_name())).unwrap_or_default();
                         if let Some(r) = rank(&[shown, username]).filter(|_| !shown.is_empty()) {
-                            let label = member.nick.as_deref().map(String::from).or_else(|| user.map(|x| crate::streamer::name(x).into_owned())).unwrap_or_default();
-                            found.push((r, label, *u));
+                            found.push((r, self.menu_name(Some(g), *u).unwrap_or_default(), *u));
                         }
                     }
                 }
@@ -1974,6 +2152,127 @@ impl RustCord {
         }
         found.into_iter().map(|(_, label, id)| choice(label, id)).collect()
     }
+
+    /// Whom an entry of a people menu (`kind`, see [`RustCord::menu_choices`])
+    /// stands for; none for a role or a channel.
+    fn menu_person(&self, channel: Id, kind: u8, o: &SelectOption) -> Option<&discord::model::User> {
+        let id = Id(o.value.parse().ok()?);
+        (matches!(kind, 5 | 7) && self.menu_role(channel, id).is_none()).then(|| self.store.users.get(&id)).flatten()
+    }
+
+    fn menu_role(&self, channel: Id, id: Id) -> Option<&discord::model::Role> {
+        let guild = self.store.channels.get(&channel)?.guild_id?;
+        self.store.guilds.get(&guild)?.guild.roles.iter().find(|r| r.id == id)
+    }
+
+    /// The picture before an entry of a people, role or channel menu, as in
+    /// Discord's: their avatar (with their status on `ground`, the row's
+    /// colour), the role's icon or a shield in its colour, the channel's
+    /// symbol. False for one that isn't known here.
+    #[allow(clippy::too_many_arguments)]
+    fn menu_picture(&self, ui: &Ui, channel: Id, kind: u8, o: &SelectOption, r: Rect, fade: f32, ground: Option<Color32>) -> bool {
+        let Some(id) = o.value.parse().ok().map(Id) else { return false };
+        if kind == 8 {
+            let Some(ch) = self.store.channels.get(&id) else { return false };
+            let glyph = if ch.kind == discord::model::channel_kind::GUILD_CATEGORY { icon::FOLDER } else { super::channel_icon(ch.kind) };
+            super::paint_icon(ui.painter(), r, glyph, self.theme.interactive_normal.gamma_multiply(fade));
+        } else if let Some(u) = self.menu_person(channel, kind, o) {
+            super::paint_avatar(ui, r, Some(super::avatar_uri(u, 64, false)), &o.label);
+            if let Some(ground) = ground {
+                super::paint_status_dot(ui, r.right_bottom() - vec2(3.0, 3.0), 4.0, self.store.dot_status(u.id), ground);
+            }
+        } else if let Some(role) = self.menu_role(channel, id).filter(|_| kind != 5) {
+            match role.icon_url().or_else(|| role.unicode_emoji.as_deref().map(crate::emoji::twemoji_url)) {
+                Some(url) => super::paint_contained(ui, r, egui::Image::new(url).show_loading_spinner(false).tint(Color32::WHITE.gamma_multiply(fade))),
+                None => super::server_settings::shield_user(ui, r, role_ink(role.color).gamma_multiply(fade)),
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// What a menu calls someone: their name in the server it is in, if any.
+    fn menu_name(&self, guild: Option<Id>, user: Id) -> Option<String> {
+        let nick = guild.and_then(|g| self.store.members.get(&(g, user))).and_then(|m| m.nick.clone());
+        nick.or_else(|| self.store.users.get(&user).map(|u| crate::streamer::name(u).into_owned()))
+    }
+}
+
+/// A select menu to draw (see [`RustCord::menu_box`]).
+pub(super) struct MenuBox<'a> {
+    pub id: egui::Id,
+    pub menu: &'a Component,
+    /// Where it is used: its people, roles and channels are offered.
+    pub channel: Id,
+    pub width: f32,
+    pub open: bool,
+    /// It can't be used now.
+    pub off: bool,
+    /// Its app is about to answer.
+    pub waiting: bool,
+    /// Clicking the one pick again takes it back.
+    pub clearable: bool,
+}
+
+/// How many entries of a menu, or boxes of a group, can be picked.
+pub(crate) fn most_picks(c: &Component) -> usize {
+    const CHECKBOX_GROUP: u8 = 22;
+    let all = if c.kind == CHECKBOX_GROUP { usize::MAX } else { 1 };
+    c.max_values.map_or(all, |n| n.max(1) as usize)
+}
+
+/// Whether a menu or a group may be left with `n` picks: none where that is
+/// fine (`in_form`: wherever it isn't required), else as many as its app asks for.
+pub(crate) fn picks_allowed(c: &Component, n: usize, in_form: bool) -> bool {
+    match n {
+        0 if in_form => !c.required.unwrap_or(false),
+        0 => c.min_values == Some(0),
+        _ => n >= c.min_values.unwrap_or(1) as usize && n <= most_picks(c),
+    }
+}
+
+/// Whether a menu that shut has something to tell its app: other picks than
+/// `before`, and as many as it takes.
+fn worth_telling(c: &Component, before: &[SelectOption], picked: &[SelectOption]) -> bool {
+    let same = before.len() == picked.len() && picked.iter().all(|p| before.iter().any(|b| b.value == p.value));
+    !same && picks_allowed(c, picked.len(), false)
+}
+
+/// `o` was clicked in an open menu: the pick, or with `several` one more or
+/// one less.
+fn pick(picked: &mut Vec<SelectOption>, o: &SelectOption, several: bool, clearable: bool) {
+    match picked.iter().position(|p| p.value == o.value) {
+        Some(at) if several || clearable => drop(picked.remove(at)),
+        Some(_) => {}
+        None if several => picked.push(o.clone()),
+        None => *picked = vec![o.clone()],
+    }
+}
+
+/// A person, role or channel as an entry of a menu.
+fn choice(label: String, id: Id) -> SelectOption {
+    SelectOption { label, value: id.to_string(), ..Default::default() }
+}
+
+/// Whether a channel menu offers channels of this kind.
+fn offers_kind(c: &Component, kind: u8) -> bool {
+    if c.channel_types.is_empty() {
+        kind != discord::model::channel_kind::GUILD_CATEGORY
+    } else {
+        c.channel_types.contains(&kind)
+    }
+}
+
+/// A channel's name as menus write it.
+fn channel_label(ch: &discord::model::Channel) -> String {
+    ch.name.clone().unwrap_or_default()
+}
+
+/// A role's colour for its shield (Discord's grey for one without).
+fn role_ink(color: u32) -> Color32 {
+    let [_, r, g, b] = if color == 0 { 0x99AAB5 } else { color }.to_be_bytes();
+    Color32::from_rgb(r, g, b)
 }
 
 /// An open user, role, mentionable or channel menu (one at a time).
@@ -1997,9 +2296,8 @@ struct ListedMenu {
 /// Whether a bot's control is off: its own `disabled`, or one that goes
 /// through the app (anything but a link button) while another interaction
 /// is on its way or in a server you only preview, as Discord's are.
-fn control_off(c: &Component, waiting: bool, previewing: bool) -> bool {
-    let link = c.kind == 2 && c.style == Some(5);
-    c.disabled || ((waiting || previewing) && !link)
+pub(super) fn control_off(c: &Component, waiting: bool, previewing: bool) -> bool {
+    c.disabled || ((waiting || previewing) && !c.is_link())
 }
 
 /// A bot button as Discord draws it: 32 px tall, 12 px at the sides, 14 px
@@ -2168,6 +2466,59 @@ pub(super) fn paint_alt_badge(ui: &mut Ui, rect: Rect, description: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn menu(v: serde_json::Value) -> Component {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn entry(value: &str) -> SelectOption {
+        SelectOption { label: value.to_uppercase(), value: value.into(), ..Default::default() }
+    }
+
+    fn values(picked: &[SelectOption]) -> Vec<&str> {
+        picked.iter().map(|o| o.value.as_str()).collect()
+    }
+
+    /// Each pick used to go out alone, and a role menu took the others away.
+    #[test]
+    fn several_picks_go_to_the_app_together() {
+        let c = menu(serde_json::json!({ "type": 3, "custom_id": "roles", "min_values": 0, "max_values": 3 }));
+        let before = vec![entry("red")];
+        let mut picked = before.clone();
+        assert!(!worth_telling(&c, &before, &picked), "opened and shut");
+        pick(&mut picked, &entry("blue"), true, true);
+        pick(&mut picked, &entry("green"), true, true);
+        assert_eq!(values(&picked), ["red", "blue", "green"]);
+        assert!(worth_telling(&c, &before, &picked));
+        pick(&mut picked, &entry("red"), true, true);
+        assert_eq!(values(&picked), ["blue", "green"]);
+        // Back to what the app knows, in another order.
+        let knows = vec![entry("green"), entry("blue")];
+        assert!(!worth_telling(&c, &knows, &picked));
+        // None at all, where that is fine.
+        assert!(worth_telling(&c, &before, &[]));
+        let needs_two = menu(serde_json::json!({ "type": 3, "custom_id": "roles", "min_values": 2, "max_values": 3 }));
+        assert!(!worth_telling(&needs_two, &before, &[]) && !worth_telling(&needs_two, &before, &[entry("blue")]));
+        assert!(worth_telling(&needs_two, &before, &picked));
+    }
+
+    #[test]
+    fn a_menu_for_one_pick_keeps_one() {
+        let c = menu(serde_json::json!({ "type": 3, "custom_id": "colour" }));
+        assert_eq!(most_picks(&c), 1);
+        let mut picked = Vec::new();
+        pick(&mut picked, &entry("red"), false, false);
+        pick(&mut picked, &entry("blue"), false, false);
+        assert_eq!(values(&picked), ["blue"]);
+        // Clicked again it stays, and there is nothing to tell the app.
+        let before = picked.clone();
+        pick(&mut picked, &entry("blue"), false, picks_allowed(&c, 0, false));
+        assert!(values(&picked) == ["blue"] && !worth_telling(&c, &before, &picked));
+        // Unless it may be left empty.
+        let optional = menu(serde_json::json!({ "type": 3, "custom_id": "colour", "min_values": 0 }));
+        pick(&mut picked, &entry("blue"), false, picks_allowed(&optional, 0, false));
+        assert!(picked.is_empty() && worth_telling(&optional, &before, &picked));
+    }
 
     #[test]
     fn the_colour_bar_covers_the_outline_beside_it() {

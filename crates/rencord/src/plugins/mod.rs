@@ -12,10 +12,13 @@ mod clear_urls;
 mod compress_to_fit;
 pub mod do_not_track;
 pub mod fake_nitro;
+pub mod fake_profile_themes;
 pub mod fake_message;
 mod game_activity_toggle;
 mod member_count;
 mod image_zoom;
+pub mod hide_chats_on_stream;
+pub mod mcp_server;
 pub mod message_filter;
 pub mod message_logger;
 pub mod message_select;
@@ -109,6 +112,7 @@ pub mod no_mosaic;
 pub mod show_all_message_buttons;
 pub mod view_raw;
 pub mod message_latency;
+pub mod repeat_counter;
 pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
@@ -155,6 +159,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterGifPicker),
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),
+        Box::new(fake_profile_themes::FakeProfileThemes),
         Box::new(FakeMessage::new()),
         Box::new(SpotifyControls),
         Box::new(CompressToFit),
@@ -192,6 +197,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(view_raw::ViewRaw),
         Box::new(preview_message::PreviewMessage),
         Box::new(message_latency::MessageLatency),
+        Box::new(repeat_counter::RepeatCounter),
         Box::new(copy_message_timestamp::CopyMessageTimestamp),
         Box::new(copy_message_quote::CopyMessageQuote),
         Box::new(copy_attachment_links::CopyAttachmentLinks),
@@ -199,6 +205,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),
         Box::new(streamer_mode_on_stream::StreamerModeOnStream),
+        Box::new(hide_chats_on_stream::HideChatsOnStream),
         Box::new(more_vencord::IrcColors),
         Box::new(more_vencord::RoleColorEverywhere),
         Box::new(more_vencord::MessageClickActions),
@@ -218,6 +225,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(BetterSessions),
         Box::new(auto_claim_gifts::AutoClaimGifts),
         Box::new(quest_helper::QuestHelper),
+        Box::new(mcp_server::McpServer),
     ]
 }
 

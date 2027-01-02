@@ -91,8 +91,8 @@ fn add_icon(kind: &str) -> Option<egui::ImageSource<'static>> {
 }
 
 /// A connection's logo: Discord's icon, else the profile one.
-pub fn logo(kind: &str) -> Option<egui::ImageSource<'static>> {
-    add_icon(kind).or_else(|| super::brand_icons::connection(kind))
+fn logo(kind: &str, light: bool) -> Option<egui::ImageSource<'static>> {
+    add_icon(kind).or_else(|| super::brand_icons::connection(kind, light))
 }
 
 /// Sign-ins this session started (their `state`), so only those are finished
@@ -381,7 +381,7 @@ impl RustCord {
             ui.spacing_mut().item_spacing.y = 0.0;
             // Header: logo 32, name 16/20 600, platform 12/16, the unlink ✕.
             let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
-            if let Some(src) = logo(&kind) {
+            if let Some(src) = logo(&kind, t.light) {
                 egui::Image::new(src).paint_at(ui, Rect::from_min_size(pos2(head.left(), head.top() + 2.0), vec2(32.0, 32.0)));
             }
             let text_w = head.width() - 48.0 - 32.0;
@@ -650,7 +650,7 @@ fn copy_field(ui: &mut Ui, t: &Theme, label: &str, value: &str) {
 }
 
 /// Discord's inline notice (info, or critical in red).
-fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
+pub(super) fn notice(ui: &mut Ui, t: &Theme, text: &str, critical: bool) {
     let (fill, line) = if critical { (crate::style::rgba(218, 62, 68, 26), t.danger) } else { (t.accent_alpha(26), t.accent) };
     egui::Frame::none().fill(fill).stroke(Stroke::new(1.0_f32, line)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         ui.set_width(ui.available_width());

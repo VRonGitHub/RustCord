@@ -28,6 +28,15 @@ pub fn new() -> rfd::FileDialog {
     }
 }
 
+/// The file `dialog` asks for. (A test window has it named, `RUSTCORD_DEV_FILE`:
+/// nobody sees a dialog there.)
+pub fn pick(dialog: rfd::FileDialog) -> Option<std::path::PathBuf> {
+    match crate::diagnostics::dev_var_os("RUSTCORD_DEV_FILE") {
+        Some(file) => Some(file.into()),
+        None => dialog.pick_file(),
+    }
+}
+
 /// The window in use if it is one of RustCord's (a call's own window), else
 /// the main one.
 #[cfg(windows)]

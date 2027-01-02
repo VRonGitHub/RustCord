@@ -502,16 +502,12 @@ impl RustCord {
         let show_non_video = self.voice_ui.prefs.show_non_video;
         let can_change_stream = self.can_change_stream();
         let call_channel = self.voice.as_ref().map(|v| v.channel);
-        let can_invite = call_channel
-            .and_then(|c| self.store.channels.get(&c))
-            .and_then(|c| c.guild_id)
-            .is_some_and(|g| self.store.has_perm(g, permissions::CREATE_INSTANT_INVITE));
+        let can_invite = call_channel.is_some_and(|c| self.store.allowed_in(c, permissions::CREATE_INSTANT_INVITE));
         // Someone in voice: what you may do to them.
         let me = self.store.me_id();
         let (user_ctx, mod_perms) = match kind {
             VoiceMenuKind::User(uid, channel) => {
-                let gid = self.voice_guild(channel);
-                let perm = |p: u64| gid.is_some_and(|g| self.store.has_perm(g, p));
+                let perm = |p: u64| self.store.allowed_in(channel, p);
                 let flags = self.store.voice_flags_in(channel, uid);
                 (
                     Some((uid, Some(uid) == me, self.voice_ui.user_volume(uid), self.voice_ui.locally_muted(uid), flags)),

@@ -136,6 +136,14 @@
 // Re-export all useful libraries:
 pub use {egui, egui::emath, egui::epaint};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use winit;
+
+/// RustCord watches keys in its own windows before they become text or
+/// clipboard commands. This also keeps the two sides of a modifier distinct.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub static WINDOW_INPUT: std::sync::OnceLock<fn(winit::window::WindowId, &winit::event::WindowEvent)> = std::sync::OnceLock::new();
+
 #[cfg(feature = "glow")]
 pub use {egui_glow, glow};
 

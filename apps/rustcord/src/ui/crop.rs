@@ -15,6 +15,21 @@ pub(crate) struct Upload {
     pub data_uri: String,
 }
 
+impl Upload {
+    /// A picture as Discord takes it; none for anything else.
+    pub(super) fn new(bytes: Arc<[u8]>) -> Option<Self> {
+        let mime = match image::guess_format(&bytes).ok()? {
+            image::ImageFormat::Gif => "image/gif",
+            image::ImageFormat::Jpeg => "image/jpeg",
+            image::ImageFormat::WebP => "image/webp",
+            image::ImageFormat::Png => "image/png",
+            _ => return None,
+        };
+        let data_uri = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+        Some(Self { bytes, data_uri })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Crop {
     original: Arc<[u8]>,
@@ -160,16 +175,7 @@ impl Crop {
             }
         }
         let crop = slot.take()?;
-        let bytes = if skip { crop.original } else { crop.encode()? };
-        let mime = match image::guess_format(&bytes).ok()? {
-            image::ImageFormat::Gif => "image/gif",
-            image::ImageFormat::Jpeg => "image/jpeg",
-            image::ImageFormat::WebP => "image/webp",
-            image::ImageFormat::Png => "image/png",
-            _ => return None,
-        };
-        let data_uri = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
-        Some(Upload { bytes, data_uri })
+        Upload::new(if skip { crop.original } else { crop.encode()? })
     }
 }
 

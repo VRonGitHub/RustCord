@@ -128,8 +128,12 @@ pub mod permissions {
     pub const MOVE_MEMBERS: u64 = 1 << 24;
     pub const CHANGE_NICKNAME: u64 = 1 << 26;
     pub const MANAGE_ROLES: u64 = 1 << 28;
+    pub const MANAGE_WEBHOOKS: u64 = 1 << 29;
     pub const MANAGE_GUILD_EXPRESSIONS: u64 = 1 << 30;
+    pub const MANAGE_EVENTS: u64 = 1 << 33;
     pub const MANAGE_THREADS: u64 = 1 << 34;
+    pub const CREATE_GUILD_EXPRESSIONS: u64 = 1 << 43;
+    pub const CREATE_EVENTS: u64 = 1 << 44;
     pub const USE_EXTERNAL_STICKERS: u64 = 1 << 37;
 }
 
@@ -214,6 +218,38 @@ fn null_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) 
 fn readable_items<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     let items = Option::<Vec<serde_json::Value>>::deserialize(d)?.unwrap_or_default();
     Ok(items.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
+}
+
+/// Where Discord itself serves something that came with a message: a `copy` on
+/// its proxy, or the file's `own` address. `None` if only another server has
+/// it: that one is the sender's choice, and would see the IP address of
+/// everybody who looks at the message.
+fn on_discord<'a>(copy: &'a Option<String>, own: &'a str) -> Option<&'a str> {
+    copy.as_deref().filter(|c| !c.is_empty()).or_else(|| Some(own).filter(|o| crate::pictures::is_discords(o)))
+}
+
+/// An embed's picture, if Discord serves it ([`on_discord`]).
+fn embed_picture<'de, D: Deserializer<'de>>(d: D) -> Result<Option<EmbedMedia>, D::Error> {
+    Ok(Option::<EmbedMedia>::deserialize(d)?.filter(|m| on_discord(&m.proxy_url, &m.url).is_some()))
+}
+
+/// A component's picture or video, if Discord serves it ([`on_discord`]).
+fn component_media<'de, D: Deserializer<'de>>(d: D) -> Result<Option<UnfurledMedia>, D::Error> {
+    Ok(Option::<UnfurledMedia>::deserialize(d)?.filter(|m| on_discord(&m.proxy_url, &m.url).is_some()))
+}
+
+/// The pictures and videos of a gallery that Discord serves ([`on_discord`]),
+/// or the sections of a collapsible, which have components and no media.
+fn gallery_items<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MediaItem>, D::Error> {
+    let mut items = Vec::<MediaItem>::deserialize(d)?;
+    items.retain_mut(|i| {
+        let served = on_discord(&i.media.proxy_url, &i.media.url).is_some();
+        if !served {
+            i.media = UnfurledMedia::default();
+        }
+        served || i.label.is_some()
+    });
+    Ok(items)
 }
 
 /// `v` as a `T` (one of the records here, whose every field may be missing).
@@ -837,7 +873,9 @@ pub struct UserProfile {
     pub user_profile: Option<ProfileMeta>,
     pub guild_member_profile: Option<ProfileMeta>,
     pub guild_member: Option<ProfileMember>,
+    #[serde(deserialize_with = "readable_items")]
     pub badges: Vec<ProfileBadge>,
+    #[serde(deserialize_with = "readable_items")]
     pub guild_badges: Vec<ProfileBadge>,
     pub premium_since: Option<String>,
     /// Servers and friends you share: None where they weren't asked for
@@ -845,12 +883,14 @@ pub struct UserProfile {
     pub mutual_guilds: Option<Vec<MutualGuild>>,
     pub mutual_friends: Option<Vec<User>>,
     pub mutual_friends_count: Option<u32>,
+    #[serde(deserialize_with = "readable_items")]
     pub connected_accounts: Vec<ConnectedAccount>,
     /// Profile widgets (favourite / current / played games: "Game Collection").
+    #[serde(deserialize_with = "readable_items")]
     pub widgets: Vec<ProfileWidget>,
     #[serde(skip_serializing_if = "Value::is_null")]
     pub wishlist_settings: Value,
-    #[serde(default)]
+    /// They show most of it to friends only: what is hidden is left out.
     pub private: Option<bool>,
 }
 
@@ -978,6 +1018,16 @@ impl UserProfile {
             self.mutual_friends = self.mutual_friends.take().or_else(|| before.mutual_friends.clone());
             self.mutual_friends_count = self.mutual_friends_count.or(before.mutual_friends_count);
         }
+    }
+
+    /// What is known of somebody whose profile Discord doesn't give out (you
+    /// share no server and no friend): who they are, as web's client has it.
+    pub fn of_stranger(user: User) -> Self {
+        Self { user, mutual_guilds: Some(Vec::new()), mutual_friends: Some(Vec::new()), mutual_friends_count: Some(0), ..Default::default() }
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private == Some(true)
     }
 
     /// Nitro profile theme (primary, accent).
@@ -1640,9 +1690,10 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    /// Whether it is shown as a picture. (An SVG is a file, as on Discord web.)
     pub fn is_image(&self) -> bool {
         match &self.content_type {
-            Some(ct) => ct.starts_with("image/"),
+            Some(ct) => ct.starts_with("image/") && !ct.starts_with("image/svg"),
             None => {
                 let f = self.filename.to_ascii_lowercase();
                 [".png", ".jpg", ".jpeg", ".gif", ".webp"]
@@ -1684,17 +1735,36 @@ pub struct EmbedFooter {
     pub proxy_icon_url: Option<String>,
 }
 
+impl EmbedNamed {
+    /// The little picture beside the name, if Discord serves it.
+    pub fn icon(&self) -> Option<&str> {
+        on_discord(&self.proxy_icon_url, self.icon_url.as_deref().unwrap_or_default())
+    }
+}
+
+impl EmbedFooter {
+    /// The little picture beside the text, if Discord serves it.
+    pub fn icon(&self) -> Option<&str> {
+        on_discord(&self.proxy_icon_url, self.icon_url.as_deref().unwrap_or_default())
+    }
+}
+
 /// Message components: action rows, buttons and selects, plus the
 /// "Components V2" layout pieces (containers, sections, text, media…).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Component {
     /// 1 action row, 2 button, 3/5/6/7/8 selects, 9 section, 10 text,
-    /// 11 thumbnail, 12 media gallery, 13 file, 14 separator, 17 container.
+    /// 11 thumbnail, 12 media gallery, 13 file, 14 separator, 17 container,
+    /// 24 collapsible, 25 the "…" menu and 26 a button in it, 29 section
+    /// with something on both sides.
     #[serde(rename = "type")]
     pub kind: u8,
+    /// Its number in the message.
+    pub id: Option<i64>,
     pub custom_id: Option<String>,
     /// Buttons: 1 primary, 2 secondary, 3 success, 4 danger, 5 link, 6 premium.
+    /// Those in a "…" menu: 1 default, 2 danger, 3 link.
     pub style: Option<u8>,
     pub label: Option<String>,
     pub emoji: Option<ReactionEmoji>,
@@ -1703,13 +1773,22 @@ pub struct Component {
     pub placeholder: Option<String>,
     pub options: Vec<SelectOption>,
     pub components: Vec<Component>,
+    /// A "…" menu's buttons.
+    #[serde(deserialize_with = "readable_items")]
+    pub groups: Vec<MenuGroup>,
     /// Text display.
     pub content: Option<String>,
     /// Section's thumbnail or button on the right.
     pub accessory: Option<Box<Component>>,
+    /// The newer section's: a thumbnail on the left, and what is on the right.
+    pub leading_accessory: Option<Box<Component>>,
+    pub trailing_accessory: Option<Box<Component>>,
     /// Thumbnail / file media.
+    #[serde(deserialize_with = "component_media")]
     pub media: Option<UnfurledMedia>,
     pub file: Option<UnfurledMedia>,
+    /// A gallery's pictures and videos, or a collapsible's sections.
+    #[serde(deserialize_with = "gallery_items")]
     pub items: Vec<MediaItem>,
     pub description: Option<String>,
     /// Separator: draw a line? 1 small / 2 large gap.
@@ -1730,6 +1809,19 @@ pub struct Component {
     /// Channel menus: the kinds of channel they offer (empty: any).
     #[serde(deserialize_with = "null_default")]
     pub channel_types: Vec<u8>,
+    /// Menus of people, roles or channels: what is picked to begin with.
+    #[serde(deserialize_with = "null_default")]
+    pub default_values: Vec<DefaultValue>,
+}
+
+/// A person, role or channel a menu has picked to begin with.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct DefaultValue {
+    pub id: Id,
+    /// "user", "role" or "channel".
+    #[serde(rename = "type")]
+    pub kind: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1809,6 +1901,37 @@ pub struct MediaItem {
     pub media: UnfurledMedia,
     pub description: Option<String>,
     pub spoiler: bool,
+    /// A collapsible's section instead: its title, whether it starts open,
+    /// and what it folds away.
+    pub label: Option<String>,
+    #[serde(deserialize_with = "null_default")]
+    pub expanded: bool,
+    #[serde(deserialize_with = "null_default")]
+    pub components: Vec<Component>,
+}
+
+/// Buttons of a "…" menu that go together, under a title or none.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct MenuGroup {
+    pub label: Option<String>,
+    #[serde(deserialize_with = "readable_items")]
+    pub components: Vec<Component>,
+}
+
+impl Component {
+    /// What is in it: a row's controls, a container's or a section's pieces,
+    /// a menu's buttons, and what a collapsible folds away.
+    pub fn children(&self) -> impl Iterator<Item = &Component> {
+        let right = [&self.accessory, &self.trailing_accessory].into_iter().filter_map(|a| a.as_deref());
+        let folded = self.items.iter().flat_map(|i| &i.components).chain(self.groups.iter().flat_map(|g| &g.components));
+        self.leading_accessory.as_deref().into_iter().chain(&self.components).chain(folded).chain(right)
+    }
+
+    /// A button that opens an address by itself, without its app.
+    pub fn is_link(&self) -> bool {
+        matches!((self.kind, self.style), (2, Some(5)) | (26, Some(3)))
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1830,8 +1953,11 @@ pub struct Embed {
     pub color: Option<u32>,
     pub author: Option<EmbedNamed>,
     pub provider: Option<EmbedNamed>,
+    #[serde(deserialize_with = "embed_picture")]
     pub image: Option<EmbedMedia>,
+    #[serde(deserialize_with = "embed_picture")]
     pub thumbnail: Option<EmbedMedia>,
+    /// (Or the address of a site's player, which Discord has no copy of.)
     pub video: Option<EmbedMedia>,
     pub fields: Vec<EmbedField>,
     pub footer: Option<EmbedFooter>,
@@ -1891,7 +2017,7 @@ impl Embed {
     /// through Discord's media proxy like the official client.
     pub fn video_url(&self) -> Option<String> {
         let v = self.video.as_ref()?;
-        Some(v.proxy_url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| v.url.clone()))
+        on_discord(&v.proxy_url, &v.url).map(str::to_string)
     }
 }
 
@@ -2053,6 +2179,9 @@ pub struct Message {
     pub message_snapshots: Vec<MessageSnapshot>,
     /// Buttons, selects and Components V2 layout.
     pub components: Vec<Component>,
+    /// Who and what those selects name to begin with, until the store has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<Box<Value>>,
     /// The bot that sent it (for button interactions).
     pub application_id: Option<Id>,
     pub webhook_id: Option<Id>,
@@ -2329,17 +2458,14 @@ impl Message {
     /// of the message it holds, and for one laid out by its components that
     /// of their text pieces. None without any, such as for a bot's embed.
     pub fn text_to_copy(&self) -> Option<String> {
-        fn pieces<'a>(of: &'a [Component], out: &mut Vec<&'a str>) {
-            for piece in of {
-                out.extend(piece.content.as_deref().filter(|_| piece.kind == 10));
-                pieces(&piece.components, out);
-                pieces(piece.accessory.as_deref().map(std::slice::from_ref).unwrap_or_default(), out);
-            }
+        fn pieces<'a>(piece: &'a Component, out: &mut Vec<&'a str>) {
+            out.extend(piece.content.as_deref().filter(|_| piece.kind == 10));
+            piece.children().for_each(|child| pieces(child, out));
         }
         let held = self.message_snapshots.first().filter(|_| self.is_forward()).map_or(self, |held| &held.message);
         let text = if held.is_components_v2() {
             let mut all = Vec::new();
-            pieces(&held.components, &mut all);
+            held.components.iter().for_each(|piece| pieces(piece, &mut all));
             all.join("\n")
         } else {
             held.content.clone()
@@ -2834,6 +2960,13 @@ mod activity_tests {
     }
 
     #[test]
+    fn an_attached_svg_is_a_file() {
+        let shown = |kind: Option<&str>, name: &str| Attachment { content_type: kind.map(str::to_owned), filename: name.into(), ..Default::default() }.is_image();
+        assert!(shown(Some("image/png"), "a.png") && shown(None, "a.PNG"));
+        assert!(!shown(Some("image/svg+xml"), "a.svg") && !shown(Some("image/svg+xml; charset=utf-8"), "a.png") && !shown(None, "a.svg"));
+    }
+
+    #[test]
     fn a_voice_message_carries_its_length_and_waveform() {
         let m: Message = serde_json::from_value(serde_json::json!({
             "flags": 8192,
@@ -2924,6 +3057,21 @@ mod guild_image_tests {
     }
 
     #[test]
+    fn a_private_profile_is_read_with_what_it_leaves_out() {
+        // (A badge of a kind nobody knows yet costs only itself.)
+        let read = |v: serde_json::Value| serde_json::from_value::<UserProfile>(v).expect("a profile");
+        let p = read(json!({
+            "user": { "id": "5", "username": "private_field" }, "user_profile": null, "guild_member": null, "private": true,
+            "badges": null, "guild_badges": null, "connected_accounts": null, "widgets": null, "mutual_guilds": null, "mutual_friends_count": 0,
+        }));
+        assert!(p.is_private() && p.badges.is_empty() && p.widgets.is_empty() && p.bio().is_none());
+        let p = read(json!({ "user": { "id": "5", "username": "a" }, "badges": [{ "id": 7 }, { "id": "premium", "description": "Nitro", "icon": "x" }], "private": null }));
+        assert!(!p.is_private() && p.badges.len() == 1);
+        let stranger = UserProfile::of_stranger(p.user);
+        assert!(!stranger.is_private() && stranger.shared_friend_count() == 0 && stranger.shared_guilds().is_empty() && stranger.mutual_friends.is_some());
+    }
+
+    #[test]
     fn guild_profile_images_match_animated_hashes() {
         let mut profile = GuildProfile {
             id: Id(7),
@@ -2953,6 +3101,72 @@ mod guild_image_tests {
 #[cfg(test)]
 mod unfurled_media_tests {
     use super::*;
+
+    /// What a message brings along is only loaded from Discord: another server
+    /// would learn who looks at the message.
+    #[test]
+    fn only_what_discord_serves_is_shown() {
+        let (theirs, copy, file) = (
+            "https://example.com/a.png",
+            "https://images-ext-1.discordapp.net/external/h/https/example.com/a.png",
+            "https://cdn.discordapp.com/attachments/1/2/a.png",
+        );
+        let media = |url: &str, copy: Option<&str>| json!({ "url": url, "proxy_url": copy, "width": 10, "height": 10 });
+        for (url, copied, shown) in [(theirs, None, false), (theirs, Some(""), false), (theirs, Some(copy), true), (file, None, true)] {
+            let e: Embed = serde_json::from_value(json!({
+                "type": "gifv", "image": media(url, copied), "thumbnail": media(url, copied), "video": media(url, copied),
+                "author": { "name": "a", "icon_url": url, "proxy_icon_url": copied },
+                "footer": { "text": "f", "icon_url": url, "proxy_icon_url": copied },
+            }))
+            .unwrap();
+            let c: Component = serde_json::from_value(json!({ "type": 12, "media": media(url, copied), "items": [{ "media": media(url, copied) }] })).unwrap();
+            let there = [
+                e.image.is_some(), e.thumbnail.is_some(), e.video_url().is_some(), e.author.unwrap().icon().is_some(),
+                e.footer.unwrap().icon().is_some(), c.media.is_some(), !c.items.is_empty(),
+            ];
+            assert_eq!(there, [shown; 7], "{url} {copied:?}");
+        }
+        // A site's player is no picture: it stays (and only opens with a click).
+        let player: Embed = serde_json::from_value(json!({ "type": "video", "video": { "url": "https://www.youtube.com/embed/x", "width": 1, "height": 1 } })).unwrap();
+        assert!(player.video.is_some() && player.video_url().is_none());
+    }
+
+    #[test]
+    fn a_collapsible_has_sections_instead_of_pictures() {
+        let c: Component = serde_json::from_value(json!({
+            "type": 24, "id": 3,
+            "items": [
+                { "label": "Patch notes", "expanded": true, "components": [{ "type": 10, "content": "Faster" }], "media": { "url": "https://example.com/a.png" } },
+                { "label": "Older", "expanded": null, "components": null },
+                { "media": { "url": "https://example.com/b.png" } },
+            ],
+        }))
+        .unwrap();
+        let sections: Vec<_> = c.items.iter().map(|i| (i.label.as_deref(), i.expanded, i.media.url.as_str())).collect();
+        assert_eq!(sections, [(Some("Patch notes"), true, ""), (Some("Older"), false, "")]);
+        assert_eq!(c.children().map(|c| c.content.as_deref()).collect::<Vec<_>>(), [Some("Faster")]);
+    }
+
+    #[test]
+    fn a_menu_has_its_buttons_in_groups() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Component>(v).unwrap();
+        let menu = read(json!({
+            "type": 25, "id": 7,
+            "groups": [
+                { "label": "Case", "components": [
+                    { "type": 26, "id": 8, "custom_id": "ban", "style": 2, "label": "Ban", "description": "For good", "disabled": false },
+                    { "type": 26, "id": 9, "style": 3, "label": "Rules", "url": "https://example.com/rules", "emoji": { "id": null, "name": "📜" } },
+                ] },
+                { "label": null, "components": null },
+            ],
+        }));
+        assert_eq!(menu.groups.iter().map(|g| (g.label.as_deref(), g.components.len())).collect::<Vec<_>>(), [(Some("Case"), 2), (None, 0)]);
+        let buttons: Vec<_> = menu.children().map(|b| (b.label.as_deref().unwrap(), b.description.as_deref(), b.is_link())).collect();
+        assert_eq!(buttons, [("Ban", Some("For good"), false), ("Rules", None, true)]);
+        // (The other components have no such thing, and may say so.)
+        assert!(read(json!({ "type": 2, "style": 1, "groups": null })).groups.is_empty());
+        assert!(read(json!({ "type": 2, "style": 5 })).is_link() && !read(json!({ "type": 2, "style": 3 })).is_link());
+    }
 
     #[test]
     fn unfurled_media_distinguishes_videos_from_images() {

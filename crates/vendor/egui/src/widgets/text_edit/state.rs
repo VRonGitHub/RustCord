@@ -49,6 +49,11 @@ pub struct TextEditState {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) ime_cursor_range: CursorRange,
 
+    // RustCord: what an input method is composing, while it is. (It's selected,
+    // so that whatever the method says next replaces it.)
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub(crate) ime_composed: Option<CCursorRange>,
+
     // Visual offset when editing singleline text bigger than the width.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) singleline_offset: f32,

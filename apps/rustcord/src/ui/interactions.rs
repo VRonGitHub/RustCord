@@ -3,6 +3,8 @@
 //! controls off), "This interaction failed", and the forms (modals) an app
 //! opens in answer, which are filled in and sent back.
 
+use super::button::{Button, Size};
+use super::embeds::{most_picks, picks_allowed, MenuBox};
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::style::{bold_font, icon, icon_font, medium, Theme};
@@ -27,11 +29,37 @@ pub struct PendingInteraction {
 /// One input of a form.
 pub enum Field {
     Text { custom_id: String, label: String, description: Option<String>, paragraph: bool, placeholder: String, min: usize, max: usize, required: bool, value: String, in_label: bool },
-    Select { custom_id: String, label: String, description: Option<String>, placeholder: String, options: Vec<SelectOption>, min: usize, max: usize, required: bool, picked: Vec<String>, open: bool },
+    Menu(MenuField),
+    Choices(ChoiceField),
+    /// One box to tick (`CHECKBOX`).
+    Check { custom_id: String, label: String, description: Option<String>, on: bool },
     Files(FileField),
     /// Plain text between the inputs.
     Display(String),
 }
+
+/// A select menu: of the app's own options, or of the people, roles or
+/// channels where the form was opened.
+pub struct MenuField {
+    label: String,
+    description: Option<String>,
+    menu: Box<Component>,
+    channel: Id,
+    picked: Vec<SelectOption>,
+    open: bool,
+}
+
+/// A few choices to see at once: circles for one of them (`RADIO_GROUP`),
+/// boxes for several (`CHECKBOX_GROUP`).
+pub struct ChoiceField {
+    label: String,
+    description: Option<String>,
+    group: Box<Component>,
+    /// The values of what is picked.
+    picked: Vec<String>,
+}
+
+const RADIO_GROUP: u8 = 21;
 
 /// Files for the app (`FILE_UPLOAD`): what may be picked, and what was.
 pub struct FileField {
@@ -204,24 +232,35 @@ impl RustCord {
 
     /// Click a bot's button or pick from its select menu (`values`): an
     /// interaction of type 3, like the official client sends.
-    pub(super) fn start_interaction(&mut self, channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<String>>) {
-        self.open_select = None;
+    pub(super) fn start_interaction(&mut self, channel: Id, msg: Id, component_type: u8, custom_id: String, values: Option<Vec<SelectOption>>) {
         // One at a time, as in Discord (the controls are off meanwhile), and
         // none in a server you only preview (they're off there too).
         if self.interaction.is_some() || self.store.lurking_in(channel) {
             return;
         }
         let Some(m) = self.any_copy(channel, msg) else { return };
-        let (application, flags) = (m.application_id.unwrap_or(m.author.id), m.flags);
-        let nonce = crate::app::new_nonce().to_string();
-        let Some(mut body) = self.interaction_base(channel, application, &nonce) else {
+        let of = (m.application_id.unwrap_or(m.author.id), m.flags);
+        if self.interact((channel, msg), of, component_type, custom_id, values).is_none() {
             self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
-            return;
-        };
+        }
+    }
+
+    /// Is a click still waiting for its app?
+    pub(crate) fn interaction_waits(&self) -> bool {
+        self.interaction.as_ref().is_some_and(|p| p.at.elapsed() < GIVE_UP)
+    }
+
+    /// Sends the click to the app that wrote the message, whose ID and the
+    /// message's flags are `of`. Gives back its nonce (None: not connected).
+    pub(crate) fn interact(&mut self, (channel, msg): (Id, Id), of: (Id, u64), component_type: u8, custom_id: String, values: Option<Vec<SelectOption>>) -> Option<String> {
+        let (application, flags) = of;
+        let nonce = crate::app::new_nonce().to_string();
+        let mut body = self.interaction_base(channel, application, &nonce)?;
         let mut data = json!({ "component_type": component_type, "custom_id": custom_id });
-        if let Some(v) = values {
+        if let Some(picks) = values {
             data["type"] = json!(component_type);
-            data["values"] = json!(v);
+            data["values"] = picks.iter().map(|o| o.value.as_str()).collect();
+            self.menu_picks.insert((msg, custom_id.clone()), picks);
         }
         body["type"] = json!(3);
         body["message_flags"] = json!(flags);
@@ -230,6 +269,7 @@ impl RustCord {
         self.interaction_failed = None;
         self.interaction = Some(PendingInteraction { nonce: nonce.clone(), msg: Some(msg), custom_id, at: Instant::now() });
         self.api_in(channel, &format!("interact:{nonce}"), reqwest::Method::POST, "/interactions", Some(body));
+        Some(nonce)
     }
 
     /// The app answered (`ok`) or failed to. True when `nonce` was one of
@@ -237,9 +277,10 @@ impl RustCord {
     pub fn interaction_done(&mut self, nonce: &str, ok: bool) -> bool {
         let mut ours = false;
         if self.interaction.as_ref().is_some_and(|p| p.nonce == nonce) {
-            let p = self.interaction.take();
-            if !ok {
-                self.interaction_failed = p.and_then(|p| p.msg);
+            let p = self.interaction.take().filter(|_| !ok);
+            if let Some((msg, custom_id)) = p.and_then(|p| Some((p.msg?, p.custom_id))) {
+                self.interaction_failed = Some(msg);
+                self.menu_picks.remove(&(msg, custom_id));
             }
             ours = true;
         }
@@ -264,42 +305,8 @@ impl RustCord {
         }
         let app = &d["application"];
         let Some(application) = Id::from_value(&app["id"]) else { return };
-        let comps: Vec<Component> = serde_json::from_value(d["components"].clone()).unwrap_or_default();
-        let raw = d["components"].as_array().cloned().unwrap_or_default();
-        let mut fields = Vec::new();
-        for (c, v) in comps.iter().zip(&raw) {
-            match c.kind {
-                // The classic form: one text input per action row.
-                1 => {
-                    for child in c.components.iter().filter(|child| child.kind == 4) {
-                        fields.push(text_field(child, child.label.clone().unwrap_or_default(), None, false));
-                    }
-                }
-                // A label around a text input or a select.
-                18 => {
-                    let (label, description) = (c.label.clone().unwrap_or_default(), c.description.clone());
-                    match c.component.as_deref() {
-                        Some(child) if child.kind == 4 => fields.push(text_field(child, label, description, true)),
-                        Some(child) if child.kind == 3 => fields.push(Field::Select {
-                            custom_id: child.custom_id.clone().unwrap_or_default(),
-                            label,
-                            description,
-                            placeholder: child.placeholder.clone().unwrap_or_else(|| crate::i18n::tr("Make a selection").into()),
-                            options: child.options.clone(),
-                            min: child.min_values.unwrap_or(1) as usize,
-                            max: child.max_values.unwrap_or(1).max(1) as usize,
-                            required: child.required.unwrap_or(false),
-                            picked: child.options.iter().filter(|o| o.default).map(|o| o.value.clone()).collect(),
-                            open: false,
-                        }),
-                        Some(child) if child.kind == 19 => fields.push(Field::Files(FileField::new(child, &v["component"], label, description, self.form_file_cap(channel)))),
-                        _ => {}
-                    }
-                }
-                10 => fields.push(Field::Display(c.content.clone().unwrap_or_default())),
-                _ => {}
-            }
-        }
+        self.store.learn_resolved(channel, &d["resolved"]);
+        let fields = fields(&d["components"], channel, &self.form_file_cap(channel), |menu| self.default_picks(menu, channel));
         let app_icon = app["icon"].as_str().map(|h| format!("https://cdn.discordapp.com/app-icons/{application}/{h}.png?size=64"));
         self.bot_modal = Some(BotModal {
             id: d["id"].as_str().unwrap_or_default().to_string(),
@@ -335,10 +342,12 @@ impl RustCord {
         if let Some(Field::Files(ff)) = drop_to.and_then(|i| modal.fields.get_mut(i)) {
             ff.add(dropped);
         }
-        let mut close = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut submit = false;
         let screen = ctx.screen_rect();
-        close |= crate::style::backdrop(ctx, "bot_modal_dim", Order::Foreground, 178).clicked();
+        let beside = crate::style::backdrop(ctx, "bot_modal_dim", Order::Foreground, 178).clicked();
+        // (An open menu shuts first, and the form stays.)
+        let menu_open = modal.fields.iter().any(|f| matches!(f, Field::Menu(m) if m.open));
+        let mut close = !menu_open && (beside || ctx.input(|i| i.key_pressed(Key::Escape)));
         egui::Area::new(egui::Id::new("bot_modal")).order(Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
             Frame::none()
@@ -369,13 +378,13 @@ impl RustCord {
                     close |= xb.on_hover_cursor(CursorIcon::PointingHand).clicked();
                     ui.add_space(24.0);
 
-                    crate::ui::scroll::vertical().max_height((screen.height() - 280.0).max(160.0)).show(ui, |ui| {
+                    crate::ui::scroll::in_margin(ui, 24.0, crate::ui::scroll::vertical().max_height((screen.height() - 280.0).max(160.0)), |ui| {
                         ui.set_width(w);
                         warning(ui, &t, &modal.app_name);
                         let mut focus = std::mem::take(&mut modal.focus);
                         for (i, f) in modal.fields.iter_mut().enumerate() {
                             ui.add_space(if i == 0 { 16.0 } else { 24.0 });
-                            submit |= field_ui(ui, &t, i, f, &mut focus, busy, dragging == Some(i));
+                            submit |= field_ui(self, ui, i, f, &mut focus, busy, dragging == Some(i));
                         }
                         if let Some(e) = &modal.error {
                             ui.add_space(12.0);
@@ -470,6 +479,44 @@ impl RustCord {
     }
 }
 
+/// The inputs of a form an app opened in `channel`, from its `components`.
+/// `max_size`: the size cap for its files; `preset`: what a menu has picked
+/// to begin with.
+fn fields(components: &Value, channel: Id, max_size: &str, preset: impl Fn(&Component) -> Vec<SelectOption>) -> Vec<Field> {
+    let mut fields = Vec::new();
+    for raw in components.as_array().into_iter().flatten() {
+        let Ok(c) = serde_json::from_value::<Component>(raw.clone()) else { continue };
+        match c.kind {
+            // The classic form: one text input per action row.
+            1 => {
+                for input in c.components.iter().filter(|input| input.kind == 4) {
+                    fields.push(text_field(input, input.label.clone().unwrap_or_default(), None, false));
+                }
+            }
+            10 => fields.push(Field::Display(c.content.unwrap_or_default())),
+            // A label around one input.
+            18 => {
+                let Some(input) = c.component else { continue };
+                let (label, description, raw) = (c.label.unwrap_or_default(), c.description, &raw["component"]);
+                fields.push(match input.kind {
+                    4 => text_field(&input, label, description, true),
+                    3 | 5..=8 => Field::Menu(MenuField { label, description, picked: preset(&input), menu: input, channel, open: false }),
+                    19 => Field::Files(FileField::new(&input, raw, label, description, max_size.into())),
+                    RADIO_GROUP | 22 => {
+                        let most = if input.kind == RADIO_GROUP { 1 } else { usize::MAX };
+                        let picked = input.options.iter().filter(|o| o.default).take(most).map(|o| o.value.clone()).collect();
+                        Field::Choices(ChoiceField { label, description, group: input, picked })
+                    }
+                    23 => Field::Check { custom_id: input.custom_id.unwrap_or_default(), label, description, on: raw["default"] == true },
+                    _ => continue,
+                });
+            }
+            _ => {}
+        }
+    }
+    fields
+}
+
 /// What a filled-in form says, component by component as Discord web sends
 /// it (chunk 7e3e49b1b192bf7f), and its files. The files are stored first;
 /// each file field names its own by their place among them.
@@ -489,10 +536,16 @@ fn answers(fields: &[Field]) -> (Vec<Value>, Vec<Upload>) {
                     json!({ "type": 1, "components": [input] })
                 }
             }
-            Field::Select { custom_id, picked, .. } => {
-                let values = (!picked.is_empty()).then_some(picked);
-                in_a_label(json!({ "type": 3, "custom_id": custom_id, "values": values }))
+            Field::Menu(m) => {
+                let values = (!m.picked.is_empty()).then(|| m.picked.iter().map(|o| o.value.as_str()).collect::<Value>());
+                in_a_label(json!({ "type": m.menu.kind, "custom_id": m.menu.custom_id, "values": values }))
             }
+            Field::Choices(c) if c.group.kind == RADIO_GROUP => in_a_label(json!({ "type": c.group.kind, "custom_id": c.group.custom_id, "value": c.picked.first() })),
+            Field::Choices(c) => {
+                let values = (!c.picked.is_empty()).then_some(&c.picked);
+                in_a_label(json!({ "type": c.group.kind, "custom_id": c.group.custom_id, "values": values }))
+            }
+            Field::Check { custom_id, on, .. } => in_a_label(json!({ "type": 23, "custom_id": custom_id, "value": on })),
             Field::Files(f) => {
                 let first = uploads.len();
                 uploads.extend(f.files.iter().map(|p| Upload {
@@ -539,13 +592,8 @@ fn field_ready(f: &Field) -> bool {
                 n >= *min
             }
         }
-        Field::Select { min, required, picked, .. } => {
-            if picked.is_empty() {
-                !*required
-            } else {
-                picked.len() >= *min
-            }
-        }
+        Field::Menu(m) => picks_allowed(&m.menu, m.picked.len(), true),
+        Field::Choices(c) => picks_allowed(&c.group, c.picked.len(), true),
         Field::Files(f) => {
             if f.files.is_empty() {
                 !f.required
@@ -553,7 +601,7 @@ fn field_ready(f: &Field) -> bool {
                 (f.min..=f.max).contains(&f.files.len())
             }
         }
-        Field::Display(_) => true,
+        Field::Check { .. } | Field::Display(_) => true,
     }
 }
 
@@ -599,9 +647,38 @@ fn notice(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         });
 }
 
+/// A box to tick, or a circle (`round`), with what it stands for beside it.
+/// True when clicked.
+fn choice_row(ui: &mut Ui, t: &Theme, round: bool, on: bool, off: bool, label: &str, description: Option<&str>) -> bool {
+    let fade = if off { 0.5 } else { 1.0 };
+    let w = ui.available_width();
+    let text = |s: &str, size: f32, color: Color32| ui.painter().layout(s.to_owned(), FontId::proportional(size), color.gamma_multiply(fade), w - 32.0);
+    let label = text(label, 16.0, t.header_primary);
+    let about = description.filter(|d| !d.is_empty()).map(|d| text(d, 14.0, t.text_muted));
+    let first = label.size().y.max(20.0);
+    let h = first + about.as_ref().map_or(0.0, |g| 4.0 + g.size().y);
+    let (r, resp) = ui.allocate_exact_size(vec2(w, h), if off { Sense::hover() } else { Sense::click() });
+    // (Level with the first line of the label.)
+    let mark = Rect::from_min_size(r.min, vec2(20.0, 20.0));
+    ui.scope(|ui| {
+        ui.multiply_opacity(fade);
+        if round {
+            super::guild_menu::paint_radio(ui, t, mark.center(), on);
+        } else {
+            super::guild_menu::paint_check(ui, t, mark, on);
+        }
+    });
+    if let Some(about) = about {
+        ui.painter().galley(pos2(r.left() + 32.0, r.top() + first + 4.0), about, t.text_muted);
+    }
+    ui.painter().galley(pos2(r.left() + 32.0, r.top() + (first - label.size().y) / 2.0), label, t.header_primary);
+    resp.on_hover_cursor(if off { CursorIcon::NotAllowed } else { CursorIcon::PointingHand }).clicked()
+}
+
 /// One input with its label. True when Enter asked to send the form.
 /// `dropping`: files are dragged over the window, for this field.
-fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut bool, busy: bool, dropping: bool) -> bool {
+fn field_ui(app: &RustCord, ui: &mut Ui, index: usize, f: &mut Field, focus: &mut bool, busy: bool, dropping: bool) -> bool {
+    let t = &app.theme;
     let label_row = |ui: &mut Ui, label: &str, description: &Option<String>, required: bool| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -648,51 +725,59 @@ fn field_ui(ui: &mut Ui, t: &Theme, index: usize, f: &mut Field, focus: &mut boo
             // Enter sends from a one-line input.
             !*paragraph && out.inner.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
         }
-        Field::Select { label, description, placeholder, options, max, required, picked, open, .. } => {
-            label_row(ui, label, description, *required);
-            let shown: Vec<&str> = options.iter().filter(|o| picked.contains(&o.value)).map(|o| o.label.as_str()).collect();
-            let text = if shown.is_empty() { placeholder.clone() } else { shown.join(", ") };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), if busy { Sense::hover() } else { Sense::click() });
-            ui.painter().rect(rect, 8.0, Color32::from_black_alpha(31), Stroke::new(1.0_f32, if *open { t.accent } else { crate::style::overlay(0.2) }));
-            let p = ui.painter_at(rect.shrink2(vec2(12.0, 0.0)));
-            super::paint_text_emoji(ui, &p, pos2(rect.left() + 12.0, rect.center().y), &text, medium(16.0), if shown.is_empty() { t.text_muted } else { t.text_normal });
-            ui.painter().text(pos2(rect.right() - 17.0, rect.center().y), Align2::CENTER_CENTER, icon::CHEVRON_DOWN, icon_font(11.0), t.interactive_normal);
-            if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                *open = !*open;
+        Field::Menu(m) => {
+            label_row(ui, &m.label, &m.description, m.menu.required.unwrap_or(false));
+            m.open &= !busy;
+            let look = MenuBox {
+                id: egui::Id::new(("bot_modal_menu", index)),
+                menu: &m.menu,
+                channel: m.channel,
+                width: ui.available_width(),
+                open: m.open,
+                off: busy,
+                waiting: false,
+                clearable: picks_allowed(&m.menu, 0, true),
+            };
+            if app.menu_box(ui, look, &mut m.picked) {
+                m.open = !m.open;
             }
-            if *open {
-                ui.add_space(4.0);
-                Frame::none().fill(t.bg_floating).stroke(Stroke::new(1.0_f32, t.border_subtle)).rounding(8.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    crate::ui::scroll::vertical().id_salt(("bot_modal_options", index)).max_height(200.0).show(ui, |ui| {
-                        for o in options.iter() {
-                            let on = picked.contains(&o.value);
-                            let (r, b) = ui.allocate_exact_size(vec2(ui.available_width(), if o.description.is_some() { 56.0 } else { 40.0 }), Sense::click());
-                            if b.hovered() || on {
-                                ui.painter().rect_filled(r.shrink(2.0), 6.0, t.bg_hover);
-                            }
-                            let p = ui.painter_at(r.shrink2(vec2(8.0, 0.0)));
-                            let y = if o.description.is_some() { r.top() + 17.0 } else { r.center().y };
-                            super::paint_text_emoji(ui, &p, pos2(r.left() + 10.0, y), &o.label, bold_font(14.0), t.header_primary);
-                            if let Some(d) = &o.description {
-                                super::paint_text_emoji(ui, &p, pos2(r.left() + 10.0, r.top() + 39.0), d, FontId::proportional(14.0), t.text_muted);
-                            }
-                            if on {
-                                ui.painter().text(pos2(r.right() - 18.0, r.center().y), Align2::CENTER_CENTER, icon::CHECK, icon_font(12.0), t.accent);
-                            }
-                            if b.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                                if on {
-                                    picked.retain(|v| v != &o.value);
-                                } else if *max <= 1 {
-                                    *picked = vec![o.value.clone()];
-                                    *open = false;
-                                } else if picked.len() < *max {
-                                    picked.push(o.value.clone());
-                                }
-                            }
-                        }
-                    });
-                });
+            false
+        }
+        Field::Choices(c) => {
+            let (one, required) = (c.group.kind == RADIO_GROUP, c.group.required.unwrap_or(false));
+            label_row(ui, &c.label, &c.description, required);
+            ui.add_space(8.0);
+            let full = !one && c.picked.len() >= most_picks(&c.group);
+            for (i, o) in c.group.options.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(16.0);
+                }
+                let on = c.picked.contains(&o.value);
+                if choice_row(ui, t, one, on, busy || (full && !on), &o.label, o.description.as_deref()) {
+                    if one {
+                        c.picked = vec![o.value.clone()];
+                    } else if on {
+                        c.picked.retain(|v| *v != o.value);
+                    } else {
+                        c.picked.push(o.value.clone());
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            // (Its room is there from the start, so the form doesn't grow.)
+            if one && !required {
+                let clear = Button::secondary("Clear selection").size(Size::Sm).enabled(!busy);
+                let (room, _) = ui.allocate_exact_size(vec2(clear.measure(ui), Size::Sm.height()), Sense::hover());
+                if !c.picked.is_empty() && clear.show_at(ui, t, room, egui::Id::new(("bot_modal_clear", index))).clicked() {
+                    c.picked.clear();
+                }
+            }
+            false
+        }
+        // (Its label is beside it, not above.)
+        Field::Check { label, description, on, .. } => {
+            if choice_row(ui, t, false, *on, busy, label, description.as_deref()) {
+                *on = !*on;
             }
             false
         }
@@ -847,6 +932,82 @@ mod tests {
         ]);
         assert_eq!(Value::from(said), expected);
         assert_eq!(uploads.len(), 2);
+    }
+
+    /// A form with `inputs`, each under a label, as RustCord opens it.
+    fn form(inputs: Value) -> Vec<Field> {
+        let labelled: Value = inputs.as_array().unwrap().iter().map(|i| json!({ "type": 18, "label": "L", "component": i })).collect();
+        fields(&labelled, Id(1), "20 MB", |menu| menu.options.iter().filter(|o| o.default).cloned().collect())
+    }
+
+    fn options(names: &[&str]) -> Value {
+        names.iter().map(|n| json!({ "label": n, "value": n })).collect()
+    }
+
+    fn said(f: &Field) -> Value {
+        answers(std::slice::from_ref(f)).0[0]["component"].clone()
+    }
+
+    /// Everything there is to pick from was missing but one menu, so an app
+    /// that asked for more never got its form.
+    #[test]
+    fn whatever_a_form_lets_you_pick_is_there_and_sent() {
+        let mut marked = options(&["a", "b", "c"]);
+        marked[1]["default"] = json!(true);
+        marked[2]["default"] = json!(true);
+        let got = form(json!([
+            { "type": 3, "custom_id": "menu", "max_values": 2, "options": marked },
+            { "type": 5, "custom_id": "people" },
+            { "type": 6, "custom_id": "roles" },
+            { "type": 7, "custom_id": "either" },
+            { "type": 8, "custom_id": "channels" },
+            { "type": 21, "custom_id": "circles", "options": marked },
+            { "type": 21, "custom_id": "no_circle", "options": options(&["a"]) },
+            { "type": 22, "custom_id": "boxes", "options": marked },
+            { "type": 22, "custom_id": "no_boxes", "options": options(&["a"]) },
+            { "type": 23, "custom_id": "box" },
+            { "type": 23, "custom_id": "ticked", "default": true },
+        ]));
+        let expected = json!([
+            { "type": 3, "custom_id": "menu", "values": ["b", "c"] },
+            { "type": 5, "custom_id": "people", "values": null },
+            { "type": 6, "custom_id": "roles", "values": null },
+            { "type": 7, "custom_id": "either", "values": null },
+            { "type": 8, "custom_id": "channels", "values": null },
+            { "type": 21, "custom_id": "circles", "value": "b" },
+            { "type": 21, "custom_id": "no_circle", "value": null },
+            { "type": 22, "custom_id": "boxes", "values": ["b", "c"] },
+            { "type": 22, "custom_id": "no_boxes", "values": null },
+            { "type": 23, "custom_id": "box", "value": false },
+            { "type": 23, "custom_id": "ticked", "value": true },
+        ]);
+        assert_eq!(got.iter().map(said).collect::<Value>(), expected);
+        // None of them is required, so the form can go out.
+        assert!(got.iter().all(field_ready));
+    }
+
+    #[test]
+    fn a_form_waits_for_the_picks_it_asks_for() {
+        let ready = |input: Value, picks: &[&str]| {
+            let mut f = form(json!([input])).remove(0);
+            match &mut f {
+                Field::Menu(m) => m.picked = picks.iter().map(|p| SelectOption { value: p.to_string(), ..Default::default() }).collect(),
+                Field::Choices(c) => c.picked = picks.iter().map(|p| p.to_string()).collect(),
+                _ => unreachable!(),
+            }
+            field_ready(&f)
+        };
+        for kind in [3, 5, 6, 7, 8, 21, 22] {
+            let input = |required: bool| json!({ "type": kind, "custom_id": "x", "required": required, "options": options(&["a", "b"]) });
+            assert!(!ready(input(true), &[]) && ready(input(false), &[]) && ready(input(true), &["a"]), "{kind}");
+        }
+        // Too few, enough, too many; and a group without a limit takes them all.
+        for kind in [3, 5, 22] {
+            let input = json!({ "type": kind, "custom_id": "x", "min_values": 2, "max_values": 3, "options": options(&["a", "b", "c", "d"]) });
+            let n = |n: usize| ready(input.clone(), &["a", "b", "c", "d"][..n]);
+            assert_eq!([n(0), n(1), n(2), n(3), n(4)], [true, false, true, true, false], "{kind}");
+        }
+        assert!(ready(json!({ "type": 22, "custom_id": "x", "options": options(&["a", "b", "c"]) }), &["a", "b", "c"]));
     }
 
     #[test]

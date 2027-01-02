@@ -67,8 +67,14 @@ fn sort_dests(dests: &mut [ForwardDest], history: &[Id]) {
     });
 }
 
-fn matches_search(label: &str, sub: &str, query: &str) -> bool {
-    query.is_empty() || label.to_lowercase().contains(query) || sub.to_lowercase().contains(query)
+/// Where a chat or channel stands for what's typed: those called that, then
+/// threads and posts called that, then those of a server called that.
+fn search_place(label: &str, sub: &str, kind: u8, query: &str) -> Option<u8> {
+    use super::channel_rank::fits;
+    if query.is_empty() {
+        return Some(0);
+    }
+    fits(label, query).map(|_| u8::from(channel_kind::is_thread(kind))).or_else(|| fits(sub, query).map(|_| 2))
 }
 
 impl RustCord {
@@ -86,7 +92,7 @@ impl RustCord {
         // itself to the top on every frame (#680).
         let over_dialog = matches!(
             picker.target,
-            PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. } | PickerTarget::PollAnswer(_)
+            PickerTarget::Settings { .. } | PickerTarget::ProfileBio | PickerTarget::NewChannelName | PickerTarget::ForwardNote { .. } | PickerTarget::PollAnswer(_) | PickerTarget::CustomStatus
         );
         let order = if over_dialog { Order::Tooltip } else { Order::Foreground };
         let channel = picker.target.channel(self.compose.poll.as_ref());
@@ -207,9 +213,10 @@ impl RustCord {
             let guild_icon = g.guild.icon_url(64);
             for row in self.store.channel_rows(*gid) {
                 if let crate::store::ChannelRow::Channel { id, name, kind, .. } = row {
-                    // (Not a channel ShowHiddenChannels lists locked.)
+                    // (Not one you can't write in, nor a channel
+                    // ShowHiddenChannels lists locked.)
                     let Some(c) = self.store.channels.get(&id) else { continue };
-                    if !channel_kind::is_text(kind) || self.store.is_hidden(c) {
+                    if !channel_kind::is_text(kind) || self.store.is_hidden(c) || !self.store.can_send(c) {
                         continue;
                     }
                     let activity = c.last_message_id.into_iter().chain(self.store.read_states.get(&id).and_then(|r| r.last_read)).max();
@@ -228,7 +235,9 @@ impl RustCord {
             }
         }
         sort_dests(&mut dests, &self.channel_history);
-        dests.retain(|d| matches_search(&d.label, &d.sub, &search));
+        let mut found: Vec<(u8, ForwardDest)> = dests.into_iter().filter_map(|d| Some((search_place(&d.label, &d.sub, d.kind, &search)?, d))).collect();
+        found.sort_by_key(|(place, _)| *place);
+        let dests: Vec<ForwardDest> = found.into_iter().map(|(_, d)| d).collect();
 
         // The dimmed app behind the dialog; a click there closes it.
         crate::style::backdrop(ctx, "forward_dim", Order::Foreground, 170);
@@ -1000,9 +1009,12 @@ mod tests {
 
     #[test]
     fn forward_search_matches_labels_and_servers() {
-        assert!(matches_search("#general", "Rust Lounge", "gen"));
-        assert!(matches_search("#general", "Rust Lounge", "lounge"));
-        assert!(!matches_search("#general", "Rust Lounge", "voice"));
-        assert!(matches_search("Ana", "", ""));
+        let place = |label, sub, query| search_place(label, sub, channel_kind::GUILD_TEXT, query);
+        assert_eq!(place("#general", "Rust Lounge", "gen"), Some(0));
+        assert_eq!(place("#general", "Rust Lounge", "lounge"), Some(2));
+        assert_eq!(place("#general", "Rust Lounge", "voice"), None);
+        assert_eq!(place("Ana", "", ""), Some(0));
+        // A thread called that comes after the channels called that.
+        assert_eq!(search_place("#general questions", "Rust Lounge", channel_kind::PUBLIC_THREAD, "general"), Some(1));
     }
 }

@@ -664,6 +664,12 @@ fn read_wine_program(mut input: impl std::io::Read) -> Option<(String, String)> 
     None
 }
 
+/// The processes of the program `name` (in lowercase), but this one.
+#[cfg(windows)]
+pub fn running(name: &str) -> Vec<u32> {
+    os::processes().into_iter().filter(|p| p.name == name).map(|p| p.pid).collect()
+}
+
 #[cfg(windows)]
 mod os {
     use super::Process;

@@ -136,6 +136,10 @@ impl RustCord {
                 d.remove::<bool>(egui::Id::new(("call_stream_volume_open", viewport())));
                 d.remove::<f64>(egui::Id::new(("call_controls_active", viewport())));
             });
+            // (A link it still asked about goes with it.)
+            if self.leaving.as_ref().is_some_and(|l| l.asks_in(viewport())) {
+                self.leaving = None;
+            }
             if self.current_channel == Some(window.channel) {
                 self.reply = window.popups.reply;
                 self.editing = window.popups.editing;
@@ -290,10 +294,12 @@ impl RustCord {
                 if self.invite.is_some() {
                     self.invite_modal_ui(ctx);
                 }
+                self.leaving_ui(ctx);
                 super::press::end_frame(ctx);
                 super::motion::end_frame(ctx);
                 window.popups.swap(self);
                 super::set_animating(animating);
+                self.check_link(ctx);
             });
         }
         self.call_popout = Some(window);

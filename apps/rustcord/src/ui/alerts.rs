@@ -74,7 +74,7 @@ impl RustCord {
         match pick {
             MessagePick::Read => self.mark_read_from_menu(channel),
             MessagePick::React(emoji) => self.add_reaction(channel, message, ReactionEmoji::unicode(&emoji), crate::backend::react_from::MESSAGE, false),
-            MessagePick::Reply(text) => self.send_from_outside(ctx, channel, text),
+            MessagePick::Reply(text) => self.send_from_outside(ctx, channel, text, None),
         }
     }
 }

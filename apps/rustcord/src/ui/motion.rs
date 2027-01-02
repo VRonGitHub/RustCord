@@ -341,6 +341,81 @@ pub fn follow(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
     }
 }
 
+/// A number on its way to `target` over `secs` seconds. It's there at once when `id` wasn't asked
+/// about in the last frame: what has only come into view doesn't move.
+pub fn glide(ctx: &egui::Context, id: egui::Id, target: f32, secs: f32) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Glide {
+        from: f32,
+        to: f32,
+        since: f64,
+        pass: u64,
+    }
+    if !enabled() {
+        return target;
+    }
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let at = |g: &Glide| {
+        let far = (now - g.since) as f32 / secs;
+        if far >= 1.0 {
+            g.to
+        } else {
+            g.from + (g.to - g.from) * ease_out(far)
+        }
+    };
+    let was = ctx.data(|d| d.get_temp::<Glide>(id)).filter(|g| g.pass + 1 >= pass);
+    let g = match was {
+        Some(g) if g.to == target => Glide { pass, ..g },
+        Some(g) => Glide { from: at(&g), to: target, since: now, pass },
+        None => Glide { from: target, to: target, since: now, pass },
+    };
+    ctx.data_mut(|d| d.insert_temp(id, g));
+    let x = at(&g);
+    if x != target {
+        ctx.request_repaint();
+    }
+    x
+}
+
+/// How long something new takes to fade in, and how much of it shows from the start: what was
+/// there before has gone at once, so from nothing it would blink.
+const FRESH_SECS: f32 = 0.13;
+const FRESH_FROM: f32 = 0.3;
+
+/// How strongly to draw what came at `since` (in egui's seconds).
+pub fn fresh(ctx: &egui::Context, since: f64) -> f32 {
+    let age = (ctx.input(|i| i.time) - since) as f32 / FRESH_SECS;
+    if age >= 1.0 || !enabled() {
+        return 1.0;
+    }
+    ctx.request_repaint();
+    FRESH_FROM + (1.0 - FRESH_FROM) * ease_out(age)
+}
+
+/// Fades in the page `ui` is about to draw when it has just taken another's place. `place`: where
+/// the pages take turns; `page`: which one is there. (The first one there doesn't fade: what it's
+/// in has a motion of its own.)
+pub fn page(ui: &mut egui::Ui, place: &str, page: impl std::hash::Hash) {
+    let (ctx, place, page) = (ui.ctx().clone(), egui::Id::new(("page", place)), egui::Id::new(page));
+    let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+    let was = ctx.data(|d| d.get_temp::<(egui::Id, f64, u64)>(place)).filter(|(.., seen)| seen + 1 >= pass);
+    let since = match was {
+        Some((same, since, _)) if same == page => since,
+        Some(_) => now,
+        None => f64::NEG_INFINITY,
+    };
+    ctx.data_mut(|d| d.insert_temp(place, (page, since, pass)));
+    fade_in(ui, since);
+}
+
+/// Draws the rest of `ui` as strongly as [`fresh`] says.
+pub fn fade_in(ui: &mut egui::Ui, since: f64) {
+    let strength = fresh(ui.ctx(), since);
+    if strength < 1.0 {
+        ui.multiply_opacity(strength);
+    }
+}
+
 /// Say how the layer `ui` paints into moves (each frame it's shown). When
 /// `key` changes, it arrives again: a popout reused for someone else.
 pub fn tag(ui: &egui::Ui, motion: Motion, key: u64) {
@@ -495,6 +570,58 @@ mod tests {
         // cubic-bezier(0, 0, 0.58, 1) at x = 0.5 is 0.6845 (Chrome).
         assert!((ease_out(0.5) - 0.6845).abs() < 0.005, "{}", ease_out(0.5));
         assert!(ease_out(0.25) < ease_out(0.5) && ease_out(0.5) < ease_out(0.75));
+    }
+
+    /// What `show` gives in frames at these times.
+    fn frames<T>(ctx: &egui::Context, times: &[f64], mut show: impl FnMut(&egui::Context) -> T) -> Vec<T> {
+        times
+            .iter()
+            .map(|t| {
+                let mut out = None;
+                let input = egui::RawInput { time: Some(*t), ..Default::default() };
+                let _ = ctx.run(input, |ctx| out = Some(show(ctx)));
+                out.unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_number_glides_and_arrives() {
+        let (ctx, id) = (egui::Context::default(), egui::Id::new("pill"));
+        let to = |target: f32| move |ctx: &egui::Context| glide(ctx, id, target, 0.2);
+        // The first time it's there at once.
+        assert_eq!(frames(&ctx, &[1.0, 1.1], to(8.0)), [8.0, 8.0]);
+        let way = frames(&ctx, &[1.2, 1.3, 1.5], to(40.0));
+        assert!(way[0] == 8.0 && way[1] > 8.0 && way[1] < 40.0 && way[2] == 40.0, "{way:?}");
+        // It turns round where it is.
+        let back = frames(&ctx, &[1.6, 1.7], to(8.0));
+        assert!(back[0] == 40.0 && back[1] < 40.0 && back[1] > 8.0, "{back:?}");
+        let again = frames(&ctx, &[1.71], to(40.0));
+        assert!((again[0] - back[1]).abs() < 3.0, "{again:?} after {back:?}");
+        // Not asked about for a while: there at once.
+        frames(&ctx, &[1.8, 1.9], |_| ());
+        assert_eq!(frames(&ctx, &[2.0], to(20.0)), [20.0]);
+    }
+
+    #[test]
+    fn a_page_fades_in_after_another() {
+        let ctx = egui::Context::default();
+        let show = |which: u8| {
+            move |ctx: &egui::Context| {
+                let mut strength = 0.0;
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    page(ui, "test", which);
+                    strength = ui.opacity();
+                });
+                strength
+            }
+        };
+        assert_eq!(frames(&ctx, &[1.0, 1.01], show(1)), [1.0, 1.0]);
+        let second = frames(&ctx, &[1.02, 1.08, 1.3], show(2));
+        assert!(second[0] == FRESH_FROM && second[1] > FRESH_FROM && second[1] < 1.0 && second[2] == 1.0, "{second:?}");
+        // One that comes back after a while away doesn't.
+        frames(&ctx, &[1.4, 1.5], |_| ());
+        assert_eq!(frames(&ctx, &[1.6], show(3)), [1.0]);
     }
 
     #[test]

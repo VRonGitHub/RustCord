@@ -2,6 +2,7 @@
 //! memory, the first three on a podium in gold, silver and bronze, and the
 //! window that asks before you're on it (see `ram_board.rs`).
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use super::button::{Alert, Button, Size};
@@ -58,6 +59,8 @@ pub struct RamBoard {
     dropped: bool,
     measured: Option<Instant>,
     paused: Option<Instant>,
+    /// When the last report went out (Unix seconds).
+    reported: u64,
 }
 
 impl RustCord {
@@ -67,6 +70,19 @@ impl RustCord {
         self.prefs.ram_board.iter().find(|own| own.id == me)
     }
 
+    /// You with your record, once one went out.
+    fn ram_board_you(&self, any: bool) -> Option<Person> {
+        let own = self.ram_board_me().filter(|own| own.sent > 0)?;
+        Some(Person::you(self.store.me.as_ref()?, own.record(any)?))
+    }
+
+    /// A system's list, with you where your record belongs.
+    fn ram_board_list(&self, system: System, any: bool) -> Option<Cow<'_, List>> {
+        let list = self.ram_board.board.as_ref()?.of(system, any);
+        let you = self.ram_board_you(any).filter(|_| system == System::HERE);
+        Some(you.map_or(Cow::Borrowed(list), |you| list.with_you(you)))
+    }
+
     /// Every frame: once a minute, while you're on the leaderboard and
     /// RustCord's window is open, it's measured.
     pub fn ram_board_tick(&mut self, ctx: &egui::Context) {
@@ -74,11 +90,28 @@ impl RustCord {
         let Some(me) = self.ram_board_me().map(|own| own.id) else { return };
         // (The first minute after a start isn't a usual one.)
         let last = *self.ram_board.measured.get_or_insert_with(Instant::now);
-        if last.elapsed() < MINUTE || self.do_not_track() || self.is_out_of_sight(ctx) || crate::hibernate::active() {
+        if last.elapsed() < MINUTE || self.do_not_track() {
+            return;
+        }
+        if self.is_out_of_sight(ctx) || crate::hibernate::active() {
+            // (A record set just before doesn't wait until the window is back.)
+            self.ram_board_report(me);
             return;
         }
         self.ram_board.measured = Some(Instant::now());
         self.backend.send(Command::RamBoard(Ask::Measure { me }));
+    }
+
+    /// Your record goes out if it's due.
+    fn ram_board_report(&mut self, me: Id) {
+        if self.ram_board.paused.is_some_and(|at| at.elapsed() < PAUSE) {
+            return;
+        }
+        let now = crate::app::now_ms() / 1000;
+        let Some((mb, low)) = self.ram_board_me().filter(|own| own.id == me && own.due(now)).and_then(Own::records) else { return };
+        self.ram_board.paused = Some(Instant::now());
+        self.ram_board.reported = now;
+        self.backend.send(Command::RamBoard(Ask::Report { me, mb, low }));
     }
 
     pub fn ram_board_told(&mut self, told: Told) {
@@ -92,23 +125,18 @@ impl RustCord {
                 self.ram_board.failed = true;
             }
             Told::Measured(me, mb) => {
-                let now = crate::app::now_ms() / 1000;
-                let paused = self.ram_board.paused.is_some_and(|at| at.elapsed() < PAUSE);
                 let Some(own) = self.prefs.ram_board.iter_mut().find(|own| own.id == me) else { return };
                 let before = (own.record(false), own.record(true));
-                own.add(mb, now);
-                let report = own.records().filter(|_| own.due(now) && !paused);
+                own.add(mb, crate::app::now_ms() / 1000);
                 if own.minutes % 10 == 0 || (own.record(false), own.record(true)) != before {
                     self.save_prefs();
                 }
-                if let Some((mb, low)) = report {
-                    self.ram_board.paused = Some(Instant::now());
-                    self.backend.send(Command::RamBoard(Ask::Report { me, mb, low }));
-                }
+                self.ram_board_report(me);
             }
             Told::Reported(me, Ok(true)) => {
                 if let Some(own) = self.prefs.ram_board.iter_mut().find(|own| own.id == me) {
-                    own.sent = crate::app::now_ms() / 1000;
+                    // (Not now: a record set since then hasn't gone out.)
+                    own.sent = self.ram_board.reported;
                 }
                 self.ram_board.paused = None;
                 self.save_prefs();
@@ -194,32 +222,31 @@ impl RustCord {
         self.ram_board_category(ui, t);
         ui.add_space(16.0);
         let any = self.ram_board.any;
-        let own = self.ram_board_me().filter(|_| system == System::HERE).cloned();
-        let me = own.as_ref().map(|own| own.id);
-        match &self.ram_board.board {
-            Some(board) => {
-                let list = board.of(system, any);
-                podium(ui, t, list, me);
+        let me = self.ram_board_me().filter(|_| system == System::HERE).map(|own| own.id);
+        let mut again = false;
+        match self.ram_board_list(system, any) {
+            Some(list) => {
+                podium(ui, t, &list, me);
                 ui.add_space(16.0);
-                rows(ui, t, list, me);
-                if let (Some(record), Some(user)) = (own.filter(|own| own.sent > 0).and_then(|own| own.record(any)), &self.store.me) {
-                    if let Some(place @ Place::About(_)) = list.place(user.id, record.mb) {
+                rows(ui, t, &list, me);
+                if let Some(you) = self.ram_board_you(any).filter(|you| me == Some(you.id)) {
+                    if let Some(place @ Place::About(_)) = list.place(you.id, you.mb) {
                         ui.add_space(8.0);
                         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-                        let person = Person::new(user.id, user.display_name(), record.mb, record.at as i64);
-                        row(ui, t, r, &said(place), &person, Some(super::avatar_uri(user, 64, false)), true, 0.0);
+                        row(ui, t, r, &said(place), &you, true, 0.0);
                     }
                 }
             }
             None if self.ram_board.failed => {
                 ui.label(RichText::new(tr("Couldn't load the leaderboard.")).size(14.0).color(t.text_muted));
                 ui.add_space(8.0);
-                if Button::secondary("Try again").size(Size::Sm).show(ui, t).clicked() {
-                    self.ram_board.failed = false;
-                    self.ram_board.asked = None;
-                }
+                again = Button::secondary("Try again").size(Size::Sm).show(ui, t).clicked();
             }
             None => super::chat_placeholder::tiles(ui, t.text_normal, vec2(ui.available_width(), ROW_H), 4.0, 8, 8.0),
+        }
+        if again {
+            self.ram_board.failed = false;
+            self.ram_board.asked = None;
         }
         ui.add_space(20.0);
         let how = tr("Everybody is listed with their record: the lowest their average has ever been. The average goes over the last hours with RustCord's window open, counted like Memory in the Process Viewer. Each system counts memory differently, so each has its own list.");
@@ -251,16 +278,20 @@ impl RustCord {
         let Some(user) = self.store.me.clone() else { return };
         let (joined, saved) = (self.ram_board_me().is_some(), self.ram_board_me().cloned().unwrap_or_else(|| Own::new(user.id)));
         let any = self.ram_board.any;
-        let list = self.ram_board.board.as_ref().map(|b| b.of(System::HERE, any));
-        // (The one on the list can be from another PC.)
-        let listed = list.and_then(|list| list.top.iter().find(|p| p.id == user.id)).map(|p| p.mb);
-        let record = saved.record(any).map(|record| record.mb).into_iter().chain(listed).min_by(f32::total_cmp);
-        let place = list.filter(|_| saved.sent > 0).and_then(|list| list.place(user.id, record?));
-        let people = list.map_or(0, |list| list.people);
+        let (record, place, people) = {
+            let list = self.ram_board_list(System::HERE, any);
+            let list = list.as_deref();
+            // (The one on the list can be from another PC.)
+            let listed = list.and_then(|list| list.top.iter().find(|p| p.id == user.id)).map(|p| p.mb);
+            let record = saved.record(any).map(|record| record.mb).into_iter().chain(listed).min_by(f32::total_cmp);
+            let place = list.filter(|_| saved.sent > 0).and_then(|list| list.place(user.id, record?));
+            (record, place, list.map_or(0, |list| list.people))
+        };
         let average = trf("Your average: {mb}", &[("mb", &shown_mb(saved.mb))]);
         let (title, text) = if !joined {
             let text = if self.ram_board.dropped { "Another PC with this account took your place, or it ran out after a month. Join again to be on the list." } else { "RustCord measures and sends nothing for this until you join." };
-            (tr("You're not on the leaderboard").to_string(), tr(text).to_string())
+            // (The account can be on another system's list.)
+            (tr("This PC isn't on the leaderboard").to_string(), tr(text).to_string())
         } else if self.do_not_track() {
             (tr("Paused").to_string(), tr("The DoNotTrack plugin is on, so RustCord doesn't send your average.").to_string())
         } else if saved.minutes < ENOUGH {
@@ -554,14 +585,13 @@ fn rows(ui: &mut Ui, t: &Theme, list: &List, me: Option<Id>) {
     for (i, person) in rest.iter().enumerate() {
         let r = Rect::from_min_size(all.min + vec2(0.0, i as f32 * (ROW_H + ROW_GAP)), vec2(all.width(), ROW_H));
         if r.bottom() > clip.top() && r.top() < clip.bottom() {
-            row(ui, t, r, &format!("#{}", i + 4), person, None, Some(person.id) == me, person.mb / most);
+            row(ui, t, r, &format!("#{}", i + 4), person, Some(person.id) == me, person.mb / most);
         }
     }
 }
 
 /// `bar`: its memory next to the list's most (0: no bar).
-#[allow(clippy::too_many_arguments)]
-fn row(ui: &Ui, t: &Theme, r: Rect, rank: &str, person: &Person, picture: Option<String>, yours: bool, bar: f32) {
+fn row(ui: &Ui, t: &Theme, r: Rect, rank: &str, person: &Person, yours: bool, bar: f32) {
     let p = ui.painter();
     p.rect_filled(r, 8.0, if yours { t.accent.gamma_multiply(0.18) } else { overlay(0.04) });
     if yours {
@@ -569,7 +599,7 @@ fn row(ui: &Ui, t: &Theme, r: Rect, rank: &str, person: &Person, picture: Option
     }
     let rank_w = 64.0;
     p.text(pos2(r.left() + rank_w / 2.0, r.center().y), Align2::CENTER_CENTER, rank, bold_font(15.0), if yours { t.header_primary } else { t.text_muted });
-    let picture = picture.unwrap_or_else(|| person.picture(super::cdn_size(32.0 * ui.ctx().pixels_per_point())));
+    let picture = person.picture(super::cdn_size(32.0 * ui.ctx().pixels_per_point()));
     super::paint_avatar(ui, Rect::from_center_size(pos2(r.left() + rank_w + 16.0, r.center().y), Vec2::splat(32.0)), Some(picture), name_of(person));
     let mb = p.text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, shown_mb(person.mb), medium(15.0), t.header_primary);
     let mut right = mb.left().min(r.right() - 90.0) - 16.0;

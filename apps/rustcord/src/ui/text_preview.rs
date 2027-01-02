@@ -299,7 +299,7 @@ impl RustCord {
                 let h = out.content_size.y;
                 if ui.ctx().data(|d| d.get_temp::<f32>(md_h_id)) != Some(h) {
                     ui.ctx().data_mut(|d| d.insert_temp(md_h_id, h));
-                    ui.ctx().request_repaint();
+                    ui.ctx().request_discard("the preview has another height");
                 }
             }
             Some(_) => {

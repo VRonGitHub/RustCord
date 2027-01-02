@@ -43,6 +43,7 @@ pub(super) struct Packet {
     pub timestamp: u32,
     pub marker: bool,
     pub rotation: Option<u8>,
+    pub codec: super::VideoCodec,
     pub payload: Vec<u8>,
 }
 
@@ -342,7 +343,7 @@ mod tests {
     const RTT: Duration = Duration::from_millis(100);
 
     fn packet(sequence: u16, timestamp: u32, payload: &[u8]) -> Packet {
-        Packet { sequence, timestamp, marker: true, rotation: None, payload: payload.to_vec() }
+        Packet { sequence, timestamp, marker: true, rotation: None, codec: Default::default(), payload: payload.to_vec() }
     }
     fn popped(window: &mut Window, now: Instant) -> Vec<u16> {
         std::iter::from_fn(|| window.pop(now).0).map(|packet| packet.sequence).collect()

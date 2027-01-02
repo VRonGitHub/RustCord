@@ -362,10 +362,18 @@ fn store() -> &'static Mutex<HashMap<String, [[u8; 3]; 2]>> {
 /// Is this an avatar (whose colour profiles may want), a picture an invite
 /// card may be shaded with (album art, a game's icon or asset), a server's
 /// icon ([`server_icon`]) or a server's splash (an application's page is
-/// shaded with its colour)?
+/// shaded with its colour)? Or your own profile's banner at
+/// [`BANNER_SIZE`]?
 pub fn wants(uri: &str) -> bool {
+    if uri.contains("/banners/") {
+        return uri.ends_with(&format!("?size={BANNER_SIZE}"));
+    }
     (uri.starts_with("https://cdn.discordapp.com/icons/") && uri.ends_with(".png?size=128")) || uri.contains("/avatars/") || uri.starts_with("https://cdn.discordapp.com/splashes/") || uri.contains("/embed/avatars/") || uri.starts_with("https://i.scdn.co/image/") || uri.contains("/app-icons/") || uri.contains("/app-assets/")
 }
+
+/// How wide a banner is asked for when only its colours matter (for the
+/// themes made of it, Settings → Profiles).
+pub const BANNER_SIZE: u32 = 240;
 
 /// The picture of a server's icon that its banner's colour comes from: the
 /// one its card shows (still, for a moving icon).

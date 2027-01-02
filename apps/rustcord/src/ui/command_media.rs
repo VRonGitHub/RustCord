@@ -356,6 +356,7 @@ mod tests {
             tail: String::new(),
             at: Some(0),
             focus: None,
+            all: false,
             error: None,
         }
     }

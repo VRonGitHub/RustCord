@@ -31,9 +31,12 @@ on:
 permissions:
   contents: read
 
+# One after the other. (Without "queue", a run that waits is thrown away when the next one comes,
+# and a message from the team with it.)
 concurrency:
   group: website
   cancel-in-progress: false
+  queue: max
 
 jobs:
   deploy:

@@ -107,15 +107,23 @@ pub fn shift<T>(list: &mut [T], at: usize, up: bool) -> bool {
 /// The groups in a Vencord settings export (Settings → Backup & Restore) or
 /// its settings.json: this account's, or the only ones there are.
 pub fn from_vencord(json: &str, account: Id) -> Option<Vec<Group>> {
-    let file: serde_json::Value = serde_json::from_str(json).ok()?;
-    // The export holds the settings file one level down.
-    let plugins = [&file["settings"]["plugins"], &file["plugins"]].into_iter().find(|p| p.is_object())?;
-    let by_user = plugins["PinDMs"]["userBasedCategoryList"].as_object()?;
-    let list = match by_user.get(&account.to_string()) {
-        Some(list) => list,
-        None if by_user.len() == 1 => by_user.values().next()?,
-        None => return None,
-    };
+    let plugins = crate::vencord::plugins(serde_json::from_str(json).ok()?)?;
+    let settings = plugins.get("PinDMs")?.as_object()?;
+    vencords(settings, account).or_else(|| {
+        let by_user = settings.get(BY_USER)?.as_object()?;
+        (by_user.len() == 1).then(|| read(by_user.values().next()?)).flatten()
+    })
+}
+
+/// Where its groups are in Vencord's settings for PinDMs, by account.
+const BY_USER: &str = "userBasedCategoryList";
+
+/// This account's groups in those settings.
+pub(crate) fn vencords(settings: &serde_json::Map<String, serde_json::Value>, account: Id) -> Option<Vec<Group>> {
+    read(settings.get(BY_USER)?.get(account.to_string())?)
+}
+
+fn read(list: &serde_json::Value) -> Option<Vec<Group>> {
     let groups: Vec<Group> = list.as_array()?.iter().take(MOST).filter_map(|g| Group::deserialize(g).ok()).collect();
     (!groups.is_empty()).then_some(groups)
 }

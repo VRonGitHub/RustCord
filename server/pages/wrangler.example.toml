@@ -10,3 +10,10 @@ compatibility_date = "2025-01-01"
 binding = "DB"
 database_name = "rustcord-registry"
 database_id = "<the database_id wrangler printed>"
+
+# A Pages project can't count requests, a Worker can. Once the registry runs as a Worker
+# (../wrangler.toml), this project can keep its older address alive for RustCords that know only
+# that one: put this in place of the database, and it hands everything on to the Worker.
+# [[services]]
+# binding = "REGISTRY"
+# service = "rustcord-registry"

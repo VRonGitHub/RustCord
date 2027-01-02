@@ -83,6 +83,43 @@ fn open(bytes: Arc<[u8]>) -> Result<Box<dyn Source + Send>, String> {
     }
 }
 
+/// A file played over and over, read anew each time round. (rodio's own loop
+/// keeps every sample of it: 80 MB for a song of four minutes.)
+struct Loop {
+    bytes: Arc<[u8]>,
+    now: Box<dyn Source + Send>,
+}
+
+impl Iterator for Loop {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        if let Some(sample) = self.now.next() {
+            return Some(sample);
+        }
+        self.now = open(self.bytes.clone()).ok()?;
+        self.now.next()
+    }
+}
+
+impl Source for Loop {
+    fn current_span_len(&self) -> Option<usize> {
+        self.now.current_span_len()
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.now.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.now.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 /// A sound that ends where its decoder panics. It plays on the audio thread,
 /// which the panic would end, and every new one after it, as the sound stays in
 /// the mixer: RustCord's sounds would be gone until it is started again.
@@ -287,7 +324,25 @@ pub struct AudioPlayer {
     /// downloaded from Discord once and kept in the cache folder.
     cue_sounds: HashMap<&'static str, Arc<[u8]>>,
     /// The looping call sound (outgoing "calling" or incoming "ringing").
-    ring: Option<(Cue, Sink)>,
+    ring: Option<(Ring, Sink)>,
+}
+
+/// A call sound that goes on until it is told to stop.
+#[derive(Clone)]
+pub struct Ring {
+    pub cue: Cue,
+    /// A file of your own in its place.
+    pub own: Option<Arc<[u8]>>,
+}
+
+impl PartialEq for Ring {
+    fn eq(&self, other: &Self) -> bool {
+        self.cue == other.cue
+            && match (&self.own, &other.own) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
+    }
 }
 
 /// Whether RustCord can play a file, and why not.
@@ -831,10 +886,10 @@ impl AudioPlayer {
 
     /// The looping call sound that should be playing now (`None`: silence). Cheap to call
     /// every frame; a sound that hasn't been downloaded yet starts once it has.
-    pub fn set_ring(&mut self, cue: Option<Cue>, volume: f32) {
-        if let Some((c, sink)) = self.ring.as_ref().filter(|(c, _)| Some(*c) == cue) {
+    pub fn set_ring(&mut self, ring: Option<Ring>, volume: f32) {
+        if let Some((now, sink)) = self.ring.as_ref().filter(|(now, _)| Some(now) == ring.as_ref()) {
             // Still ringing: follow a volume change.
-            let gain = c.gain(volume);
+            let gain = now.cue.gain(volume);
             if sink.volume() != gain {
                 sink.set_volume(gain);
             }
@@ -843,13 +898,19 @@ impl AudioPlayer {
         if let Some((_, sink)) = self.ring.take() {
             sink.stop();
         }
-        let Some(cue) = cue else { return };
-        let Some(decoder) = self.cue_sounds.get(cue.asset().0).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
+        let Some(ring) = ring else { return };
+        let Some(bytes) = ring.own.clone().or_else(|| self.cue_sounds.get(ring.cue.asset().0).cloned()) else { return };
+        let Ok(now) = open(bytes.clone()) else { return };
         let Some(output) = self.open_output() else { return };
         let sink = Sink::connect_new(&output);
-        sink.set_volume(cue.gain(volume));
-        sink.append(decoder.repeat_infinite());
-        self.ring = Some((cue, sink));
+        sink.set_volume(ring.cue.gain(volume));
+        sink.append(Loop { bytes, now });
+        self.ring = Some((ring, sink));
+    }
+
+    /// Whether a call sound goes on.
+    pub fn rings(&self) -> bool {
+        self.ring.is_some()
     }
 
     /// Close the speakers once nothing has played for [`OUTPUT_IDLE`]

@@ -229,6 +229,7 @@
   "Write a colour as #1abc9c.": "Write a color as #1abc9c.",
   "Wumpus is waiting on friends. You don't have to, though!": "Wumpus is waiting on friends. You don’t have to though!",
   "Wumpus looked, but couldn't find anyone with that name.": "Wumpus looked, but couldn’t find anyone with that name.",
+  "You are viewing this server as {count} roles.": {"plural": "count", "=0": "You are viewing this server as @everyone.", "one": "You are viewing this server as {count} role.", "other": "You are viewing this server as {count} roles."},
   "You can add friends with their Discord usernames.": "You can add friends with their Discord username.",
   "You can't speak in this channel, so sounds can't play through your mic.": "You can't speak in this channel, so sounds can't play through your mic.",
   "You cannot have more favourites.": "You cannot have more favorites.",

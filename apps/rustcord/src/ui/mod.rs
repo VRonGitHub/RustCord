@@ -3,13 +3,17 @@
 mod badge_notice;
 mod call;
 mod captcha;
+pub(crate) mod channel_access;
 pub(crate) mod call_popout;
-mod chat;
+pub(crate) mod chat;
 mod code_view;
 mod conversation;
+pub(crate) mod create_channel;
 mod crop;
 pub(crate) mod picture_editor;
 pub(crate) mod chat_cache;
+mod channel_rank;
+mod channel_start;
 mod chat_placeholder;
 pub mod account_alerts;
 pub mod checks;
@@ -18,7 +22,7 @@ pub(crate) mod compose_tools;
 mod format_bar;
 pub mod applications;
 mod connections;
-mod embeds;
+pub(crate) mod embeds;
 pub mod reactions;
 mod expression;
 mod picker_keys;
@@ -46,14 +50,21 @@ pub(crate) mod lock_window;
 mod login;
 mod members;
 mod mentions;
+pub(crate) use mentions::query_at;
 pub(crate) mod mic_notice;
 pub(crate) mod report;
+pub mod mcp;
+mod mcp_page;
 pub mod message_keys;
+pub mod picked_messages;
+mod plugin_icons;
 mod plugin_page;
 mod plugin_profiles;
 pub mod quests;
 mod plugin_use;
 pub mod plugin_search;
+mod plugin_window;
+mod vencord_import;
 pub mod search;
 pub mod select;
 pub mod motion;
@@ -63,6 +74,7 @@ mod popups;
 mod user_history;
 mod verify;
 mod new_guild_settings;
+mod view_as;
 mod message_log;
 pub(crate) mod own_look;
 mod rpc_profiles;
@@ -76,25 +88,34 @@ mod profile;
 mod wishlist;
 pub use profile::ReplySource;
 pub use profile::ProfileMore;
+pub use profile::TAB_FIRST;
 pub mod profile_editor;
+mod profile_library;
 pub use settings::mic_meter;
 mod profile_effect;
 mod profile_frame;
 pub(crate) mod profile_theme;
 mod server;
-pub use server::new_channel_name_id;
-mod server_settings;
+pub use create_channel::name_id as new_channel_name_id;
+pub(crate) mod server_settings;
 pub mod tag_badges;
 pub mod guild_badge;
 pub mod home_button;
+pub mod home_rows;
 pub mod favorites;
 mod staff;
+mod viewers;
+mod call_faces;
+mod chat_cover;
+mod region;
+pub use chat_cover::ChatCovers;
 pub mod stage;
 pub mod gate;
 pub mod super_reactions;
 pub mod switcher;
 mod game_mode;
 mod message_box;
+mod overflow_menu;
 
 mod system_lines;
 pub mod emoji_popout;
@@ -108,7 +129,7 @@ pub(crate) mod gif_folders;
 pub mod inbox;
 pub use guild_badge::GuildBadge;
 pub mod tag_adopt;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod nitro;
 mod nitro_home;
 mod nitro_settings;
@@ -123,7 +144,7 @@ mod shortcuts;
 mod brand_icons;
 pub mod sidebar;
 mod spine;
-mod slash;
+pub(crate) mod slash;
 mod typing_dots;
 mod typing_fx;
 pub mod typing_style;
@@ -161,6 +182,7 @@ pub mod user_guild_settings;
 pub mod group_dm;
 pub mod autoscroll;
 pub mod scroll;
+pub mod steady;
 pub mod selection;
 mod slider_keys;
 pub mod add_server;
@@ -178,7 +200,7 @@ pub mod streamer_notice;
 pub mod updates;
 mod quote_line;
 mod sub_line;
-mod team_message;
+pub mod team_message;
 pub mod whats_new;
 pub mod typed_shortcuts;
 pub mod toast;
@@ -210,6 +232,13 @@ pub const MEMBERS: f32 = 264.0;
 /// The split thread's grip (its width is kept under the same ID).
 fn split_grip_id() -> egui::Id {
     egui::Id::new("thread_split_grip")
+}
+
+/// How wide a thread beside its channel is when `wanted` is asked for, in the
+/// `room` beside the channel list. As in Discord: 450 px at least, and the
+/// channel keeps 315.
+fn split_width(wanted: f32, room: f32) -> f32 {
+    wanted.min(room - 315.0).max(450.0).min(room)
 }
 
 /// The channel list's grip.
@@ -402,6 +431,7 @@ impl RustCord {
                 }
                 // Where you are, centred.
                 // Discord: 14 px medium, a 16 px icon (4 px corners) 8 px before it.
+                let mut free = Rect::from_min_max(pos2(left, bar.top()), pos2(x, bar.bottom()));
                 if let Some((icon_url, label)) = location {
                     let galley = ui.painter().layout_no_wrap(label, crate::style::medium(14.0), t.text_normal);
                     let w = galley.size().x + if icon_url.is_some() { 24.0 } else { 0.0 };
@@ -424,7 +454,11 @@ impl RustCord {
                         }
                         pos.x += 24.0;
                     }
+                    free.min.x = pos.x + galley.size().x;
                     ui.painter().galley(pos2(pos.x, pos.y - galley.size().y / 2.0), galley, t.text_normal);
+                }
+                if main && self.prefs.usage_in_title {
+                    self.usage_readout(ui, &t, free);
                 }
             });
         self.resize_edges(ctx);
@@ -556,14 +590,12 @@ impl RustCord {
         let notice = (!notice && self.mic_notice_ui(ctx)) || notice;
         let notice = (!notice && self.safe_mode_notice_ui(ctx)) || notice;
         let notice = self.preview_bar(ctx) || notice;
-        self.view_as_notice_ui(ctx);
-        let viewing_as = self.store.view_as.is_some_and(|(g, _)| self.current_guild == Some(g));
-        let notice = self.streamer_notice_ui(ctx, notice || viewing_as) || notice;
-        let free = !notice && self.store.view_as.is_none();
-        let notice = self.team_message_ui(ctx, free) || notice;
-        let notice = (!notice && self.store.view_as.is_none() && self.update_notice_ui(ctx)) || notice;
+        let notice = self.view_as_bar(ctx) || notice;
+        let notice = self.streamer_notice_ui(ctx, notice) || notice;
+        let notice = self.team_message_ui(ctx, !notice) || notice;
+        let notice = (!notice && self.update_notice_ui(ctx)) || notice;
         // One notice at a time: the badge's waits for the others.
-        let notice = if !notice && self.store.view_as.is_none() && self.badge_notice_shown() {
+        let notice = if !notice && self.badge_notice_shown() {
             self.badge_notice_ui(ctx);
             true
         } else {
@@ -647,18 +679,16 @@ impl RustCord {
                     self.new_thread_panel(ui)
                 });
         } else if let Some(th) = self.split_thread().filter(|_| !guild_page) {
-            // "Open threads in split view": the thread beside its channel, as
-            // in Discord: 450 px at least, leaving the channel 315.
-            let most = (ctx.screen_rect().width() - 315.0).max(450.0);
+            // "Open threads in split view": the thread beside its channel.
             // Its edge is dragged with a grip of RustCord's own, placed over
             // the channel (see `edge_grip`); its last drag is read here so
             // that the panel follows the pointer in the same frame.
-            let right = ctx.available_rect().right();
+            let room = ctx.available_rect();
             let mut width = ctx.data(|d| d.get_temp::<f32>(split_grip_id())).unwrap_or(450.0);
             if let Some(p) = ctx.read_response(split_grip_id()).filter(|r| r.dragged()).and_then(|r| r.interact_pointer_pos()) {
-                width = right - p.x;
+                width = room.right() - p.x;
             }
-            let width = width.clamp(450.0, most);
+            let width = split_width(width, room.width());
             ctx.data_mut(|d| d.insert_temp(split_grip_id(), width));
             let panel = SidePanel::right("thread_split")
                 .exact_width(width)
@@ -784,7 +814,6 @@ impl RustCord {
         self.dm_menu_ui(ctx);
         self.group_admin_ui(ctx);
         self.app_directory_ui(ctx);
-        self.compose_tick();
         self.attachment_dialogs_ui(ctx);
         self.plus_menu_ui(ctx);
         if !matches!((&self.call_popout, &self.compose.poll), (Some(window), Some(poll)) if window.channel == poll.channel) {
@@ -834,6 +863,7 @@ impl RustCord {
         self.christmas_ui(ctx);
         self.new_year_ui(ctx);
         self.whats_new_ui(ctx);
+        self.team_question_ui(ctx);
         self.fetch_wanted_badges();
         self.fetch_wanted_registry();
         self.media_viewer_ui(ctx);
@@ -966,7 +996,7 @@ impl RustCord {
     /// "Voice Connected"'s full height in the user panel (0 outside a call).
     fn voice_panel_full(&self) -> f32 {
         let timer = if self.call_timer_since().is_some() { crate::voice_call::CALL_TIMER_LINE } else { 0.0 };
-        if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer } else { 0.0 }
+        if self.voice.is_some() { crate::voice_call::VOICE_PANEL_H + timer + self.call_faces_height() } else { 0.0 }
     }
 
     /// How far "Voice Connected" has risen into the user panel, 0 to 1: as
@@ -998,16 +1028,24 @@ impl RustCord {
         self.user_panel_height() + 8.0 - under
     }
 
+    /// (A part of the page, though it has a layer of its own.)
+    pub(crate) fn user_panel_layer() -> egui::LayerId {
+        egui::LayerId::new(Order::Middle, egui::Id::new("floating_user_panel"))
+    }
+
     fn floating_user_panel(&mut self, ctx: &egui::Context, sidebar_right: f32) {
         let t = self.theme.clone();
         let screen = ctx.screen_rect();
         // In a call, Discord's "Voice Connected" box sits on top of it.
         let in_voice = self.voice.is_some();
-        let h = self.user_panel_height();
         // 8 px in from the window's left edge and the sidebar's right edge.
-        let rect = Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 8.0 - h), vec2((sidebar_right - screen.left() - 16.0).max(200.0), h));
-        egui::Area::new(egui::Id::new("floating_user_panel"))
-            .order(Order::Middle)
+        let w = (sidebar_right - screen.left() - 16.0).max(200.0);
+        self.call_faces_width(w - 12.0);
+        let h = self.user_panel_height();
+        let rect = Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 8.0 - h), vec2(w, h));
+        let layer = Self::user_panel_layer();
+        egui::Area::new(layer.id)
+            .order(layer.order)
             .fixed_pos(rect.min)
             .show(ctx, |ui| {
                 motion::tag(ui, motion::Motion::Still, 0);
@@ -1191,6 +1229,29 @@ pub fn dense(h: f32) -> f32 {
 }
 /// Appearance → other people's profiles in their own colours.
 pub static PROFILE_THEMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// What people wear on their profiles and beside their names. Each can be switched off in
+/// Appearance, and isn't loaded then. (The profile editor and the shop show everything.)
+#[derive(Clone, Copy)]
+pub enum Worn {
+    Banner,
+    Decoration,
+    Nameplate,
+    Effect,
+    Frame,
+}
+
+static WORN: [std::sync::atomic::AtomicBool; 5] = [const { std::sync::atomic::AtomicBool::new(true) }; 5];
+
+impl Worn {
+    pub fn shown(self) -> bool {
+        WORN[self as usize].load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn show(self, on: bool) {
+        WORN[self as usize].store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Streamer Mode is hiding invite links.
 pub static HIDE_INVITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The "ALT" tag on pictures with a description.
@@ -1238,7 +1299,7 @@ pub fn chat_anim(ui: &Ui, rect: Rect, url: &str) -> String {
     if url.starts_with("bytes://") {
         return url.to_string();
     }
-    anim_if(url, chat_gif_plays(ui, rect))
+    anim_sized(url, chat_gif_plays(ui, rect), None, ui.is_rect_visible(rect))
 }
 
 /// [`chat_anim`] for a picture that is shown whole at `rect`: a GIF then has
@@ -1247,7 +1308,7 @@ fn chat_anim_whole(ui: &Ui, rect: Rect, url: &str) -> String {
     if url.starts_with("bytes://") {
         return url.to_string();
     }
-    anim_sized(url, chat_gif_plays(ui, rect), Some(rect.size() * ui.ctx().pixels_per_point()))
+    anim_sized(url, chat_gif_plays(ui, rect), Some(rect.size() * ui.ctx().pixels_per_point()), ui.is_rect_visible(rect))
 }
 
 /// Whether a GIF in chat drawn at `rect` plays right now.
@@ -1279,11 +1340,11 @@ fn asks_for_frames(url: &str) -> bool {
 }
 
 fn anim_if(url: &str, play: bool) -> String {
-    anim_sized(url, play, None)
+    anim_sized(url, play, None, true)
 }
 
 /// [`anim_if`], playing at the size it is `shown` at (px of the screen).
-fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>) -> String {
+fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>, visible: bool) -> String {
     let path = url.split(['?', '#']).next().unwrap_or(url);
     if !path.ends_with(".gif") && !asks_for_frames(url) {
         return url.to_string();
@@ -1310,7 +1371,8 @@ fn anim_sized(url: &str, play: bool, shown: Option<egui::Vec2>) -> String {
     }
     // Playing: through the shared animation player (bounded memory, one clock).
     let key = shown.map_or(base.into(), |px| crate::video::shown_key(base, px.x, px.y));
-    crate::video::frame_uri(&key, true).unwrap_or(still)
+    let frame = if visible { crate::video::frame_uri(&key, true) } else { crate::video::nearby_frame(&key) };
+    frame.unwrap_or(still)
 }
 
 /// The surfaces Discord lays its client-theme overlays on.
@@ -1545,7 +1607,13 @@ pub fn avatar_uri(user: &discord::model::User, size: u32, playing: bool) -> Stri
 
 /// A user's avatar decoration (frame): Discord's animated PNG while `playing`
 /// (played by the animation player), the still otherwise or while it loads.
+/// None while decorations are switched off.
 pub fn decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
+    Worn::Decoration.shown().then(|| any_decoration_uri(user, playing)).flatten()
+}
+
+/// The same with decorations switched off, for the one being picked.
+pub fn any_decoration_uri(user: &discord::model::User, playing: bool) -> Option<String> {
     let d = user.avatar_decoration_data.as_ref().filter(|d| !d.asset.is_empty())?;
     let still = format!("https://cdn.discordapp.com/avatar-decoration-presets/{}.png?size=96&passthrough=false", d.asset);
     if playing && animating() && d.asset.starts_with("a_") {
@@ -3436,6 +3504,58 @@ pub fn a11y(resp: &Response, kind: egui::WidgetType, label: impl std::fmt::Displ
     resp.widget_info(|| egui::WidgetInfo::labeled(kind, enabled, &label));
 }
 
+/// The widest a menu's rows get: Discord's menus are at most 320 px wide,
+/// 8 px of padding and a 1 px border on each side included.
+const MENU_MAX: f32 = 320.0 - 18.0;
+
+/// What the rows of the menu on a layer need, and the pass it was last drawn in.
+#[derive(Clone, Copy, Default)]
+struct MenuRows {
+    pass: u64,
+    width: f32,
+}
+
+fn menu_rows_id(ui: &Ui) -> egui::Id {
+    egui::Id::new(("menu_rows", ui.layer_id()))
+}
+
+/// How wide a menu made of [`ctx_row`]s is: `least` as in Discord's, or what
+/// its longest label needs in your language. The rows say so as they're
+/// drawn; when one doesn't fit, the frame is laid out again before it's seen.
+pub fn menu_width(ui: &mut Ui, least: f32) {
+    let (id, pass) = (menu_rows_id(ui), ui.ctx().cumulative_pass_nr());
+    let needed = ui.data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<MenuRows>(id);
+        if rows.pass + 2 < pass {
+            // (It was closed in between, and may be another one now.)
+            rows.width = 0.0;
+        }
+        rows.pass = pass;
+        rows.width
+    });
+    ui.set_width(least.max(needed));
+}
+
+/// A row that needs `width`, for the [`menu_width`] of the menu it's in.
+pub(crate) fn menu_row_needs(ui: &Ui, width: f32) {
+    let width = width.min(MENU_MAX).ceil();
+    if width <= ui.available_width() {
+        return;
+    }
+    let (id, pass) = (menu_rows_id(ui), ui.ctx().cumulative_pass_nr());
+    let wider = ui.data_mut(|d| {
+        let rows = d.get_temp_mut_or_default::<MenuRows>(id);
+        let wider = rows.pass == pass && rows.width < width;
+        if wider {
+            rows.width = width;
+        }
+        wider
+    });
+    if wider {
+        ui.ctx().request_discard("a menu's label is longer than the menu");
+    }
+}
+
 /// One context-menu row as Discord draws it: label in 14/18 medium,
 /// text-strong (red for danger); an optional 20 px icon 8 px in on the left
 /// (text-subtle, white while hovered) and an optional glyph on the right
@@ -3444,6 +3564,8 @@ pub fn a11y(resp: &Response, kind: egui::WidgetType, label: impl std::fmt::Displ
 /// mod 12 % with 4 px corners.
 pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: Option<&str>, danger: bool, enabled: bool) -> Response {
     let label = crate::i18n::tr(label);
+    let text = ui.painter().layout_no_wrap(label.to_owned(), crate::style::medium(14.0), Color32::PLACEHOLDER);
+    menu_row_needs(ui, 8.0 + left.map_or(0.0, |_| 28.0) + text.size().x + right.map_or(8.0, |_| 32.0));
     let h = if left.is_some() || right.is_some() { 36.0 } else { 34.0 };
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), dense(h)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3467,7 +3589,7 @@ pub fn ctx_row(ui: &mut Ui, t: &Theme, left: Option<&str>, label: &str, right: O
         x += 28.0;
     }
     let clip = ui.painter().with_clip_rect(r.with_max_x(r.right() - if right.is_some() { 32.0 } else { 8.0 }).intersect(ui.clip_rect()));
-    clip.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, crate::style::medium(14.0), fg);
+    clip.galley(pos2(x, r.center().y - text.size().y / 2.0), text, fg);
     if let Some(g) = right.filter(|g| *g != CTX_CONTROL) {
         let slot = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(20.0, 20.0));
         if g == icon::CHEVRON {
@@ -3537,6 +3659,21 @@ mod animation_url_tests {
             anim_if("https://example.com/a.gif", false),
             "https://example.com/a.gif?#still"
         );
+    }
+}
+
+#[cfg(test)]
+mod split_width_tests {
+    #[test]
+    fn a_thread_beside_its_channel_stays_in_the_window() {
+        use super::split_width;
+        assert_eq!(split_width(700.0, 1400.0), 700.0);
+        // Dragged over the channel list, or nearly shut.
+        assert_eq!(split_width(1600.0, 1400.0), 1085.0);
+        assert_eq!(split_width(0.0, 1400.0), 450.0);
+        // (Small windows.)
+        assert_eq!(split_width(600.0, 630.0), 450.0);
+        assert_eq!(split_width(600.0, 400.0), 400.0);
     }
 }
 

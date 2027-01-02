@@ -63,34 +63,54 @@ const APP_HOSTS: [&str; 4] = ["discord.com", "canary.discord.com", "ptb.discord.
 /// each a key `code[?event=E&channel=C&message=M]`, in order, without
 /// repeats, ten at most.
 pub fn invite_keys(text: &str) -> Vec<String> {
-    // Every host an invite can be on says "discord": most messages stop here.
-    if !contains_ignore_case(text, "discord") {
-        return Vec::new();
-    }
-    let text = without_code(&add_scheme(text));
-    let chars: Vec<char> = text.chars().collect();
     let mut keys: Vec<String> = Vec::new();
-    let mut p = 0;
-    while p < chars.len() {
-        let Some(end) = url_at(&chars, p) else {
-            p += 1;
-            continue;
-        };
-        let mut url: String = chars[p..end].iter().collect();
-        p = end;
-        while url.ends_with(['.', ',', ';', ':', '?', '\'', '*', '_', '~', '|']) {
-            url.pop();
-        }
-        if let Some(key) = invite_of_url(&url) {
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
+    for key in links(text).filter_map(|url| invite_of_url(&url)) {
+        if !keys.contains(&key) {
+            keys.push(key);
         }
         if keys.len() >= MOST_PER_MESSAGE {
             break;
         }
     }
     keys
+}
+
+/// Whether `text` names something on Discord, with or without "https://" before
+/// it: an invite, a channel, an app, a shop… (what web's coded-link parser
+/// finds anything in).
+pub fn names_a_place(text: &str) -> bool {
+    const PLACES: [&str; 14] = [
+        "invite", "template", "channels", "events", "oauth2", "application-directory", "discovery", "activities", "game-shop", "quests", "game-servers", "game-organizations", "games", "users",
+    ];
+    links(text).any(|url| {
+        let Some((host, rest)) = host_and_rest(&url) else { return false };
+        let mut path = rest.split(['?', '#']).next().unwrap_or_default().split('/').filter(|part| !part.is_empty());
+        let Some(first) = path.next() else { return false };
+        match &*host {
+            "discord.gg" | "discord.new" => true,
+            host if APP_HOSTS.contains(&host) => first == "shop" || (PLACES.contains(&first) && path.next().is_some()),
+            _ => false,
+        }
+    })
+}
+
+/// The links web's pattern finds in a text that says "discord" (every host
+/// asked about here does), without the punctuation after them.
+fn links(text: &str) -> impl Iterator<Item = String> {
+    let chars: Vec<char> = if contains_ignore_case(text, "discord") { without_code(&add_scheme(text)).chars().collect() } else { Vec::new() };
+    let mut p = 0;
+    std::iter::from_fn(move || {
+        while p < chars.len() {
+            let Some(end) = url_at(&chars, p) else {
+                p += 1;
+                continue;
+            };
+            let url: String = chars[p..end].iter().collect();
+            p = end;
+            return Some(url.trim_end_matches(['.', ',', ';', ':', '?', '\'', '*', '_', '~', '|']).to_owned());
+        }
+        None
+    })
 }
 
 /// The invite a link (a clicked one) goes to, if it is one: the first
@@ -360,23 +380,8 @@ fn invite_of_url(url: &str) -> Option<String> {
     if url.contains('\\') {
         return None;
     }
-    let (scheme, rest) = url.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return None;
-    }
-    // Node's url.parse: the authority ends at "/", "?" or "#"; a login
-    // before the last "@" in it is dropped; the host ends at the first
-    // character a host can't have.
-    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let after_login = rest[..auth_end].rfind('@').map_or(0, |a| a + 1);
-    let rest = &rest[after_login..];
-    let host_end = rest.find(|c: char| "%/?;#{}|\\^`<>\" \r\n\t'".contains(c)).unwrap_or(rest.len());
-    let mut host = rest[..host_end].to_ascii_lowercase();
-    if host.ends_with(':') {
-        host.pop();
-    }
-    let host = host.strip_prefix("www.").unwrap_or(&host);
-    let rest = &rest[host_end..];
+    let (host, rest) = host_and_rest(url)?;
+    let host = host.as_str();
     let rest = rest.split('#').next().unwrap_or(rest);
     let (path, search) = rest.split_once('?').map_or((rest, None), |(p, s)| (p, Some(s)));
     let path = if path.is_empty() { "/" } else { path };
@@ -394,6 +399,24 @@ fn invite_of_url(url: &str) -> Option<String> {
         return None;
     };
     Some(with_query(code, search))
+}
+
+/// The host of a link found in text, small and without "www.", and all that
+/// follows it, as Node's url.parse reads them: the authority ends at "/", "?"
+/// or "#"; a login before the last "@" in it is dropped; the host ends at the
+/// first character a host can't have.
+fn host_and_rest(url: &str) -> Option<(String, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let after_login = rest[..auth_end].rfind('@').map_or(0, |a| a + 1);
+    let rest = &rest[after_login..];
+    let host_end = rest.find(|c: char| "%/?;#{}|\\^`<>\" \r\n\t'".contains(c)).unwrap_or(rest.len());
+    let host = rest[..host_end].to_ascii_lowercase();
+    let host = host.strip_suffix(':').unwrap_or(&host);
+    Some((host.strip_prefix("www.").unwrap_or(host).to_owned(), &rest[host_end..]))
 }
 
 /// Web's `fB`: the code, then the event, channel and message the link's
@@ -1033,6 +1056,16 @@ mod tests {
         assert!(invite_keys("ftp://discord.gg/abc").is_empty());
         assert!(invite_keys("www.discord.gg/abc").is_empty());
         assert!(invite_keys("no links here").is_empty());
+    }
+
+    #[test]
+    fn texts_that_name_a_place_on_discord() {
+        for text in ["discord.gg/rust", "come to discord.com/invite/rust!", "discord.new/abc", "https://ptb.discord.com/channels/1/2", "see http://www.discordapp.com/users/5?a=b", "discord.com/shop", "discord.com/oauth2/authorize?client_id=5"] {
+            assert!(names_a_place(text), "{text}");
+        }
+        for text in ["discord.gg", "discord.com/login", "discord.com/channels", "discord.com/blog/invite/x", "evil.example/invite/rust", "https://evil.example/discord.gg/rust", "my discord: come/in", "xdiscord.gg/rust", "`discord.gg/rust`", ""] {
+            assert!(!names_a_place(text), "{text}");
+        }
     }
 
     #[test]

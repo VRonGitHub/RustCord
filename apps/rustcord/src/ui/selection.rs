@@ -152,6 +152,17 @@ pub(super) fn edition(m: &discord::model::Message) -> u64 {
     })
 }
 
+/// The `line` of a message's author and time above its text: what comes after
+/// them is copied onto a line of its own.
+pub(super) const HEADER: u64 = u64::MAX;
+/// Theirs where the text goes on beside them (the compact chat).
+pub(super) const BESIDE: u64 = u64::MAX - 1;
+
+/// A message list is being drawn: what is in it is selected together.
+pub(super) fn collecting(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(collecting_id())) == Some(true)
+}
+
 /// Starts collecting the text blocks drawn by this frame's message list.
 pub(super) fn begin_frame(ctx: &egui::Context) {
     ctx.data_mut(|d| {
@@ -170,10 +181,7 @@ pub(super) fn text_label(
     line: Option<u64>,
     wrap: bool,
 ) -> egui::Response {
-    let collecting = ui
-        .ctx()
-        .data(|d| d.get_temp::<bool>(collecting_id()).unwrap_or(false));
-    if !collecting {
+    if !collecting(ui.ctx()) {
         let label = Label::new(text);
         let label = if wrap { label.wrap() } else { label };
         return ui.add(label);
@@ -219,7 +227,7 @@ pub(super) fn whole(ui: &Ui, rect: Rect, text: impl Into<String>, id: Id, group:
 /// selection's colour.)
 fn take(ui: &Ui, id: Id, group: u64, line: Option<u64>, what: What) {
     // (Only while a message list is drawn.)
-    if ui.ctx().data(|d| d.get_temp::<bool>(collecting_id())) != Some(true) {
+    if !collecting(ui.ctx()) {
         return;
     }
     let block = TextBlock { id, group, line, what, slot: ui.painter().add(Shape::Noop), clip: ui.clip_rect() };
@@ -694,7 +702,7 @@ fn selected_text(
         let same_line = previous.is_some_and(|(group, line, last)| {
             group == block.group
                 && ((line.is_some() && line == block.line)
-                    || (last.top() < rect.bottom() - 0.5 && rect.top() < last.bottom() - 0.5))
+                    || (line != Some(HEADER) && last.top() < rect.bottom() - 0.5 && rect.top() < last.bottom() - 0.5))
         });
         join_piece(&mut out, &piece, same_line);
         previous = Some((block.group, block.line, rect));
@@ -871,6 +879,39 @@ mod tests {
 
     fn button(pos: Pos2, pressed: bool) -> Event {
         Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    #[test]
+    fn names_and_times_are_copied_with_the_text() {
+        let ctx = egui::Context::default();
+        let frame = |events: Vec<Event>, time: f64| {
+            let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
+            let input = egui::RawInput { time: Some(time), screen_rect: Some(screen), events, ..Default::default() };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    begin_frame(ctx);
+                    let list = ui.max_rect();
+                    for (n, author) in [(1u64, Some("Ferris")), (2, None), (3, Some("Corro"))] {
+                        if let Some(author) = author {
+                            // (The text starts a little before the header's row ends.)
+                            let at = |x: f32, w: f32| Rect::from_min_size(ui.cursor().min + egui::vec2(x, 0.0), egui::vec2(w, 20.0));
+                            whole(ui, at(0.0, 60.0), author, Id::new(("name", n)), n, HEADER);
+                            whole(ui, at(66.0, 50.0), " — 7:24 AM", Id::new(("time", n)), n, HEADER);
+                            ui.add_space(18.0);
+                        }
+                        text_label(ui, format!("message {n}"), Id::new(n), n, Some(0), true);
+                    }
+                    finish(ui, 1, list, None, &[(1, 0), (2, 0), (3, 0)]);
+                });
+            });
+            out.platform_output.copied_text
+        };
+        let (from, to) = (egui::pos2(10.0, 12.0), egui::pos2(390.0, 290.0));
+        frame(vec![Event::PointerMoved(from)], 1.0);
+        frame(vec![button(from, true)], 2.0);
+        frame(vec![Event::PointerMoved(to)], 3.0);
+        frame(vec![button(to, false)], 4.0);
+        assert_eq!(frame(vec![Event::Copy], 5.0), "Ferris — 7:24 AM\nmessage 1\nmessage 2\nCorro — 7:24 AM\nmessage 3");
     }
 
     #[test]

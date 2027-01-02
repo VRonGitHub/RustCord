@@ -1,4 +1,6 @@
-//! Rencord's OpenInApp: hands a web link to the app it belongs to.
+//! Links that other programs take: Rencord's OpenInApp hands a web link to
+//! the app it belongs to, and a game is started to join a friend's party
+//! ([`crate::game_join`]).
 
 use crate::app::RustCord;
 impl RustCord {
@@ -25,6 +27,24 @@ impl RustCord {
     }
 }
 
+/// Opens a game's link or its launcher's, on a thread of its own.
+pub fn start(uri: String) {
+    let opened = std::thread::Builder::new().name("open-app".into()).spawn(move || {
+        if !launch(&uri) {
+            log::warn!("nothing opens {}: links", uri.split(':').next().unwrap_or_default());
+        }
+    });
+    if let Err(e) = opened {
+        log::warn!("couldn't open a game's link: {e}");
+    }
+}
+
+/// Whether the game of this application can be started: the library games
+/// talk to Discord with registers a link for it. Can take a moment.
+pub fn starts_game(app: discord::model::Id) -> bool {
+    takes(&format!("discord-{app}"))
+}
+
 #[cfg(windows)]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
@@ -33,7 +53,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// Whether a program takes `scheme` links. Without one Windows would offer
 /// to look for an app in its store.
 #[cfg(windows)]
-fn registered(scheme: &str) -> bool {
+fn takes(scheme: &str) -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_ANY};
     let (key, value) = (wide(scheme), wide("URL Protocol"));
     unsafe {
@@ -49,29 +69,26 @@ fn registered(scheme: &str) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn takes(scheme: &str) -> bool {
+    let handler = crate::linux::desktop_command("xdg-mime")
+        .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .output();
+    handler.is_ok_and(|out| {
+        out.status.success() && out.stdout.iter().any(|b| !b.is_ascii_whitespace())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn takes(scheme: &str) -> bool {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    NSURL::URLWithString(&NSString::from_str(&format!("{scheme}://")))
+        .is_some_and(|url| NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url).is_some())
+}
+
 fn launch(uri: &str) -> bool {
-    #[cfg(windows)]
-    if !uri
-        .split_once(':')
-        .is_some_and(|(scheme, _)| registered(scheme))
-    {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let Some((scheme, _)) = uri.split_once(':') else {
-            return false;
-        };
-        let handler = crate::linux::desktop_command("xdg-mime")
-            .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
-            .output();
-        if !handler.is_ok_and(|out| {
-            out.status.success() && out.stdout.iter().any(|b| !b.is_ascii_whitespace())
-        }) {
-            return false;
-        }
-    }
-    open(uri)
+    uri.split_once(':').is_some_and(|(scheme, _)| takes(scheme)) && open(uri)
 }
 
 /// The page of the system's settings that decides whether programs may use
@@ -81,6 +98,12 @@ pub fn microphone_privacy() {
     if !open(page) {
         log::warn!("couldn't open the system's microphone settings");
     }
+}
+
+/// The permission to hear a shortcut while another app has the keyboard.
+#[cfg(target_os = "macos")]
+pub fn input_monitoring() {
+    open("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent");
 }
 
 #[cfg(target_os = "linux")]
@@ -127,8 +150,8 @@ fn open(uri: &str) -> bool {
 mod tests {
     #[test]
     fn only_registered_schemes_are_launched() {
-        assert!(super::registered("http"));
-        assert!(!super::registered("rustcord-no-such-scheme"));
+        assert!(super::takes("http"));
+        assert!(!super::takes("rustcord-no-such-scheme"));
         assert!(!super::launch("rustcord-no-such-scheme:1"));
     }
 }

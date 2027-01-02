@@ -6,7 +6,7 @@
 //! Locked, only the pinned widgets show, and clicks go through them (but
 //! for the ones made clickable in game).
 
-use super::model::{Action, Browse, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
+use super::model::{Action, Browse, Chat, Emoji, ImageKey, Line, Member, Model, Notice, NoticeKind, Person, Voice};
 use crate::i18n::{tr, trf};
 use crate::style::{bold_font, icon, icon_font, medium};
 use crate::voice_call::{OverlayLayout, OverlayNames, OverlayWidget, OverlayWidgetKind as Kind, HANG_UP, VOICE_GREEN};
@@ -26,6 +26,7 @@ const SHADE_HOVER: Color32 = premul(28, 29, 35, 204);
 const SHADE_STRONG: Color32 = premul(19, 19, 24, 230);
 /// --border-subtle.
 const BORDER: Color32 = premul(151, 151, 160, 31);
+const WHITE_4: Color32 = premul(255, 255, 255, 10);
 const WHITE_8: Color32 = premul(255, 255, 255, 20);
 const WHITE_16: Color32 = premul(255, 255, 255, 41);
 /// Overlay buttons: "overlay-secondary" is black 56 % (64 % hovered) with a white 16 % border.
@@ -70,10 +71,26 @@ pub struct State {
     /// Notifications closed here (until RustCord's list drops them).
     dismissed: Vec<u64>,
     /// The overlay chat's draft, and the channel it's for.
-    draft: String,
-    draft_channel: Option<u64>,
+    pub(super) draft: String,
+    pub(super) draft_channel: Option<u64>,
+    /// The message the draft answers, and who wrote that.
+    pub(super) answers: Option<(discord::Id, String)>,
+    /// The message the pointer is on, and where its buttons are.
+    pub(super) over: Option<(discord::Id, Rect)>,
+    names: Names,
     /// The overlay lost the keyboard: the message box lets go of it.
     pub(super) release: bool,
+}
+
+/// The list of people for the "@name" being typed in the message box.
+#[derive(Default)]
+struct Names {
+    /// The letters RustCord was last asked about.
+    asked: Option<String>,
+    /// The one picked in the list.
+    at: usize,
+    /// Esc closed the list of the "@" here (a character of the draft).
+    shut: Option<usize>,
 }
 
 /// What a frame is drawn from.
@@ -102,8 +119,22 @@ pub struct Output {
     pub typing: bool,
 }
 
-/// One frame of the overlay.
-pub fn show(ctx: &egui::Context, state: &mut State, input: &Input) -> Output {
+/// Runs one frame. egui may lay it out a second time (when the chat's height
+/// changed, say), and only the first time has the clicks and keys: whatever
+/// one of them asked for counts, and the last one says what is on screen.
+pub fn run(ctx: &egui::Context, raw: egui::RawInput, state: &mut State, input: &Input) -> (egui::FullOutput, Output) {
+    let mut out = Output::default();
+    let full = ctx.run(raw, |ctx| {
+        let pass = show(ctx, state, input);
+        out.actions.extend(pass.actions);
+        out.lock |= pass.lock;
+        (out.islands, out.typing) = (pass.islands, pass.typing);
+    });
+    (full, out)
+}
+
+/// What [`run`] lays out.
+fn show(ctx: &egui::Context, state: &mut State, input: &Input) -> Output {
     let mut out = Output::default();
     if std::mem::take(&mut state.release) {
         ctx.memory_mut(|m| m.stop_text_input());
@@ -502,7 +533,7 @@ fn voice_widget(ui: &mut Ui, input: &Input, flipped: bool, out: &mut Output) {
         ui.allocate_ui_with_layout(vec2(column, 0.0), Layout::top_down(Align::Max), body);
         if (widest - column).abs() > 0.5 {
             ui.data_mut(|d| d.insert_temp(column_id, widest));
-            ui.ctx().request_repaint();
+            ui.ctx().request_discard("the voice list has another width");
         }
     } else {
         ui.with_layout(Layout::top_down(Align::Min), body);
@@ -821,6 +852,16 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
     if let Some(c) = c.filter(|c| state.draft_channel != Some(c.channel.0)) {
         state.draft_channel = Some(c.channel.0);
         state.draft.clear();
+        (state.answers, state.over) = (None, None);
+        if std::mem::take(&mut state.names).asked.is_some() {
+            out.actions.push(Action::Names(None));
+        }
+    }
+    // (Discord drops a reply along with the message it was to.)
+    if let (Some(c), Some((msg, _))) = (c, &state.answers) {
+        if c.deleted(*msg) {
+            state.answers = None;
+        }
     }
     egui::Frame::none().fill(SURFACE_HIGHER.gamma_multiply(0.96)).stroke(Stroke::new(1.0_f32, BORDER)).rounding(16.0).show(ui, |ui| {
         ui.set_width(400.0);
@@ -839,14 +880,32 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
             return;
         }
         let Some(c) = c else { return };
+        if c.covered {
+            return chat_hidden(ui, c, out);
+        }
         crate::ui::scroll::vertical().id_salt(("overlay_chat", c.channel.0)).drag_to_scroll(false).stick_to_bottom(true).auto_shrink([false, false]).max_height(300.0).min_scrolled_height(300.0).show(
             ui,
             |ui| {
                 ui.add_space(8.0);
+                // (The pointer on the buttons stays with their message, though
+                // they stand over the one above it, too.)
+                let held = state.over.filter(|(_, bar)| ui.rect_contains_pointer(*bar)).map(|(id, _)| id);
+                let mut over = None;
                 for line in &c.messages {
-                    message(ui, input, line, false);
+                    let fill = ui.painter().add(egui::Shape::Noop);
+                    let mut row = message(ui, input, line, false);
+                    if !line.reactions.is_empty() {
+                        row = row.union(reactions(ui, input, c, line, out));
+                    }
+                    let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), row.y_range());
+                    if held.map_or_else(|| ui.rect_contains_pointer(row), |id| id == line.id) {
+                        ui.painter().set(fill, egui::Shape::rect_filled(row, 0.0, WHITE_4));
+                        over = Some((line, row));
+                    }
                 }
                 ui.add_space(8.0);
+                let bar = over.and_then(|(line, row)| Some((line.id, message_buttons(ui, state, input, c, line, row, out)?)));
+                state.over = bar;
             },
         );
         egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 0.0, bottom: 12.0 }).show(ui, |ui| {
@@ -873,6 +932,111 @@ fn chat(ui: &mut Ui, state: &mut State, input: &Input, out: &mut Output) {
     });
 }
 
+/// Instead of a chat that is hidden while you stream.
+fn chat_hidden(ui: &mut Ui, c: &Chat, out: &mut Output) {
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        ui.label(egui::RichText::new(icon::EYE_SLASH).font(icon_font(32.0)).color(TEXT_MUTED));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(tr("Hidden while you stream")).font(bold_font(16.0)).color(TEXT_STRONG));
+        ui.add_space(16.0);
+        if text_button(ui, icon::EYE, tr("Show"), false).clicked() {
+            out.actions.push(Action::Uncover(c.channel));
+        }
+    });
+    ui.add_space(24.0);
+}
+
+/// The buttons over the message the pointer is on: what you react with most,
+/// and Reply. Where they are; `None` when there's nothing you may do.
+fn message_buttons(ui: &mut Ui, state: &mut State, input: &Input, c: &Chat, line: &Line, row: Rect, out: &mut Output) -> Option<Rect> {
+    // (Discord's message bar: 28 px buttons in 3 px, a 9 px gap with a line.)
+    const CELL: f32 = 28.0;
+    const GAP: f32 = 9.0;
+    let reply = c.can_send && !input.refused;
+    let gap = if reply && !c.quick.is_empty() { GAP } else { 0.0 };
+    let wide = c.quick.len() as f32 * CELL + gap + if reply { CELL } else { 0.0 };
+    if wide == 0.0 {
+        return None;
+    }
+    let top = (row.top() - 20.0).max(ui.clip_rect().top() + 2.0);
+    let bar = Rect::from_min_size(pos2(row.right() - 12.0 - wide - 6.0, top), vec2(wide + 6.0, CELL + 6.0));
+    ui.painter().rect(bar, 8.0, SURFACE, Stroke::new(1.0_f32, WHITE_16));
+    let mut x = bar.left() + 3.0;
+    let mut cell = |ui: &Ui, key: usize, tip: &str| {
+        let r = Rect::from_min_size(pos2(x, bar.top() + 3.0), vec2(CELL, CELL));
+        x += CELL;
+        let resp = ui.interact(r, Id::new(("overlay_message_button", line.id.0, key)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 6.0, WHITE_8);
+        }
+        if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
+    };
+    for (i, q) in c.quick.iter().enumerate() {
+        let resp = cell(ui, i, "");
+        emoji(ui, input, q, Rect::from_center_size(resp.rect.center(), vec2(20.0, 20.0)));
+        if resp.clicked() {
+            out.actions.push(Action::React { channel: c.channel, msg: line.id, emoji: q.emoji.clone() });
+        }
+    }
+    if reply {
+        if gap > 0.0 {
+            let mid = bar.left() + 3.0 + c.quick.len() as f32 * CELL;
+            ui.painter().vline(mid, bar.shrink(5.0).y_range(), Stroke::new(1.0_f32, WHITE_16));
+        }
+        let resp = cell(ui, usize::MAX, tr("Reply"));
+        ui.painter().text(resp.rect.center(), Align2::CENTER_CENTER, icon::REPLY, icon_font(18.0), if resp.hovered() { TEXT_STRONG } else { TEXT_DEFAULT });
+        if resp.clicked() {
+            state.answers = Some((line.id, line.author.clone()));
+            ui.memory_mut(|m| m.request_focus(chat_box(c.channel)));
+        }
+    }
+    Some(bar)
+}
+
+/// The chat's message box.
+pub(super) fn chat_box(channel: discord::Id) -> Id {
+    Id::new(("overlay_chat_box", channel.0))
+}
+
+fn emoji(ui: &Ui, input: &Input, e: &Emoji, r: Rect) {
+    if let Some(t) = (input.image)(e.picture) {
+        ui.painter().image(t, r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    }
+}
+
+/// The reactions under a message; a click adds yours or takes it back.
+fn reactions(ui: &mut Ui, input: &Input, c: &Chat, line: &Line, out: &mut Output) -> Rect {
+    let margin = egui::Margin { left: 56.0, right: 12.0, top: 4.0, bottom: 2.0 };
+    let shown = egui::Frame::none().inner_margin(margin).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (i, r) in line.reactions.iter().enumerate() {
+                let count = ui.painter().layout_no_wrap(r.count.to_string(), bold_font(12.0), if r.mine { Color32::WHITE } else { TEXT_MUTED });
+                let (at, resp) = ui.allocate_exact_size(vec2(6.0 + 16.0 + 5.0 + count.size().x + 7.0, 24.0), Sense::hover());
+                // (Where you may not react, yours can still be taken back.)
+                let resp = if r.mine || !c.quick.is_empty() {
+                    ui.interact(at, Id::new(("overlay_reaction", line.id.0, i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+                } else {
+                    resp
+                };
+                let (fill, edge) = match (r.mine, resp.hovered()) {
+                    (true, _) => (BRAND.gamma_multiply(0.25), BRAND),
+                    (false, true) => (WHITE_16, WHITE_16),
+                    (false, false) => (WHITE_8, Color32::TRANSPARENT),
+                };
+                ui.painter().rect(at, 8.0, fill, Stroke::new(1.0_f32, edge));
+                emoji(ui, input, &r.with, Rect::from_center_size(pos2(at.left() + 14.0, at.center().y), vec2(16.0, 16.0)));
+                ui.painter().galley(pos2(at.left() + 27.0, at.center().y - count.size().y / 2.0), count, TEXT_MUTED);
+                if resp.clicked() {
+                    out.actions.push(Action::React { channel: c.channel, msg: line.id, emoji: r.with.emoji.clone() });
+                }
+            }
+        });
+    });
+    shown.response.rect
+}
+
 fn note_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
     egui::Frame::none()
         .fill(Color32::from_rgb(0x10, 0x10, 0x13))
@@ -891,16 +1055,83 @@ fn note_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Response {
 /// sends (Shift + Enter starts a new line), and sending, Esc or a click
 /// elsewhere gives the keyboard back.
 fn message_box(ui: &mut Ui, state: &mut State, input: &Input, c: &Chat, out: &mut Output) {
-    let id = Id::new(("overlay_chat_box", c.channel.0));
-    if ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+    let id = chat_box(c.channel);
+    // The "@name" the caret is in, and who it could be.
+    let caret = egui::TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()).map(|r| r.primary.index).filter(|_| ui.memory(|m| m.has_focus(id)));
+    let typed = caret.and_then(|caret| crate::ui::query_at(&state.draft, caret)).filter(|(sigil, ..)| *sigil == '@').map(|(_, at, typed)| (at, typed));
+    if state.names.shut.is_some() && state.names.shut != typed.as_ref().map(|(at, _)| *at) {
+        state.names.shut = None;
+    }
+    let typed = typed.filter(|(at, _)| state.names.shut != Some(*at));
+    let asked = typed.as_ref().map(|(_, typed)| typed.clone());
+    if asked != state.names.asked {
+        state.names.at = 0;
+        state.names.asked.clone_from(&asked);
+        out.actions.push(Action::Names(asked.clone()));
+    }
+    let people = asked.as_deref().map(|typed| people_called(c, typed)).unwrap_or_default();
+    let mut taken = None;
+    if !people.is_empty() {
+        let (at, none) = (&mut state.names.at, egui::Modifiers::NONE);
+        *at = (*at).min(people.len() - 1);
+        ui.input_mut(|i| {
+            if i.consume_key(none, egui::Key::ArrowDown) {
+                *at = (*at + 1) % people.len();
+            }
+            if i.consume_key(none, egui::Key::ArrowUp) {
+                *at = (*at + people.len() - 1) % people.len();
+            }
+            if i.consume_key(none, egui::Key::Enter) | i.consume_key(none, egui::Key::Tab) {
+                taken = Some(*at);
+            }
+            if i.consume_key(none, egui::Key::Escape) {
+                state.names.shut = typed.as_ref().map(|(at, _)| *at);
+            }
+        });
+    }
+    let shut = state.names.shut.is_some();
+    let take = |ui: &Ui, draft: &mut String, person: &Person| {
+        let (Some((at, _)), Some(caret)) = (&typed, caret) else { return };
+        let end = put_name(draft, *at, caret, &person.tag);
+        let mut edit = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        edit.cursor.set_char_range(Some(egui::text_selection::CCursorRange::one(egui::text::CCursor::new(end))));
+        edit.store(ui.ctx(), id);
+        ui.memory_mut(|m| m.request_focus(id));
+        ui.ctx().request_repaint();
+    };
+    if let Some(person) = taken.and_then(|at| people.get(at)) {
+        take(ui, &mut state.draft, person);
+    } else if ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
         let text = state.draft.trim();
         if !text.is_empty() {
-            out.actions.push(Action::Send { channel: c.channel, text: text.to_string() });
+            out.actions.push(Action::Send { channel: c.channel, text: text.to_string(), answers: state.answers.take().map(|(msg, _)| msg) });
         }
         state.draft.clear();
         ui.memory_mut(|m| m.surrender_focus(id));
     }
-    egui::Frame::none().fill(WHITE_8).stroke(Stroke::new(1.0_f32, BORDER)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+    if let Some((_, name)) = &state.answers {
+        let stop = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let stop = small_button(ui, icon::CLOSE, tr("Cancel"), false).clicked();
+                    ui.add_space(8.0);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add_space(2.0);
+                        ui.label(egui::RichText::new(tr("Replying to ")).font(FontId::proportional(13.0)).color(TEXT_MUTED));
+                        ui.add(egui::Label::new(egui::RichText::new(name).font(medium(13.0)).color(TEXT_STRONG)).truncate());
+                    });
+                    stop
+                })
+                .inner
+            })
+            .inner;
+        ui.add_space(6.0);
+        if stop {
+            state.answers = None;
+        }
+    }
+    let frame = egui::Frame::none().fill(WHITE_8).stroke(Stroke::new(1.0_f32, BORDER)).rounding(8.0).inner_margin(egui::Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
         crate::ui::scroll::vertical().id_salt(("overlay_chat_box_scroll", c.channel.0)).drag_to_scroll(false).max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut state.draft)
@@ -916,6 +1147,14 @@ fn message_box(ui: &mut Ui, state: &mut State, input: &Input, c: &Chat, out: &mu
             );
         });
     });
+    if !people.is_empty() && taken.is_none() && !shut {
+        // (The arrows, Tab and Esc are the list's, not egui's way to the next widget.)
+        let keys = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
+        if let Some(person) = names(ui, input, &people, &mut state.names.at, frame.response.rect) {
+            take(ui, &mut state.draft, person);
+        }
+    }
     let typing = ui.memory(|m| m.has_focus(id));
     out.typing |= typing;
     if typing && input.fullscreen {
@@ -923,6 +1162,65 @@ fn message_box(ui: &mut Ui, state: &mut State, input: &Input, c: &Chat, out: &mu
         let text = tr("In exclusive fullscreen, the game may minimize while you type.");
         ui.add(egui::Label::new(egui::RichText::new(text).font(FontId::proportional(12.0)).color(TEXT_MUTED)).wrap());
     }
+}
+
+/// Who `typed` could be. Until RustCord has looked these letters up, those
+/// it found for the ones before, as far as they still fit.
+fn people_called<'a>(c: &'a Chat, typed: &str) -> Vec<&'a Person> {
+    let (known, typed) = (c.people_for == typed, typed.to_lowercase());
+    c.people.iter().filter(|p| known || [&p.name, &p.tag].iter().any(|n| n.to_lowercase().contains(&typed))).collect()
+}
+
+/// Puts "@name " where the "@" at `at` up to the caret was. Gives where the
+/// caret goes, after it (all in characters).
+fn put_name(draft: &mut String, at: usize, caret: usize, name: &str) -> usize {
+    let after: String = draft.chars().skip(caret).collect();
+    let mut text: String = draft.chars().take(at).collect();
+    text.push('@');
+    text.push_str(name);
+    text.push(' ');
+    let end = text.chars().count();
+    text.push_str(after.strip_prefix(' ').unwrap_or(&after));
+    *draft = text;
+    end
+}
+
+/// Over the message box: who the "@name" being typed could be. The one clicked.
+fn names<'a>(ui: &Ui, input: &Input, people: &[&'a Person], at: &mut usize, over: Rect) -> Option<&'a Person> {
+    const ROW: f32 = 32.0;
+    let mut taken = None;
+    egui::Area::new(Id::new("overlay_chat_names")).order(Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(over.left_top() - vec2(0.0, 6.0)).show(ui.ctx(), |ui| {
+        egui::Frame::none().fill(SURFACE).stroke(Stroke::new(1.0_f32, WHITE_16)).rounding(8.0).inner_margin(4.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (i, p) in people.iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(over.width() - 8.0, ROW), Sense::click());
+                let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
+                    *at = i;
+                }
+                if i == *at {
+                    ui.painter().rect_filled(r, 6.0, WHITE_8);
+                }
+                if let Some((id, picture)) = p.user {
+                    let face = Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), vec2(20.0, 20.0));
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(face), |ui| avatar(ui, input, Some(picture), id.0, &p.name, 20.0, false));
+                }
+                // (A role or "everyone" has no name besides.)
+                let tag = ui.painter().layout_no_wrap(if p.user.is_some() { p.tag.clone() } else { String::new() }, FontId::proportional(12.0), TEXT_MUTED);
+                let tag_wide = tag.size().x.min(r.width() * 0.4);
+                let font = medium(14.0);
+                let left = r.left() + if p.user.is_some() { 36.0 } else { 10.0 };
+                let name = crate::ui::elide_text_emoji(ui, &p.name, &font, r.right() - 16.0 - tag_wide - left);
+                ui.painter().text(pos2(left, r.center().y), Align2::LEFT_CENTER, name, font, if i == *at { TEXT_STRONG } else { TEXT_DEFAULT });
+                let corner = pos2(r.right() - 8.0 - tag_wide, r.center().y - tag.size().y / 2.0);
+                ui.painter().with_clip_rect(r).galley(corner, tag, TEXT_MUTED);
+                if resp.clicked() {
+                    taken = Some(*p);
+                }
+            }
+        });
+    });
+    taken
 }
 
 fn chat_header(ui: &mut Ui, c: &Chat, browsing: bool, out: &mut Output) {
@@ -967,9 +1265,21 @@ fn chat_header(ui: &mut Ui, c: &Chat, browsing: bool, out: &mut Output) {
     });
 }
 
-/// `in_game`: over the game itself, with shadows under its text.
-fn message(ui: &mut Ui, input: &Input, line: &Line, in_game: bool) {
-    egui::Frame::none().inner_margin(egui::Margin { left: 12.0, right: 12.0, top: if line.grouped { 2.0 } else { 10.0 }, bottom: 0.0 }).show(ui, |ui| {
+/// `in_game`: over the game itself, with shadows under its text (and without
+/// what it answers, its reactions and its buttons). Where it is.
+fn message(ui: &mut Ui, input: &Input, line: &Line, in_game: bool) -> Rect {
+    let margin = egui::Margin { left: 12.0, right: 12.0, top: if line.grouped { 2.0 } else { 10.0 }, bottom: 0.0 };
+    let shown = egui::Frame::none().inner_margin(margin).show(ui, |ui| {
+        if let Some((who, said)) = line.answers.as_ref().filter(|_| !in_game) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space(28.0);
+                ui.label(egui::RichText::new(icon::REPLY).font(icon_font(12.0)).color(TEXT_MUTED));
+                ui.label(egui::RichText::new(who).font(medium(12.0)).color(TEXT_DEFAULT));
+                ui.add(egui::Label::new(egui::RichText::new(said).font(FontId::proportional(12.0)).color(TEXT_MUTED)).truncate());
+            });
+            ui.add_space(2.0);
+        }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             if line.grouped {
@@ -991,6 +1301,7 @@ fn message(ui: &mut Ui, input: &Input, line: &Line, in_game: bool) {
             });
         });
     });
+    shown.response.rect
 }
 
 /// An avatar (or a tile with the name's first letter while it loads),

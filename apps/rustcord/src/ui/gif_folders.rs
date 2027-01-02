@@ -39,6 +39,17 @@ enum Edit {
     Gif(String, Item),
 }
 
+/// Save, Delete and Cancel, beside the field they're for.
+fn buttons() -> [Button<'static>; 3] {
+    [Button::primary("Save"), Button::critical("Delete"), Button::secondary("Cancel")].map(|b| b.size(Size::Sm))
+}
+
+/// What a row leaves its field beside `buttons`, as long as they are in your
+/// language.
+fn room_beside<'a>(ui: &Ui, buttons: impl Iterator<Item = Button<'a>>) -> f32 {
+    buttons.fold(ui.available_width(), |room, b| room - ui.spacing().item_spacing.x - b.measure(ui))
+}
+
 struct Drag(String);
 
 impl Library {
@@ -96,34 +107,38 @@ impl Library {
         let mut done = false;
         match &mut edit {
             Some(Edit::Folder(old, name)) => {
+                let [save, delete, cancel] = buttons();
+                let room = room_beside(ui, [Some(save), old.is_some().then_some(delete), Some(cancel)].into_iter().flatten());
                 ui.horizontal(|ui| {
                     ui.set_height(40.0);
-                    let r = ui.allocate_ui(vec2(ui.available_width() - if old.is_some() { 240.0 } else { 152.0 }, 40.0), |ui| form_input(ui, t, name, tr("Folder name"), 40, egui::Id::new("gif_folder_name"))).inner;
+                    let r = ui.allocate_ui(vec2(room, 40.0), |ui| form_input(ui, t, name, tr("Folder name"), 40, egui::Id::new("gif_folder_name"))).inner;
                     let named = name.trim().to_owned();
                     let valid = !named.is_empty() && !self.index.folders.contains(&named);
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if Button::primary("Save").size(Size::Sm).enabled(valid).show(ui, t).clicked() || (valid && enter) {
+                    if save.enabled(valid).show(ui, t).clicked() || (valid && enter) {
                         self.rename(old.as_deref(), Some(named));
                         done = true;
                     }
-                    if old.is_some() && Button::critical("Delete").size(Size::Sm).show(ui, t).on_hover_text(tr("The GIFs in it stay in your favourites.")).clicked() {
+                    if old.is_some() && delete.show(ui, t).on_hover_text(tr("The GIFs in it stay in your favourites.")).clicked() {
                         self.rename(old.as_deref(), None);
                         done = true;
                     }
-                    done |= Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
+                    done |= cancel.show(ui, t).clicked();
                 });
             }
             Some(Edit::Gif(url, item)) => {
                 self.pills(ui, t, &mut item.folder, "No folder", true);
+                let [save, _, cancel] = buttons();
+                let room = room_beside(ui, [save, cancel].into_iter());
                 ui.horizontal(|ui| {
                     ui.set_height(40.0);
-                    ui.allocate_ui(vec2(ui.available_width() - 152.0, 40.0), |ui| form_input(ui, t, &mut item.tags, tr("Words to find it by"), 256, egui::Id::new("gif_tags")));
-                    if Button::primary("Save").size(Size::Sm).show(ui, t).clicked() {
+                    ui.allocate_ui(vec2(room, 40.0), |ui| form_input(ui, t, &mut item.tags, tr("Words to find it by"), 256, egui::Id::new("gif_tags")));
+                    if save.show(ui, t).clicked() {
                         self.index.items.insert(url.clone(), std::mem::take(item));
                         self.dirty = true;
                         done = true;
                     }
-                    done |= Button::secondary("Cancel").size(Size::Sm).show(ui, t).clicked();
+                    done |= cancel.show(ui, t).clicked();
                 });
             }
             None => {

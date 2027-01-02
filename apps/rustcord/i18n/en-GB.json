@@ -206,6 +206,7 @@
   "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice.": "Where Discord's soundboard can't be used (switched off in the server, no permission, another server's sound), sounds play through your microphone instead, so the others in the call hear them as your voice.",
   "Who's talking in your call": "Who’s talking in your call",
   "Wumpus looked, but couldn't find anyone with that name.": "Wumpus looked but couldn't find anyone with that name.",
+  "You are viewing this server as {count} roles.": {"plural": "count", "=0": "You are viewing this server as @everyone.", "one": "You are viewing this server as {count} role.", "other": "You are viewing this server as {count} roles."},
   "You broke Discord's rules. You will be permanently suspended if you break them again.": "You broke Discord’s rules. You will be permanently suspended if you break them again.",
   "You can not chat, reply, react, or join voice channels during timeout.": "You can not chat, reply, react or join voice channels during time-out.",
   "You can't speak in this channel, so sounds can't play through your mic.": "You can't speak in this channel, so sounds can't play through your mic.",

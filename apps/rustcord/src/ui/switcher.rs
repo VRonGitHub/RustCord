@@ -4,6 +4,7 @@
 //! users, text channels, voice channels or servers. `>` first turns it into
 //! the command palette (`palette.rs`).
 
+use super::channel_rank::fits;
 use super::paint_avatar;
 use crate::app::RustCord;
 use crate::store::ChannelRow;
@@ -114,16 +115,21 @@ fn score(label: &str, sub: &str, q: &str) -> Option<u8> {
     if q.is_empty() {
         return Some(2);
     }
-    let l = label.trim_start_matches('#').to_lowercase();
-    if l.starts_with(q) {
-        Some(0)
-    } else if l.contains(q) {
-        Some(1)
-    } else if sub.to_lowercase().contains(q) {
-        Some(2)
-    } else {
-        None
+    fits(label.trim_start_matches('#'), q).or_else(|| fits(sub, q).map(|_| 2))
+}
+
+/// The same for a channel in a server: channels called that, then threads and
+/// posts called that, then what is in a server called that. In a list of
+/// everything, a voice channel comes after what else fits as well.
+fn channel_score(mode: Mode, name: &str, server: &str, kind: u8, q: &str) -> Option<u8> {
+    if q.is_empty() {
+        return Some(2);
     }
+    if channel_kind::is_thread(kind) {
+        return fits(name, q).map(|fit| 3 + fit).or_else(|| fits(server, q).map(|_| 7));
+    }
+    let voice = u8::from(mode == Mode::All && channel_kind::is_voice(kind));
+    fits(name, q).or_else(|| fits(server, q).map(|_| 5)).map(|fit| fit + voice)
 }
 
 fn add(found: &mut Vec<(u8, Row)>, rank: Option<u8>, row: Row) {
@@ -327,9 +333,7 @@ impl RustCord {
                 if !mode.offers(kind) {
                     continue;
                 }
-                let Some(rank) = score(&name, &g.guild.name, q) else { continue };
-                // (A voice channel comes after what else fits as well.)
-                let rank = rank + u8::from(mode == Mode::All && channel_kind::is_voice(kind));
+                let Some(rank) = channel_score(mode, &name, &g.guild.name, kind, q) else { continue };
                 // (Not a channel ShowHiddenChannels lists locked.)
                 if let Some(row) = self.channel_row(ctx, id) {
                     found.push((rank, row));
@@ -515,6 +519,21 @@ mod tests {
         assert_eq!(score("off-general", "S", "gen"), Some(1));
         assert_eq!(score("lobby", "General Server", "gen"), Some(2));
         assert_eq!(score("lobby", "S", "gen"), None);
+    }
+
+    #[test]
+    fn channels_come_before_threads_and_posts() {
+        use channel_kind::*;
+        let found = |mode, q| {
+            let all = [(PUBLIC_THREAD, "Feature submissions"), (GUILD_VOICE, "Feature talk"), (PUBLIC_THREAD, "my feature"), (GUILD_TEXT, "off-topic"), (GUILD_TEXT, "old-features"), (GUILD_FORUM, "💡・feature-submissions")];
+            let mut all: Vec<(u8, &str)> = all.into_iter().filter_map(|(kind, name)| Some((channel_score(mode, name, "Submissions", kind, q)?, name))).collect();
+            all.sort_by_key(|(rank, _)| *rank);
+            all.into_iter().map(|(_, name)| name).collect::<Vec<_>>()
+        };
+        assert_eq!(found(Mode::All, "feature"), ["💡・feature-submissions", "Feature talk", "old-features", "Feature submissions", "my feature"]);
+        // (With a space for the dash as well. The server is called that too.)
+        assert_eq!(found(Mode::All, "submissions")[..2], ["💡・feature-submissions", "Feature submissions"]);
+        assert_eq!(found(Mode::All, "feature submissions"), ["💡・feature-submissions", "Feature submissions"]);
     }
 
     #[test]

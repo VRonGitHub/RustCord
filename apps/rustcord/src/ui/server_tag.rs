@@ -165,6 +165,11 @@ fn text_link(ui: &Ui, rects: &[Rect], id: egui::Id, color: Color32) -> bool {
     clicked
 }
 
+/// Discord's lock over `rect`.
+pub(in crate::ui) fn lock(ui: &Ui, rect: Rect, color: Color32) {
+    svg(ui, "bytes://ss-tag-lock.svg", LOCK_SVG, rect, color);
+}
+
 fn svg(ui: &Ui, uri: &'static str, src: &'static str, rect: Rect, color: Color32) {
     egui::Image::from_bytes(uri, src.as_bytes()).fit_to_exact_size(rect.size()).tint(color).paint_at(ui, rect);
 }
@@ -545,7 +550,7 @@ impl RustCord {
                 let hot = on && resp.hovered();
                 tag_badges::paint(&fp, Rect::from_center_size(r.center(), vec2(32.0, 32.0)), *k, None, None, if hot { 0.08 } else { 0.2 });
                 if hot {
-                    svg(ui, "bytes://ss-tag-lock.svg", LOCK_SVG, Rect::from_center_size(r.center(), vec2(24.0, 24.0)), subtle);
+                    lock(ui, Rect::from_center_size(r.center(), vec2(24.0, 24.0)), subtle);
                 }
                 if resp.on_hover_text(trf("Unlock with the ‘{pack}’", &[("pack", &tr(pack))])).clicked() {
                     acts.push(Act::BadgePacks);

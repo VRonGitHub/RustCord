@@ -576,8 +576,11 @@ impl Prepared {
             mut state,
             move_response: mut response,
             sizing_pass,
+            constrain,
+            constrain_rect,
             ..
         } = self;
+        let shown_at = state.left_top_pos();
 
         state.size = Some(content_ui.min_size());
 
@@ -589,9 +592,17 @@ impl Prepared {
 
         ctx.memory_mut(|m| m.areas_mut().set_state(layer_id, state));
 
-        if sizing_pass {
-            // If we didn't know the size, we were likely drawing the area in the wrong place.
-            ctx.request_repaint();
+        // RustCord: it was placed with the size it had in the frame before. With the one it has now
+        // it may belong elsewhere, like further up at the bottom of the window: this frame is laid
+        // out again before it is shown, and nothing jumps. A new area shows a frame earlier, too.
+        let belongs_at = if constrain {
+            ctx.constrain_window_rect_to_area(final_rect, constrain_rect).min
+        } else {
+            final_rect.min
+        };
+        let moves = (ctx.round_pos_to_pixels(belongs_at) - shown_at).abs().max_elem() > 0.5;
+        if sizing_pass || moves {
+            ctx.request_discard("an area has another size");
         }
 
         response

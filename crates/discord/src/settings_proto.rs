@@ -1432,13 +1432,7 @@ impl RawSettings {
             let raw = with_guilds(&raw, &ids)?;
             entries.push((Folder { guild_ids: ids, ..folder }, raw));
         }
-        let loose = || {
-            let mut body = Vec::new();
-            message(1, &guild.0.to_le_bytes(), &mut body);
-            let mut raw = Vec::new();
-            message(1, &body, &mut raw);
-            (Folder { id: None, name: None, color: None, guild_ids: vec![guild] }, raw)
-        };
+        let loose = || loose_server(guild);
         let folder_at = |entries: &[ListEntry], id: u64| entries.iter().position(|(f, _)| f.id == Some(id));
         match to {
             GuildMove::First => entries.insert(0, loose()),
@@ -1520,25 +1514,43 @@ impl RawSettings {
     pub fn edit_folder(&mut self, folder: u64, name: &str, color: Option<u32>) -> Result<Option<String>, DecodeError> {
         let (mut entries, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
         let Some(at) = entries.iter().position(|(f, _)| f.id == Some(folder)) else { return Ok(None) };
-        let color = color.map(|c| c & 0xff_ffff);
-        let entry = fields(&entries[at].1)?.into_iter().next().ok_or(DecodeError)?;
-        let mut body = Vec::new();
-        for sub in fields(entry.message()?)? {
-            if sub.number != 3 && sub.number != 4 {
-                body.extend_from_slice(sub.raw);
+        entries[at] = with_look(&entries[at].1, name, color)?;
+        Ok(self.store_server_list(entries, &rest))
+    }
+
+    /// Put `wanted` at the top of the server list, in its order: folders (one that is there
+    /// keeps its other bytes) and loose servers. What it doesn't name stays below as it was,
+    /// without the servers that went up and without folders that lost their last one. Returns
+    /// the patch for `PATCH /users/@me/settings-proto/1`, or `None` when nothing changes.
+    pub fn arrange(&mut self, wanted: &[Folder]) -> Result<Option<String>, DecodeError> {
+        let (old, rest) = server_list(self.sections.get(&14).map_or(&[][..], Vec::as_slice))?;
+        let mut entries: Vec<ListEntry> = Vec::new();
+        for w in wanted {
+            let Some(id) = w.id else {
+                entries.extend(w.guild_ids.iter().map(|g| loose_server(*g)));
+                continue;
+            };
+            let raw = match old.iter().find(|(f, _)| f.id == Some(id)) {
+                Some((_, raw)) => with_guilds(raw, &w.guild_ids)?,
+                None => new_folder(id, w.guild_ids.clone()).1,
+            };
+            entries.push(with_look(&raw, w.name.as_deref().unwrap_or_default(), w.color)?);
+        }
+        let placed = |g: &Id| wanted.iter().any(|w| w.guild_ids.contains(g));
+        for (folder, raw) in old {
+            // (A folder that was named is up there, with the servers it was given. Those it
+            // had before and weren't named are loose now, where it was.)
+            let named = folder.id.is_some() && wanted.iter().any(|w| w.id == folder.id);
+            let left: Vec<Id> = folder.guild_ids.iter().copied().filter(|g| !placed(g)).collect();
+            if named {
+                entries.extend(left.into_iter().map(loose_server));
+            } else if left.len() == folder.guild_ids.len() {
+                entries.push((folder, raw));
+            } else if !left.is_empty() {
+                let raw = with_guilds(&raw, &left)?;
+                entries.push((Folder { guild_ids: left, ..folder }, raw));
             }
         }
-        if !name.is_empty() {
-            string_field(3, name, &mut body);
-        }
-        if let Some(color) = color {
-            let mut wrapped = vec![1 << 3];
-            write_varint(u64::from(color), &mut wrapped);
-            message(4, &wrapped, &mut body);
-        }
-        let mut raw = Vec::new();
-        message(1, &body, &mut raw);
-        entries[at] = (decode_folder(&body)?, raw);
         Ok(self.store_server_list(entries, &rest))
     }
 
@@ -1600,6 +1612,15 @@ fn server_list(body: &[u8]) -> Result<(Vec<ListEntry>, Vec<u8>), DecodeError> {
     Ok((entries, rest))
 }
 
+/// A server-list entry for a server by itself.
+fn loose_server(guild: Id) -> ListEntry {
+    let mut body = Vec::new();
+    message(1, &guild.0.to_le_bytes(), &mut body);
+    let mut raw = Vec::new();
+    message(1, &body, &mut raw);
+    (Folder { id: None, name: None, color: None, guild_ids: vec![guild] }, raw)
+}
+
 /// A server-list entry for a new, unnamed folder.
 fn new_folder(id: u64, guild_ids: Vec<Id>) -> ListEntry {
     let mut body = Vec::new();
@@ -1629,6 +1650,29 @@ fn with_guilds(raw: &[u8], ids: &[Id]) -> Result<Vec<u8>, DecodeError> {
     let mut out = Vec::new();
     message(1, &body, &mut out);
     Ok(out)
+}
+
+/// One server-list entry with another name and colour, keeping the folder's servers, its id
+/// and any other bytes. An empty name and no colour are left out.
+fn with_look(raw: &[u8], name: &str, color: Option<u32>) -> Result<ListEntry, DecodeError> {
+    let entry = fields(raw)?.into_iter().next().ok_or(DecodeError)?;
+    let mut body = Vec::new();
+    for sub in fields(entry.message()?)? {
+        if sub.number != 3 && sub.number != 4 {
+            body.extend_from_slice(sub.raw);
+        }
+    }
+    if !name.is_empty() {
+        string_field(3, name, &mut body);
+    }
+    if let Some(color) = color {
+        let mut wrapped = vec![1 << 3];
+        write_varint(u64::from(color & 0xff_ffff), &mut wrapped);
+        message(4, &wrapped, &mut body);
+    }
+    let mut raw = Vec::new();
+    message(1, &body, &mut raw);
+    Ok((decode_folder(&body)?, raw))
 }
 
 #[cfg(test)]
@@ -1674,6 +1718,22 @@ mod move_tests {
         assert_eq!(ids(&s), vec![(None, vec![2]), (None, vec![1]), (Some(9), vec![3, 4])]);
         s.move_guild(Id(2), GuildMove::Last).unwrap();
         assert_eq!(ids(&s), vec![(None, vec![1]), (Some(9), vec![3, 4]), (None, vec![2])]);
+        assert_eq!(s.sections.get(&11).cloned(), section11);
+    }
+
+    #[test]
+    fn arranges_what_is_named_and_leaves_the_rest() {
+        let mut s = settings(&[folder(&[1], None, None), folder(&[3, 4], Some(9), Some("Games")), folder(&[5, 6], Some(8), None), folder(&[2], None, None)]);
+        let section11 = s.sections.get(&11).cloned();
+        let wanted = |id, name: Option<&str>, color, ids: &[u64]| Folder { id, name: name.map(str::to_owned), color, guild_ids: ids.iter().map(|g| Id(*g)).collect() };
+        let list = [wanted(None, None, None, &[2]), wanted(Some(9), Some("Play"), Some(0x5865f2), &[4, 5]), wanted(Some(7), Some("New"), None, &[77])];
+        assert!(s.arrange(&list).unwrap().is_some());
+        // (3 was in Games and isn't named: it stands by itself where the folder was.)
+        assert_eq!(ids(&s), vec![(None, vec![2]), (Some(9), vec![4, 5]), (Some(7), vec![77]), (None, vec![1]), (None, vec![3]), (Some(8), vec![6])]);
+        let folders = s.folders();
+        assert_eq!((folders[1].name.as_deref(), folders[1].color), (Some("Play"), Some(0x5865f2)));
+        assert_eq!((folders[2].name.as_deref(), folders[2].color), (Some("New"), None));
+        assert!(s.arrange(&list).unwrap().is_none(), "it is in that order now");
         assert_eq!(s.sections.get(&11).cloned(), section11);
     }
 

@@ -1,9 +1,30 @@
 name = "rustcord-registry"
 main = "worker.mjs"
 compatibility_date = "2025-01-01"
+# An address on a domain of yours that is on Cloudflare, instead of one on workers.dev:
+# workers_dev = false
+# routes = [{ pattern = "registry.example.com", custom_domain = true }]
 
 [[d1_databases]]
 binding = "DB"
 database_name = "rustcord-registry"
 # From `npx wrangler d1 create rustcord-registry` (README.md, step 2).
 database_id = "<the database_id wrangler printed>"
+
+# What one network may ask for in a minute. Cloudflare counts in each of its locations, and nothing
+# is stored. Two thousand RustCords together ask for about 80 a minute, so no user comes near it.
+[[ratelimits]]
+name = "REQUESTS"
+namespace_id = "7801"
+simple = { limit = 120, period = 60 }
+
+# New rows a minute from one network, and from all of them together (a flood from many networks).
+[[ratelimits]]
+name = "NEW_ROWS"
+namespace_id = "7802"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "NEW_ROWS_ALL"
+namespace_id = "7803"
+simple = { limit = 120, period = 60 }

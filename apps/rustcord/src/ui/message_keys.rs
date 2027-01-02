@@ -137,6 +137,7 @@ impl RustCord {
             || self.context_menu.is_some()
             || self.emoji_picker.is_some()
             || self.pin_confirm.is_some()
+            || self.picked.asks()
             || self.message_confirm.is_some()
             || self.editing.is_some()
             || ctx.memory(|m| m.any_popup_open())

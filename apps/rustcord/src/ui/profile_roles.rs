@@ -486,7 +486,7 @@ impl RustCord {
         let area = egui::Area::new(menu_id()).order(Order::Foreground).fixed_pos(menu.at).constrain(true).show(ctx, |ui| {
             ui.ctx().move_to_top(ui.layer_id());
             super::ctx_menu_frame(&t).show(ui, |ui| {
-                ui.set_width(152.0);
+                super::menu_width(ui, 152.0);
                 if super::ctx_row(ui, &t, None, "Copy Role ID", None, false, true).clicked() {
                     ui.ctx().copy_text(menu.role.to_string());
                     close = true;

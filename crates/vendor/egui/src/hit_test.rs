@@ -454,7 +454,7 @@ mod notes {
     const POINTER: Pos2 = pos2(100.0, 100.0);
 
     /// Rests the pointer on a row that calls `note` whenever it is hovered, and says for each of
-    /// ten frames whether it was.
+    /// ten frames whether it was. (A frame may be laid out more than once: the last is shown.)
     fn rest_on_a_row(mut note: impl FnMut(&Ui)) -> Vec<bool> {
         let ctx = Context::default();
         let mut hovered = Vec::new();
@@ -465,16 +465,17 @@ mod notes {
                 events: vec![Event::PointerMoved(POINTER)],
                 ..Default::default()
             };
+            let mut over = false;
             let _ = ctx.run(input, |ctx| {
                 CentralPanel::default().show(ctx, |ui| {
                     let row = Rect::from_center_size(POINTER, vec2(200.0, 40.0));
-                    let over = ui.interact(row, Id::new("row"), Sense::hover()).hovered();
+                    over = ui.interact(row, Id::new("row"), Sense::hover()).hovered();
                     if over {
                         note(ui);
                     }
-                    hovered.push(over);
                 });
             });
+            hovered.push(over);
         }
         // (A widget is known from the frame after its first.)
         hovered.split_off(2)

@@ -21,7 +21,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, write
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { donations, goalOf } from "./lib/donations.js";
-import { publicParts, withPayPal } from "./lib/paypal.js";
+import { LEAST, publicParts, withPayPal } from "./lib/paypal.js";
 import { newestMessage } from "./lib/team-message.js";
 import { REPO, RELEASES_URL, REPO_URL, assetUrl, changelog, releases, stars } from "./lib/github.js";
 
@@ -292,19 +292,21 @@ async function loadDonations(offline, config) {
   return built && publicParts({ ...built, goal, paypal }, config);
 }
 
-// The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),
-// or the one that is up already, until it ends. The build fails for one that isn't genuine.
+// The RustCord team's message, as the part of latest.json it makes: the one the Website workflow
+// was started with (TEAM_MESSAGE), or the one that is up already, until it ends. The build fails
+// for one that isn't genuine.
 async function teamMessage(offline) {
   const now = Math.floor(Date.now() / 1000);
   const given = process.env.TEAM_MESSAGE ? JSON.parse(process.env.TEAM_MESSAGE) : null;
   if (given && !newestMessage([given], now)) throw new Error("TEAM_MESSAGE isn't signed with RustCord's message key, or has ended");
   const previous = join(DIST, "latest.json");
-  if (offline) return newestMessage([given, existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")).message : null], now);
+  const newestWith = (up) => newestMessage([given, up.message, up.invitation], now);
+  if (offline) return newestWith(existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")) : {});
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(`${SITE}/latest.json`, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return newestMessage([given, (await response.json()).message], now);
+      return newestWith(await response.json());
     } catch (error) {
       if (attempt < 3) continue;
       // (An hourly build can wait for the next one; a release's can't.)
@@ -529,7 +531,7 @@ async function main() {
   // Every running RustCord reads this one every few minutes (apps/rustcord/src/updater.rs),
   // so it is a static file, not a Function, and holds nothing but the version numbers and the
   // team's message, if there is one. (RustCord reads 4 KB at most.)
-  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version, ...(message && { message }) };
+  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version, ...message };
   writeFileSync(join(DIST, "latest.json"), `${JSON.stringify(newest)}\n`);
   mkdirSync(join(DIST, "download"), { recursive: true });
   for (const os of ["windows", "macos", "linux", "windows-arm64", "linux-arm64"]) {
@@ -582,13 +584,15 @@ async function main() {
         // The dots sit between the links, not in them, so they aren't underlined. app.js
         // removes the visitor's own system; CSS hides the dot that leaves at an end or doubled.
         .join(`<span class="also-sep" aria-hidden="true">·</span>`);
+      const least = money(locale, "USD")(LEAST);
       const values = {
+        least,
         version: `<span data-version>${stable.version}</span>`,
         stars: `<b data-stars>${number}</b>`,
         systems: `<span class="also-list">${systems}</span>`,
       };
       const title = page.localized ? messages[page.title] : page.title;
-      const description = page.localized ? messages[page.description] : page.description;
+      const description = page.localized ? messages[page.description].replace("{least}", least) : page.description;
       const canonical = `${SITE}${href(page.path === "/404" ? "/" : page.path)}`;
 
       const languageMenu = page.localized
@@ -648,7 +652,7 @@ async function main() {
           donateMeter: donateMeter(everyone, costs, locale, messages, page.id === "donate"),
           donateCosts: page.id === "donate" ? donateCosts(everyone, costs, locale, messages) : "",
           donateNames: page.id === "donate" ? donateNames(everyone, locale, messages) : "",
-          donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${plain(messages["donate.names"])}</p>` : "",
+          donateNote: everyone && (everyone.names.length || !everyone.unnamed) ? `<p>${inline(messages["donate.names"], values, links)}</p>` : "",
           armHidden: arm ? "" : " hidden",
           armNoteHidden: !arm && betaArm ? "" : " hidden",
           content: "",

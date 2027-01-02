@@ -16,8 +16,10 @@ const TOP = 100;
 const TOP_LOW = 50;
 // The list is made at most this often, however many people look at it.
 const LIST_SECONDS = 10 * 60;
-// RustCord reports every few hours; more often changes nothing.
+// RustCord reports every few hours; more often changes nothing, except for a new record, which
+// counts sooner.
 const REPORT_SECONDS = 50 * 60;
+const RECORD_SECONDS = 9 * 60;
 const DAY = 24 * 60 * 60;
 // After this long without a report somebody leaves the list, and later the database.
 const SHOWN = 14 * DAY;
@@ -72,7 +74,8 @@ export async function join(env, { code, secret, system }, now) {
 
 /**
  * Notes somebody's average, or both of their records (`low`: the one below LEAST); false if they
- * aren't on the list (any more), null if it can't be one.
+ * aren't on the list (any more), null if it can't be one, "early" for a new record that came too
+ * soon after the last report.
  */
 export async function report(env, { secret, mb, low }, now) {
   const sent = (low === undefined ? [mb] : [mb, low]).map(average);
@@ -81,13 +84,16 @@ export async function report(env, { secret, mb, low }, now) {
   const whose = await hash(secret);
   const row = await env.DB.prepare("SELECT discord, system, mb, recorded, low, low_at, reported, checked FROM ram WHERE secret = ?").bind(whose).first();
   if (!row) return false;
-  if (row.reported && now - row.reported < REPORT_SECONDS) return true;
   const [usual, below] = records(row, sent, now);
+  const better = usual.mb !== row.mb || below.mb !== row.low;
+  // (A record that doesn't count is sent again later, if RustCord knows that.)
+  const tooSoon = better ? "early" : true;
+  if (row.reported && now - row.reported < (better ? RECORD_SECONDS : REPORT_SECONDS)) return tooSoon;
   // (Of two at the same moment only the first counts, as when the second comes a little later.)
   const { meta } = await env.DB.prepare("UPDATE ram SET mb = ?, recorded = ?, low = ?, low_at = ?, reported = ? WHERE secret = ? AND reported IS ?")
     .bind(usual.mb, usual.at, below.mb, below.at, now, whose, row.reported)
     .run();
-  if (!meta.changes) return true;
+  if (!meta.changes) return tooSoon;
   if (now - row.checked >= CHECKED && env.DISCORD_TOKEN) {
     // (Where Discord doesn't answer, the old ones stay for another week.)
     const user = await account(env, row.discord).catch((error) => console.log(`ram: ${error.message}`));

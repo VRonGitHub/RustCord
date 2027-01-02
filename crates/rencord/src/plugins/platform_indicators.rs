@@ -27,6 +27,12 @@ impl Plugin for PlatformIndicators {
                 true,
             ),
             SettingDef::bool(
+                "atEnd",
+                "At the right end of the lists",
+                "Line the icons up at the right end of the member list and DM list instead of putting them after the name.",
+                false,
+            ),
+            SettingDef::bool(
                 "messages",
                 "Show in message headers",
                 "Show platform icons next to author names in chat.",
@@ -54,6 +60,7 @@ mod tests {
         assert!(!meta.default_enabled);
         let settings = PluginSettings::new(PlatformIndicators.settings(), Default::default());
         assert!(settings.bool("list"));
+        assert!(!settings.bool("atEnd"));
         assert!(settings.bool("messages"));
         assert!(settings.bool("colorMobileIndicator"));
     }

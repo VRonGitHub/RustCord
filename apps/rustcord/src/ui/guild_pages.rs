@@ -594,7 +594,7 @@ pub(super) fn boost_level(g: &Guild) -> (u8, u32) {
 }
 
 /// Members page: Discord shows it to moderators.
-fn can_see_members(perms: u64) -> bool {
+pub(crate) fn can_see_members(perms: u64) -> bool {
     perms & (permissions::MANAGE_GUILD | KICK_MEMBERS | BAN_MEMBERS | MODERATE_MEMBERS) != 0
 }
 

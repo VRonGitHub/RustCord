@@ -841,7 +841,7 @@ impl RustCord {
             let mut copy = false;
             let area = egui::Area::new(egui::Id::new("quest_menu")).order(Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
                 super::ctx_menu_frame(&t).show(ui, |ui| {
-                    ui.set_width(188.0);
+                    super::menu_width(ui, 188.0);
                     copy = super::ctx_row(ui, &t, Some(icon::LINK), "Copy Quest Link", None, false, true).clicked();
                 });
             });

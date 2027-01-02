@@ -44,11 +44,15 @@ pub fn is_discords(url: &str) -> bool {
     matches!(host, "cdn.discordapp.com" | "media.discordapp.net") || proxy.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Where the picture that `url` has Discord shrink is to be had whole. (Not a
-/// video's first frame, or a kind of picture RustCord can't read: only the
-/// server that shrinks them makes a picture of those.)
+/// Where the picture that `url` has Discord shrink is to be had whole, or the
+/// sticker once more: the other server shrinks those as well. (Not a video's
+/// first frame, or a kind of picture RustCord can't read: only the server that
+/// shrinks them makes a picture of those.)
 fn whole_picture(url: &str) -> Option<String> {
     let (file, query) = url.strip_prefix("https://media.discordapp.net")?.split_once('?')?;
+    if file.starts_with("/stickers/") {
+        return Some(format!("https://cdn.discordapp.com{file}?{query}"));
+    }
     let sent = file.starts_with("/attachments/") || file.starts_with("/ephemeral-attachments/");
     let (_, ending) = file.rsplit_once('.').filter(|_| sent)?;
     if !["png", "jpg", "jpeg", "gif", "webp"].iter().any(|e| ending.eq_ignore_ascii_case(e)) {
@@ -381,8 +385,11 @@ mod tests {
             whole("/ephemeral-attachments/1/2/a.webp?ex=1&is=2&hm=3&=&format=webp").as_deref(),
             Some("https://cdn.discordapp.com/ephemeral-attachments/1/2/a.webp?ex=1&is=2&hm=3")
         );
+        for sticker in ["/stickers/1.png?size=160&passthrough=false", "/stickers/1.gif?size=160"] {
+            assert_eq!(whole(sticker), Some(format!("https://cdn.discordapp.com{sticker}")));
+        }
         // A video's first frame, a kind RustCord can't read, a link's picture.
-        for only_there in ["/attachments/1/2/a.mp4?ex=1&format=webp", "/attachments/1/2/a.heic?ex=1&format=webp", "/stickers/1.png?size=160", "/attachments/1/2/a?ex=1"] {
+        for only_there in ["/attachments/1/2/a.mp4?ex=1&format=webp", "/attachments/1/2/a.heic?ex=1&format=webp", "/attachments/1/2/a?ex=1"] {
             assert_eq!(whole(only_there), None, "{only_there}");
         }
         assert_eq!(whole_picture("https://images-ext-1.discordapp.net/external/x/https/example.com/a.png?width=4"), None);

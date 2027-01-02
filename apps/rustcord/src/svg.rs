@@ -3,7 +3,7 @@
 //! egui_extras draws an SVG on the UI thread the first time it is shown; the
 //! Nitro Home's partner art embeds megabytes of PNGs and took 300 ms there.
 //! RustCord's built-in icons (`bytes://…svg`) still go through egui_extras:
-//! they are small and drawn once.
+//! they are small and drawn once for each size they're shown in.
 
 use eframe::egui::{self, load::SizeHint};
 use resvg::tiny_skia::{self, IntSize, Rect, Transform};
@@ -134,6 +134,28 @@ mod tests {
             <clipPath id="b"><rect width="364" height="380" fill="white"/></clipPath>
         </defs>
     </svg>"##;
+
+    #[test]
+    fn a_built_in_icon_is_drawn_for_each_size_its_shown_in() {
+        const DOT: &[u8] = br#"<svg width="10" height="10" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10" fill="red"/></svg>"#;
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let widths = |time: f64, sides: &[u32]| {
+            let mut got = Vec::new();
+            let _ = ctx.run(egui::RawInput { time: Some(time), ..Default::default() }, |ctx| {
+                ctx.include_bytes("bytes://test-dot.svg", DOT);
+                let width = |n: &u32| match ctx.try_load_texture("bytes://test-dot.svg", Default::default(), SizeHint::Size(*n, *n)) {
+                    Ok(egui::load::TexturePoll::Ready { texture }) => texture.size.x as u32,
+                    _ => panic!("the icon isn't there"),
+                };
+                got = sides.iter().map(width).collect();
+            });
+            got
+        };
+        assert_eq!(widths(0.0, &[24, 128, 24]), [24, 128, 24]);
+        assert_eq!(widths(0.1, &[60, 200]), [128, 128], "growing or shrinking, the nearest does");
+        assert_eq!(widths(1.0, &[60, 24]), [60, 24], "at rest it's as sharp as its size");
+    }
 
     #[test]
     fn frame_clips_inside_frame_clips_still_draw() {

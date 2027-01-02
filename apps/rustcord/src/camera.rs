@@ -408,6 +408,9 @@ impl RustCord {
         egui::Image::new((tex.id(), video.size())).rounding(8.0).paint_at(ui, video);
         if own {
             self.stream_overlay(ui, stage, None);
+            if let Some(channel) = self.viewport_channel() {
+                self.viewers_on_picture(ui, stage, channel, &self.own_stream_viewers());
+            }
         }
         // Whose camera it is, bottom-left.
         let gid = self.viewport_channel().and_then(|c| self.store.channels.get(&c)).and_then(|c| c.guild_id);

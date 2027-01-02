@@ -14,8 +14,11 @@ use serde_json::Value;
 /// Discord fades a frame in once its pictures are there.
 const FADE_S: f32 = 0.15;
 /// Side pictures that only fit a tall card are left off one as wide as this
-/// against its height.
-const WIDE_CARD: f32 = 300.0 / 480.0;
+/// against its height. (Discord leaves them off a card 300 px wide and under
+/// 480 tall. The same person's card is shorter in RustCord, without Discord's
+/// wishlist and shop rows, so the limit is lower here: a lights frame lost
+/// its sides on ordinary profiles.)
+const WIDE_CARD: f32 = 300.0 / 400.0;
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -129,8 +132,13 @@ fn within(rect: Rect, card: Rect) -> Option<(Rect, Rect)> {
 
 impl RustCord {
     /// The profile frame `user` wears (in `guild`), asking Discord what it is
-    /// made of the first time.
+    /// made of the first time. None while frames are switched off.
     pub(super) fn want_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
+        super::Worn::Frame.shown().then(|| self.any_profile_frame(user, guild)).flatten()
+    }
+
+    /// The same with frames switched off, for the editor's card.
+    pub(super) fn any_profile_frame(&mut self, user: Id, guild: Option<Id>) -> Option<Id> {
         let sku = self.profile_for(user, guild)?.profile_frame()?;
         let locale = discord::http::account_locale().unwrap_or_else(|| "en-US".into());
         self.api_get_once(&format!("frame:{sku}"), format!("/collectibles-products/{sku}?locale={locale}"));

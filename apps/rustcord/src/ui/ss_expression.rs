@@ -237,6 +237,37 @@ fn sound_kind(b: &[u8]) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// A new sticker from a file, as Discord takes it: its fields and the file.
+#[allow(clippy::type_complexity)]
+pub(crate) fn sticker_upload(path: &Path, name: &str, emoji: &str, description: &str) -> Result<(Vec<(String, String)>, (String, Vec<u8>, String)), String> {
+    let form = StickerForm { name: name.into(), emoji: emoji.into(), description: description.into() };
+    let tags = form.tags().filter(|_| form.valid()).ok_or("a sticker has a name of 2 to 30 characters, one of the ordinary emojis, and if it has a description, one of 2 to 100 characters.")?;
+    let f = Upload::read(path, STICKER_MAX_BYTES, sticker_kind, "Stickers must be PNG, APNG or GIF files.")?;
+    Ok((form.fields(tags), (f.name, f.bytes.to_vec(), f.mime.to_string())))
+}
+
+/// A new soundboard sound from a file, as Discord takes it.
+pub(crate) fn sound_upload(path: &Path, name: &str) -> Result<serde_json::Map<String, Value>, String> {
+    let form = SoundForm { name: name.into(), ..Default::default() };
+    if !form.valid(&[]) {
+        return Err("a sound has a name of 2 to 32 characters.".into());
+    }
+    let f = read_sound(path)?;
+    let mut body = form.body(&[]);
+    body.insert("sound".into(), json!(format!("data:{};base64,{}", f.mime, super::base64(&f.bytes))));
+    Ok(body)
+}
+
+fn read_sound(path: &Path) -> Result<Upload, String> {
+    let f = Upload::read(path, SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.")?;
+    // Only when the file's headers tell; otherwise Discord's answer will.
+    let hint = if f.mime == "audio/ogg" { "ogg" } else { "mp3" };
+    if sound_length(&f.bytes, hint).is_some_and(|d| d.as_secs_f32() > SOUND_MAX_SECS) {
+        return Err(tr("Sounds can be up to 5.2 seconds long.").into());
+    }
+    Ok(f)
+}
+
 /// How long a sound plays, when its headers say (no decoding).
 fn sound_length(bytes: &Arc<[u8]>, hint: &str) -> Option<std::time::Duration> {
     use rodio::Source;
@@ -464,6 +495,11 @@ impl StickerForm {
         }
     }
 
+    /// All Discord takes but the picture.
+    fn fields(&self, tags: String) -> Vec<(String, String)> {
+        vec![("name".into(), self.name.trim().into()), ("tags".into(), tags), ("description".into(), self.description.trim().into())]
+    }
+
     fn valid(&self) -> bool {
         length_ok(&self.name, 2, 30) && self.tags().is_some() && (self.description.trim().is_empty() || length_ok(&self.description, 2, 100))
     }
@@ -593,11 +629,7 @@ impl RustCord {
                 match out {
                     Some(true) => {
                         let (Some(f), Some(tags)) = (file, form.tags()) else { return };
-                        let fields = vec![
-                            ("name".to_string(), form.name.trim().to_string()),
-                            ("tags".to_string(), tags),
-                            ("description".to_string(), form.description.trim().to_string()),
-                        ];
+                        let fields = form.fields(tags);
                         calls.start(acts, StickerCall::Upload(g), move |app, tag| {
                             app.api_upload(tag, format!("/guilds/{g}/stickers"), fields, (f.name, f.bytes.to_vec(), f.mime.to_string()))
                         });
@@ -911,8 +943,9 @@ impl RustCord {
                 ui.painter().rect_filled(row.shrink2(vec2(0.0, 2.0)), 6.0, overlay(0.06));
             }
             let volume = v.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32;
-            if round_button(ui, t, pos2(row.left() + 18.0, row.center().y), egui::Id::new(("ss_sound_play", id.0)), icon::PLAY, 16.0)
-                .on_hover_text(tr("Preview"))
+            let (glyph, tip) = if self.sound_preview() == Some(id) { (icon::PAUSE, "Stop") } else { (icon::PLAY, "Preview") };
+            if round_button(ui, t, pos2(row.left() + 18.0, row.center().y), egui::Id::new(("ss_sound_play", id.0)), glyph, 16.0)
+                .on_hover_text(tr(tip))
                 .clicked()
             {
                 acts.push(Act::Run(Box::new(move |app: &mut RustCord| app.play_sound(id, volume))));
@@ -1046,15 +1079,10 @@ fn pick_sound(app: &mut RustCord, g: Id) {
     let Some(path) = crate::file_dialog::new().set_title(tr("Upload Sound")).add_filter(tr("Sounds"), &["mp3", "ogg"]).pick_file() else {
         return;
     };
-    let f = match Upload::read(&path, SOUND_MAX_BYTES, sound_kind, "Sounds must be MP3 or OGG files.") {
+    let f = match read_sound(&path) {
         Ok(f) => f,
         Err(e) => return app.toast(e, true),
     };
-    // Only when the file's headers tell; otherwise Discord's answer will.
-    let hint = if f.mime == "audio/ogg" { "ogg" } else { "mp3" };
-    if sound_length(&f.bytes, hint).is_some_and(|d| d.as_secs_f32() > SOUND_MAX_SECS) {
-        return app.toast(tr("Sounds can be up to 5.2 seconds long."), true);
-    }
     let name = f.suggested_name(32);
     with_state::<SoundsUi>(app, sounds_id(g), |s| {
         if let Some(SoundDialog::Upload(form)) = s.dialog.as_mut().filter(|_| !name.is_empty()) {

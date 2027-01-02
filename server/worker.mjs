@@ -1,7 +1,7 @@
 // Cloudflare Worker entry: the registry with its rows in a D1 database
 // (binding `DB`, table from schema.sql). See README.md for deploying it.
 
-import { handle } from "./registry.mjs";
+import { handle, networkOf } from "./registry.mjs";
 
 function d1Store(db) {
   return {
@@ -28,10 +28,35 @@ function d1Store(db) {
   };
 }
 
+/**
+ * How much one network may ask for, counted by Cloudflare for a minute and
+ * never stored (the `ratelimits` of wrangler.toml; without them nothing is
+ * counted). If the counting fails, the request is let through.
+ */
+function limitsOf(request, env) {
+  const address = request.headers.get("cf-connecting-ip");
+  const network = address && networkOf(address);
+  const within = async (limiter, key) => {
+    if (!limiter || !key) return true;
+    try {
+      return (await limiter.limit({ key })).success;
+    } catch (e) {
+      console.error(e);
+      return true;
+    }
+  };
+  return {
+    request: () => within(env.REQUESTS, network),
+    newRow: async () => (await within(env.NEW_ROWS, network)) && (await within(env.NEW_ROWS_ALL, "all")),
+  };
+}
+
 export default {
   async fetch(request, env) {
     try {
-      return await handle(request, d1Store(env.DB));
+      // (A Pages project that only keeps an older address alive: pages/wrangler.example.toml.)
+      if (env.REGISTRY) return await env.REGISTRY.fetch(request);
+      return await handle(request, d1Store(env.DB), undefined, limitsOf(request, env));
     } catch (e) {
       console.error(e);
       return new Response(JSON.stringify({ error: "server error" }), { status: 500, headers: { "content-type": "application/json" } });

@@ -116,7 +116,7 @@ fn dir() -> Option<PathBuf> {
 
 /// The file behind [`Background::source`]; None for any other wallpaper.
 pub fn file_of(source: &str) -> Option<PathBuf> {
-    let name = source.strip_prefix(SCHEME).filter(|n| !n.is_empty() && !n.contains(['/', '\\', ':']))?;
+    let name = source.strip_prefix(SCHEME).filter(|name| crate::paths::is_name(name))?;
     Some(dir()?.join(name))
 }
 

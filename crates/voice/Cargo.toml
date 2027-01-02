@@ -45,6 +45,8 @@ sonora = "=0.3.0"
 # the encoder fallback when Media Foundation has no hardware H.264 encoder. Built from the
 # bundled Cisco sources.
 openh264 = { version = "=0.9.8", default-features = false, features = ["source"] }
+# Go Live: pure-Rust VP8 decoder (RFC 6386) for streams sent as VP8 (e.g. Linux clients).
+vp8-decoder = "=0.1.3"
 # (Its own, for the option that changes a running encoder's bitrate.)
 openh264-sys2 = { version = "=0.9.8", default-features = false, features = ["source"] }
 # Go Live: decoded pictures are converted to RGBA in parallel row bands. Already in the
@@ -135,7 +137,7 @@ cpal = { version = "=0.18.2", default-features = false, features = ["pulseaudio"
 # (D-Bus; zbus is already in the graph through the tray and the file dialogs), GStreamer
 # captures it from PipeWire, scales it and encodes it (NVENC, VA-API, or OpenH264 above).
 # GStreamer's libraries are already loaded by WebKitGTK; these are their bindings.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 gstreamer = "=0.25.3"
 gstreamer-app = "=0.25.2"
 gstreamer-video = "=0.25.3"

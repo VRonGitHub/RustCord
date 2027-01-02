@@ -166,11 +166,13 @@ fn banner(ui: &mut Ui, version: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), BANNER_H), Sense::hover());
     let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
     p.rect_filled(r, 8.0, Color32::BLACK);
-    // Two rings, running off the corners (clear of a beta's longer version).
+    // Two rings, running off the corners.
     for (at, radius) in [(r.left_bottom() + vec2(10.0, 6.0), 64.0), (r.right_top() + vec2(-4.0, -4.0), 84.0)] {
         p.circle_stroke(at, radius, egui::Stroke::new(24.0_f32, ORANGE));
     }
-    let text = p.layout_no_wrap(spoken(version), bold_font(36.0), Color32::WHITE);
+    // (A beta's longer version has to stay clear of them.)
+    let size = if version.contains("-beta.") { 32.0 } else { 36.0 };
+    let text = p.layout_no_wrap(spoken(version), bold_font(size), Color32::WHITE);
     let icon = 64.0;
     let left = r.center().x - (icon + 16.0 + text.size().x) / 2.0;
     egui::Image::new(super::badges::rustcord_icon()).rounding(14.0).paint_at(ui, Rect::from_min_size(pos2(left, r.center().y - icon / 2.0), vec2(icon, icon)));

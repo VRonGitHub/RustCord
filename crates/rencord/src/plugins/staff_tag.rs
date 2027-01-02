@@ -1,4 +1,4 @@
-//! StaffTag, after the BetterDiscord plugin by DevilBro: a crown beside the
+//! StaffTag, after the BetterDiscord plugin by DevilBro: a mark beside the
 //! names of the people who run a server. RustCord draws it; who gets which
 //! is decided here.
 
@@ -14,7 +14,7 @@ impl Plugin for StaffTag {
         PluginMeta {
             id: ID,
             name: "StaffTag",
-            description: "Shows a crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in chat, the member list, voice channels and profiles.",
+            description: "Marks the people who run a server: a crown beside its owner, and a shield beside administrators and moderators. Whoever started the thread you're in gets a thread. Shown in chat, the member list, voice channels and profiles, never beside bots.",
             authors: &["RustCord", "EpicSkydex"],
             vencord_equivalent: None,
             default_enabled: false,
@@ -60,6 +60,11 @@ impl Staff {
         }
     }
 
+    /// The crown stands for owning the place, and for nothing less.
+    pub fn is_owner(self) -> bool {
+        matches!(self, Self::ServerOwner | Self::GroupOwner)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::ServerOwner => "Server Owner",
@@ -82,5 +87,11 @@ mod tests {
         assert_eq!(Staff::of_permissions(permissions::VIEW_CHANNEL | permissions::SEND_MESSAGES), None);
         assert_eq!(Staff::of_permissions(permissions::MANAGE_THREADS), Some(Staff::Moderator));
         assert_eq!(Staff::of_permissions(permissions::MANAGE_ROLES | permissions::ADMINISTRATOR), Some(Staff::Administrator));
+    }
+
+    #[test]
+    fn only_owners_wear_the_crown() {
+        assert!(Staff::ServerOwner.is_owner() && Staff::GroupOwner.is_owner());
+        assert!(![Staff::ThreadOwner, Staff::Administrator, Staff::Moderator].into_iter().any(Staff::is_owner));
     }
 }

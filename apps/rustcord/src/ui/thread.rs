@@ -429,7 +429,7 @@ impl RustCord {
             return;
         }
         for p in d["presences"].as_array().into_iter().flatten() {
-            self.store.presence_update(p);
+            self.store.presence_update(Some(r.guild), p);
         }
         r.users.clear();
         r.removed.clear();

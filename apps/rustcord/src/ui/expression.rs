@@ -976,7 +976,13 @@ fn gif_list(id: impl std::hash::Hash, from_top: bool) -> egui::ScrollArea {
     if from_top { area.vertical_scroll_offset(0.0) } else { area }
 }
 
-/// Two-column masonry of GIFs. With Discord's "Play GIFs when Discord is
+/// How many columns of GIFs fit into `width`: one for every 200 px, as on
+/// Discord, two at least and `most` at most.
+fn gif_columns(width: f32, most: usize) -> usize {
+    ((width / 200.0) as usize).clamp(2, most)
+}
+
+/// Masonry of GIFs. With Discord's "Play GIFs when Discord is
 /// focused" every tile in view plays, as in Discord; otherwise (or in High
 /// Performance Mode) tiles show a still and the hovered one plays once the
 /// pointer rests on it. The hovered tile gets a star (favourite) when `favs`
@@ -986,9 +992,10 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, from_top: bool, tiles: &[Tile], m
     let autoplay = super::gif_plays_now(false);
     gif_list(("gif_grid", salt), from_top).show(ui, |ui| {
         let gap = 6.0;
-        let col_w = ((ui.available_width() - gap) / 2.0).floor();
+        let columns = gif_columns(ui.available_width(), 8);
+        let col_w = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
         let origin = ui.cursor().min;
-        let mut heights = [0.0_f32; 2];
+        let mut heights = vec![0.0_f32; columns];
         // (Tile under the pointer, since when.) Scrolling restarts the wait.
         let rest_id = ui.id().with("gif_rest");
         let now = ui.input(|i| i.time);
@@ -996,7 +1003,8 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, from_top: bool, tiles: &[Tile], m
         let mut rest: (usize, f64) = ui.data(|d| d.get_temp(rest_id)).unwrap_or((usize::MAX, now));
         let mut any_hot = false;
         for (i, tile) in tiles.iter().enumerate() {
-            let col = if heights[0] <= heights[1] { 0 } else { 1 };
+            // (The shortest column so far, the first of equal ones.)
+            let col = (1..columns).fold(0, |best, c| if heights[c] < heights[best] { c } else { best });
             let h = if tile.w > 0.0 && tile.h > 0.0 { col_w * tile.h / tile.w } else { col_w }.clamp(60.0, 320.0);
             let rect = Rect::from_min_size(origin + vec2(col as f32 * (col_w + gap), heights[col]), vec2(col_w, h));
             heights[col] += h + gap;
@@ -1046,7 +1054,7 @@ fn masonry(ui: &mut Ui, t: &Theme, salt: &str, from_top: bool, tiles: &[Tile], m
             rest.0 = usize::MAX;
         }
         ui.data_mut(|d| d.insert_temp(rest_id, rest));
-        ui.allocate_space(vec2(ui.available_width(), heights[0].max(heights[1])));
+        ui.allocate_space(vec2(ui.available_width(), heights.into_iter().fold(0.0, f32::max)));
     });
 }
 
@@ -1062,13 +1070,14 @@ fn paint_trending(p: &egui::Painter, c: Pos2, color: Color32) {
 fn gif_home(ui: &mut Ui, t: &Theme, from_top: bool, fav_bg: Option<(String, String)>, trending_bg: Option<(String, String)>, cats: &[(String, String)], action: &mut Option<GifAction>, played: &mut Vec<String>) {
     gif_list("gif_home", from_top).show(ui, |ui| {
         let gap = 8.0;
-        let w = ((ui.available_width() - gap) / 2.0).floor();
+        let columns = gif_columns(ui.available_width(), 6);
+        let w = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
         let th = 110.0;
         let origin = ui.cursor().min;
         let count = 2 + cats.len();
         let scrolling = ui.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO || i.raw_scroll_delta != egui::Vec2::ZERO);
         for i in 0..count {
-            let rect = Rect::from_min_size(origin + vec2((i % 2) as f32 * (w + gap), (i / 2) as f32 * (th + gap)), vec2(w, th));
+            let rect = Rect::from_min_size(origin + vec2((i % columns) as f32 * (w + gap), (i / columns) as f32 * (th + gap)), vec2(w, th));
             if !ui.is_rect_visible(rect) {
                 continue;
             }
@@ -1115,7 +1124,7 @@ fn gif_home(ui: &mut Ui, t: &Theme, from_top: bool, fav_bg: Option<(String, Stri
                 });
             }
         }
-        ui.allocate_space(vec2(ui.available_width(), count.div_ceil(2) as f32 * (th + gap)));
+        ui.allocate_space(vec2(ui.available_width(), count.div_ceil(columns) as f32 * (th + gap)));
     });
 }
 

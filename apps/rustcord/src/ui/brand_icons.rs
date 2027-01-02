@@ -8,23 +8,25 @@ use eframe::egui::{self, load::Bytes};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-/// (Discord connection type, SVG, brand colour; black logos are white on
-/// the dark theme, as in Discord).
+/// The colour of a black logo on a dark theme, as in Discord.
+const WHITE: u32 = 0xFFFFFF;
+
+/// (Discord connection type, SVG, brand colour).
 const ICONS: &[(&str, &[u8], u32)] = &[
-    ("roblox", include_bytes!("../../assets/connections/roblox.svg"), 0xFFFFFF),
+    ("roblox", include_bytes!("../../assets/connections/roblox.svg"), WHITE),
     ("spotify", include_bytes!("../../assets/connections/spotify.svg"), 0x1DB954),
-    ("steam", include_bytes!("../../assets/connections/steam.svg"), 0xFFFFFF),
+    ("steam", include_bytes!("../../assets/connections/steam.svg"), WHITE),
     ("twitch", include_bytes!("../../assets/connections/twitch.svg"), 0x9146FF),
-    ("twitter", include_bytes!("../../assets/connections/x.svg"), 0xFFFFFF),
-    ("x", include_bytes!("../../assets/connections/x.svg"), 0xFFFFFF),
+    ("twitter", include_bytes!("../../assets/connections/x.svg"), WHITE),
+    ("x", include_bytes!("../../assets/connections/x.svg"), WHITE),
     ("youtube", include_bytes!("../../assets/connections/youtube.svg"), 0xFF0000),
-    ("github", include_bytes!("../../assets/connections/github.svg"), 0xFFFFFF),
+    ("github", include_bytes!("../../assets/connections/github.svg"), WHITE),
     ("reddit", include_bytes!("../../assets/connections/reddit.svg"), 0xFF4500),
-    ("tiktok", include_bytes!("../../assets/connections/tiktok.svg"), 0xFFFFFF),
+    ("tiktok", include_bytes!("../../assets/connections/tiktok.svg"), WHITE),
     ("instagram", include_bytes!("../../assets/connections/instagram.svg"), 0xE4405F),
     ("battlenet", include_bytes!("../../assets/connections/battledotnet.svg"), 0x148EFF),
     ("playstation", include_bytes!("../../assets/connections/playstation.svg"), 0x0070D1),
-    ("epicgames", include_bytes!("../../assets/connections/epicgames.svg"), 0xFFFFFF),
+    ("epicgames", include_bytes!("../../assets/connections/epicgames.svg"), WHITE),
     ("riotgames", include_bytes!("../../assets/connections/riotgames.svg"), 0xEB0029),
     ("leagueoflegends", include_bytes!("../../assets/connections/leagueoflegends.svg"), 0xC28F2C),
     ("bluesky", include_bytes!("../../assets/connections/bluesky.svg"), 0x0285FF),
@@ -50,11 +52,14 @@ fn coloured(key: &str, svg: &[u8], rgb: u32) -> Arc<[u8]> {
     bytes
 }
 
-/// The logo for a connection type, in its brand colour.
-pub fn connection(kind: &str) -> Option<egui::ImageSource<'static>> {
+/// The logo for a connection type, in its brand colour. `light`: on a light
+/// theme. (Steam's stays white there, its blue makes the rest of it.)
+pub fn connection(kind: &str, light: bool) -> Option<egui::ImageSource<'static>> {
     let (_, svg, rgb) = ICONS.iter().find(|(k, _, _)| *k == kind)?;
-    let bytes = coloured(kind, svg, *rgb);
-    Some(egui::ImageSource::Bytes { uri: format!("bytes://conn-{kind}.svg").into(), bytes: Bytes::Shared(bytes) })
+    let black = light && *rgb == WHITE && kind != "steam";
+    let key = if black { format!("{kind}-black") } else { kind.to_string() };
+    let bytes = coloured(&key, svg, if black { 0 } else { *rgb });
+    Some(egui::ImageSource::Bytes { uri: format!("bytes://conn-{key}.svg").into(), bytes: Bytes::Shared(bytes) })
 }
 
 /// Discord's own logos for a profile's Connections (each platform's
@@ -282,6 +287,20 @@ mod tests {
         let steam = serde_json::json!({ "created_at": "2020-04-26T00:00:00", "game_count": "1", "item_count_dota2": "1200" });
         assert_eq!(metadata_lines(Some(&steam)), vec!["Member since Apr 26, 2020".to_string(), "1 Game   1,200 Dota 2 Items".to_string()]);
         assert!(metadata_lines(None).is_empty());
+    }
+
+    #[test]
+    fn white_logos_are_black_on_a_light_theme() {
+        let fill = |kind: &str, light| match connection(kind, light) {
+            Some(egui::ImageSource::Bytes { bytes, .. }) => {
+                let svg = String::from_utf8(bytes.to_vec()).unwrap();
+                svg.split("fill=\"").nth(1).unwrap()[..7].to_string()
+            }
+            _ => panic!("no logo for {kind}"),
+        };
+        assert_eq!([fill("roblox", false), fill("roblox", true)], ["#FFFFFF", "#000000"]);
+        assert_eq!([fill("spotify", false), fill("spotify", true)], ["#1DB954", "#1DB954"]);
+        assert_eq!(fill("steam", true), "#FFFFFF");
     }
 
     #[test]

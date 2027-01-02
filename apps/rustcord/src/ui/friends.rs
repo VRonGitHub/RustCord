@@ -11,12 +11,6 @@ use eframe::egui::{
     RichText, Rounding, Sense, SidePanel, Stroke, TopBottomPanel, Ui,
 };
 
-/// Discord's ChatIcon, filled: a round speech bubble, its bottom-left corner square.
-fn paint_chat_bubble(p: &egui::Painter, bubble: Rect, color: Color32) {
-    let r = bubble.height() / 2.0;
-    p.rect_filled(bubble, egui::Rounding { nw: r, ne: r, sw: r * 0.22, se: r }, color);
-}
-
 /// Discord's "Active Now" column: 30% of the page, 360 to 420 px (its
 /// stylesheet, read 2026-12-28); the list beside it gets what is left.
 fn active_now_width(page: f32) -> f32 {
@@ -154,8 +148,6 @@ fn round_button(ui: &mut Ui, t: &Theme, center: egui::Pos2, id: egui::Id, glyph:
         _ => t.interactive_normal,
     };
     match glyph {
-        // Discord's Message button is its filled bubble (17 × 16), not the font's outline.
-        Some(g) if g == icon::MESSAGE => paint_chat_bubble(ui.painter(), Rect::from_center_size(center + vec2(0.0, 0.5), vec2(17.0, 16.0)), color),
         Some(g) => {
             ui.painter().text(center, Align2::CENTER_CENTER, g, icon_font(20.0), color);
         }
@@ -1120,7 +1112,7 @@ impl RustCord {
         let name = self.friend_name(g.user);
         let av = Rect::from_min_size(header.min + vec2(15.0, 18.0), vec2(32.0, 32.0));
         paint_avatar(ui, av, Some(user.avatar_or_default(64)), &name);
-        if let Some(deco) = user.decoration_url() {
+        if let Some(deco) = super::decoration_uri(&user, false) {
             egui::Image::new(deco).paint_at(ui, av.expand(3.2));
         }
         // Game icon in the header's corner.
@@ -1436,7 +1428,7 @@ impl RustCord {
                 for c in &reqs {
                     let user = c.recipients.first().cloned().unwrap_or_default();
                     let name = crate::streamer::name(&user).into_owned();
-                    let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty());
+                    let preview = self.request_previews.get(&c.id).map(|m| m.content.clone()).filter(|s| !s.is_empty() && !self.chat_covered(c.id));
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     let hovered = eframe::pointer_over(ui, rect);

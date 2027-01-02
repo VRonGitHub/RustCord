@@ -59,6 +59,9 @@ bytemuck = { version = "1", features = ["extern_crate_alloc"] }
 lz4_flex = { version = "0.11", default-features = false, features = ["safe-encode", "safe-decode"] }
 rfd = "0.15"
 url = "2"
+# Starts the browser (ui/leaving.rs, the only place that does), as egui's own
+# links would. "hardened": web addresses only, whatever it is given.
+webbrowser = { version = "1.2", features = ["hardened"] }
 wry = "=0.57.0"
 rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
 serde = "1"
@@ -107,13 +110,13 @@ ksni = { version = "0.3", features = ["blocking"] }
 # from the Settings portal (src/tray.rs), and desktop notifications
 # (org.freedesktop.Notifications) on the network thread's runtime, through the
 # zbus ksni already brings.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio", "blocking-api"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio", "blocking-api"] }
 # Session input outside RustCord, including native Wayland apps under XWayland.
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # (and the game overlay's windows, src/overlay/x11.rs: shape for clicks going
 # through, randr for the monitors)
-x11rb = { version = "0.13", features = ["screensaver", "shape", "randr"] }
+x11rb = { version = "0.13", features = ["screensaver", "shape", "randr", "xinput"] }
 # What a key types, for the game overlay's message box (at the version the
 # Linux build already has, through winit's Wayland support).
 xkeysym = "0.2"
@@ -149,7 +152,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 # The game overlay (src/overlay/mac.rs): its pictures, AppKit's notices and
 # the main thread's queue, at the versions the macOS build already has.
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFString"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGDataProvider", "CGImage", "CGEvent", "CGEventTypes", "CGEventSource", "CGRemoteOperation"] }
 # macOS' own text reader, for the words in a picture (src/picture_text.rs).
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes", "objc2-core-foundation"] }
 block2 = "0.6.2"
@@ -159,6 +162,8 @@ dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "o
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Registry",
     # Sealing the on-disk caches (DPAPI, see src/cache.rs).
     "Win32_Security", "Win32_Security_Cryptography",
+    # Who may open the pipe AI apps talk to RustCord through (src/mcp/pipe.rs).
+    "Win32_Security_Authorization",
     # Clips' frames in memory of their own (src/video.rs).
     "Win32_System_Memory",
     # Where the window's picture is drawn (src/window_frame.rs).

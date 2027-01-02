@@ -344,6 +344,24 @@ pub fn by_any_name(name: &str) -> Option<&'static str> {
     map.get(name).copied()
 }
 
+/// The emoji a name between colons stands for in a message somebody sent, as
+/// Discord's clients read it: ":basketball:", ":wave_tone3:",
+/// ":wave::skin-tone-3:", ":regional_indicator_a:" (`name` is without the
+/// outer colons). [`by_any_name`], for what you type, knows more of them.
+pub fn named(name: &str) -> Option<std::borrow::Cow<'static, str>> {
+    use crate::emoji_names::NAMES;
+    let plain = |name: &str| NAMES.binary_search_by(|(known, _)| (*known).cmp(name)).ok().map(|i| NAMES[i].1);
+    if let Some(emoji) = plain(name) {
+        return Some(emoji.into());
+    }
+    if let Some(letter) = name.strip_prefix("regional_indicator_") {
+        let [letter @ b'a'..=b'z'] = letter.as_bytes() else { return None };
+        return char::from_u32(0x1F1E6 + u32::from(letter - b'a')).map(|c| c.to_string().into());
+    }
+    let (name, tone) = name.split_once("::skin-tone-").or_else(|| name.rsplit_once("_tone"))?;
+    toned(plain(name)?, tone.parse().ok()?).map(Into::into)
+}
+
 // ---- skin tones ---------------------------------------------------------------
 
 /// The skin tone the emoji picker is set to: 0 none (yellow), 1 light … 5
@@ -670,6 +688,33 @@ mod tests {
         let spaced = Search::new("cat ").unwrap();
         assert!(spaced.matches("cat"));
         assert_eq!(spaced.score("cat", None), 1.0);
+    }
+
+    #[test]
+    fn names_in_messages_are_the_ones_discord_knows() {
+        let names = &crate::emoji_names::NAMES;
+        assert!(names.windows(2).all(|w| w[0].0 < w[1].0), "sorted, for the search");
+        let whole = |emoji: &str| {
+            let chars: Vec<char> = emoji.chars().collect();
+            emoji_len(&chars, 0) == Some(chars.len())
+        };
+        let others: Vec<_> = names.iter().filter(|(_, emoji)| !whole(emoji)).collect();
+        assert!(others.is_empty(), "{others:?}");
+        for (name, emoji) in [
+            ("basketball", "🏀"),
+            ("goal", "🥅"),
+            ("+1", "👍"),
+            ("wave::skin-tone-3", "👋🏽"),
+            ("wave_tone1", "👋🏻"),
+            ("regional_indicator_b", "🇧"),
+            ("flag_de", "🇩🇪"),
+        ] {
+            assert_eq!(named(name).map(|e| e.replace('\u{FE0F}', "")).as_deref(), Some(emoji), "{name}");
+        }
+        // (RustCord knows ":de:" when you type it; Discord's clients show it as text.)
+        for name in ["de", "30", "", "Goal", "goal_tone3", "wave::skin-tone-9", "wave_tone", "regional_indicator_", "regional_indicator_ab", "regional_indicator_é"] {
+            assert_eq!(named(name), None, "{name}");
+        }
     }
 
     #[test]

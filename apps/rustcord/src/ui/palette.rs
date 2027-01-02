@@ -123,14 +123,14 @@ impl RustCord {
             add(label, keys, glyph(act), Cmd::Run(act));
         }
         let home = || tr("Direct Messages").to_string();
-        add("New Message", home(), icon::MESSAGE, Cmd::NewMessage);
+        add("New Message", home(), icon::CHAT, Cmd::NewMessage);
         add("Friends", home(), icon::FRIENDS, Cmd::Friends(FriendsTab::Online));
         add("Add Friend", tr("Friends").to_string(), icon::USER_PLUS, Cmd::Friends(FriendsTab::AddFriend));
         add("Message Requests", home(), icon::MAIL, Cmd::Requests);
         add("Shop", home(), icon::SHOP, Cmd::Store(StorePage::Shop));
         add("Quests", home(), icon::BOLT, Cmd::Store(StorePage::Quests));
         if self.rencord.enabled("MessageLogger").is_some() {
-            add("Message Log", "MessageLogger".into(), icon::MESSAGE, Cmd::MessageLog);
+            add("Message Log", "MessageLogger".into(), icon::CHAT, Cmd::MessageLog);
         }
         for (name, base) in [("Dark", "dark"), ("Ash", "ash"), ("Onyx", "onyx"), ("Light", "light")] {
             if self.rencord.theme.base != base {
@@ -163,8 +163,8 @@ impl RustCord {
                 add(name, tr(page).to_string(), icon, Cmd::Setting(tab, i, name));
             }
             for e in self.rencord.entries() {
-                let label = if e.enabled { trf("Turn off {name}", &[("name", &e.meta.name)]) } else { trf("Turn on {name}", &[("name", &e.meta.name)]) };
-                all.push(Entry { label, sub: tr("Rencord Plugins").to_string(), glyph: icon::PLUGIN, cmd: Cmd::Plugin(e.meta.id, !e.enabled), english: e.meta.name });
+                let label = if e.enabled { trf("Turn off {name}", &[("name", &e.title)]) } else { trf("Turn on {name}", &[("name", &e.title)]) };
+                all.push(Entry { label, sub: tr("Rencord Plugins").to_string(), glyph: super::plugin_icons::of(e), cmd: Cmd::Plugin(e.meta.id, !e.enabled), english: e.meta.name });
             }
         }
         all.extend(layouts);
@@ -239,7 +239,7 @@ impl RustCord {
             Cmd::Plugin(id, on) => {
                 if let Some(i) = self.rencord.entries().iter().position(|e| e.meta.id == id) {
                     self.switch_plugin(i, on);
-                    let name = self.rencord.entries()[i].meta.name;
+                    let name = self.rencord.entries()[i].title.clone();
                     self.toast_success(if on { trf("{name} is on.", &[("name", &name)]) } else { trf("{name} is off.", &[("name", &name)]) });
                 }
             }

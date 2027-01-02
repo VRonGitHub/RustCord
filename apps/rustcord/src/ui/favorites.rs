@@ -279,6 +279,7 @@ impl RustCord {
                     let glyph = if private { " " } else { super::channel_icon(c.kind) };
                     let (resp, ..) = super::sidebar::channel_row(ui, t, selected, unread, muted, mentions, glyph, &name, super::sidebar::RowRight::default());
                     let r = resp.rect;
+                    crate::mcp::arrow::drawn(ui, crate::mcp::arrow::Place::Channel(id), r);
                     if private {
                         // A DM's picture where a channel's icon goes.
                         let av = Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(20.0, 20.0));

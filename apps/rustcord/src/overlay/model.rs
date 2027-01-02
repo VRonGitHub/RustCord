@@ -3,7 +3,7 @@
 //! changed) and read by the overlay's own thread.
 
 use crate::voice_call::{OverlayLayout, OverlayNames};
-use discord::model::Id;
+use discord::model::{Id, ReactionEmoji};
 use std::time::Instant;
 
 /// A picture the overlay draws (an avatar or a server icon): a hash of its
@@ -86,11 +86,51 @@ pub struct Chat {
     pub placeholder: String,
     /// You may write in it.
     pub can_send: bool,
+    /// What you react with most, as the chat's own message buttons offer it;
+    /// empty where you may not react.
+    pub quick: Vec<Emoji>,
+    /// Who the "@name" being typed could be ([`Action::Names`]), and the
+    /// letters they were looked up for.
+    pub people: Vec<Person>,
+    pub people_for: String,
     /// Oldest first; the newest ones only.
     pub messages: Vec<Line>,
+    /// They go up to the channel's newest one (not after a jump far back in
+    /// RustCord's window, nor while they load).
+    pub newest: bool,
+    /// Hidden while you stream (see `crate::ui::chat_cover`): without its messages.
+    pub covered: bool,
     /// Channels opened in the overlay chat before (Discord's "Recent
     /// overlay chats"), newest first: (channel, name).
     pub recent: Vec<(Id, String)>,
+}
+
+impl Chat {
+    /// Whether this message was deleted, rather than being further up than
+    /// what is listed: a reply to it can't go out any more.
+    pub fn deleted(&self, msg: Id) -> bool {
+        match (self.messages.first(), self.messages.last()) {
+            (Some(first), Some(last)) => msg >= first.id && (self.newest || msg <= last.id) && self.messages.iter().all(|m| m.id != msg),
+            _ => false,
+        }
+    }
+}
+
+/// An emoji to react with, and its picture.
+#[derive(Clone, Default)]
+pub struct Emoji {
+    pub emoji: ReactionEmoji,
+    pub picture: ImageKey,
+}
+
+/// Somebody (or a role, or everyone) to mention.
+#[derive(Clone, Default)]
+pub struct Person {
+    pub name: String,
+    /// What goes into the message box after the "@".
+    pub tag: String,
+    /// The person, and their picture. `None`: a role, or everyone.
+    pub user: Option<(Id, ImageKey)>,
 }
 
 /// The channels to pick one from for the overlay chat.
@@ -121,6 +161,17 @@ pub struct Line {
     pub text: String,
     /// Under the message before it, from the same author soon after.
     pub grouped: bool,
+    /// The message it answers: whose, and what it says.
+    pub answers: Option<(String, String)>,
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Clone, Default)]
+pub struct Reaction {
+    pub with: Emoji,
+    pub count: u32,
+    /// Yours is among them.
+    pub mine: bool,
 }
 
 /// An overlay notification.
@@ -151,16 +202,28 @@ pub enum Action {
     Disconnect,
     /// Watch this member's stream (in RustCord's window).
     Watch(Id),
-    /// Send a message typed in the overlay chat.
+    /// Send a message typed in the overlay chat (`answers`: the message it replies to).
     Send {
         channel: Id,
         text: String,
+        answers: Option<Id>,
     },
+    /// React to a message, or take your reaction back.
+    React {
+        channel: Id,
+        msg: Id,
+        emoji: ReactionEmoji,
+    },
+    /// "@" and this was typed in the message box: who could it be? `None`: no
+    /// name is being typed any more.
+    Names(Option<String>),
     /// Write in this channel from RustCord's window (when the overlay
     /// couldn't take the keyboard).
     Reply(Id),
     /// Open this channel in the overlay chat.
     OpenChat(Id),
+    /// "Show" in a chat that is hidden while you stream.
+    Uncover(Id),
     CloseChat,
     /// Pick a channel for the overlay chat from this server (`Some(None)`:
     /// from your direct messages), or don't after all (`None`).

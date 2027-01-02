@@ -1,14 +1,14 @@
-//! Server Settings → Roles: moving roles, a role's menu, its "Manage
-//! Members" tab and "View Server As Role".
+//! Server Settings → Roles: moving roles, a role's menu and its "Manage
+//! Members" tab.
 
-use super::{bold_font, btn, input, Act, Btn, Modal, RoleRow, Ss, Theme, ROLE_ROW, TAB_DISPLAY, TAB_MEMBERS};
+use super::{bold_font, btn, input, vid, Act, Btn, Modal, RoleRow, Ss, Theme, ROLE_ROW, TAB_DISPLAY, TAB_MEMBERS};
 use crate::app::RustCord;
 use crate::backend::Command;
 use crate::i18n::{tr, trf};
 use crate::style::{icon, icon_font, overlay};
 use crate::ui::guild_menu::{draw_menu, item, sub_path_id, Row};
 use discord::model::{permissions::MANAGE_ROLES, Id};
-use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Frame, Pos2, Rect, Response, Sense, Stroke, TopBottomPanel, Ui};
+use eframe::egui::{self, pos2, vec2, Align2, CursorIcon, FontId, Frame, Margin, Pos2, Rect, Response, Sense, Stroke, Ui};
 use serde_json::Value;
 
 /// Discord adds at most this many members to a role at once.
@@ -30,6 +30,45 @@ pub(super) struct AddMembers {
 
 pub(super) fn tag_role_members(g: Id, role: Id) -> String {
     format!("ss:role-members:{g}:{role}")
+}
+
+/// A role you may change: @everyone, and those under your highest one. That
+/// goes for the ones Discord or an app gives to people too, like Server
+/// Booster: their name, looks and permissions are the server's.
+pub(super) fn can_edit(store: &crate::store::Store, g: Id, r: &RoleRow) -> bool {
+    store.guild_perms(g) & MANAGE_ROLES != 0 && (r.id == g || crate::store::RoleRank::new(r.position, r.id) < store.my_top_role(g))
+}
+
+/// Who gives a role to people where nobody here can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Giver {
+    /// Discord, for boosting the server.
+    Boosts,
+    /// Discord, for connecting an account: a linked role.
+    Connection,
+    /// An app; for a bot's own role, which bot.
+    App(Option<Id>),
+}
+
+impl Giver {
+    pub(super) fn of(role: &Value) -> Option<Self> {
+        if role["managed"] != true {
+            return None;
+        }
+        // (Discord marks the first two with a key that holds nothing.)
+        let tags = &role["tags"];
+        Some(match tags {
+            t if t.get("premium_subscriber").is_some() => Self::Boosts,
+            t if t.get("guild_connections").is_some() => Self::Connection,
+            t => Self::App(vid(t, "bot_id")),
+        })
+    }
+
+    /// Whether a role given by `giver` can be deleted and copied: Discord
+    /// lets you do neither with its booster role and those of apps.
+    pub(super) fn lets_go(giver: Option<Self>) -> bool {
+        matches!(giver, None | Some(Self::Connection))
+    }
 }
 
 /// The new positions after moving the role at `from` to `to` in a list that
@@ -118,6 +157,18 @@ impl RoleOrder {
         ctx.request_repaint();
         None
     }
+}
+
+/// What putting a role at place `to` (from 0, the top of a server's list of
+/// roles) changes: the new positions.
+pub(crate) fn roles_moved(app: &RustCord, guild: Id, role: Id, to: usize) -> Result<Vec<(Id, i64)>, String> {
+    let roles = app.store.guilds.get(&guild).map_or(&[][..], |g| g.guild.roles.as_slice());
+    let order = app.ss_role_order(guild, &super::parse_roles(&serde_json::json!(roles)));
+    let from = order.place(role).filter(|&at| order.movable(at)).ok_or("your user may not move that role.")?;
+    if to < order.first {
+        return Err(format!("the highest place your user can give a role is {}: under their own.", order.first));
+    }
+    Ok(order.moves(from, to))
 }
 
 #[derive(Clone, Copy)]
@@ -227,7 +278,8 @@ impl RustCord {
             item(Some(icon::PEOPLE), tr("Manage Members"), RoleAct::Members),
             item(None, tr("View Server As Role"), RoleAct::ViewAs),
         ];
-        if self.ss_can_edit_role(g, role) {
+        let whole = self.ss_can_edit_role(g, role) && Giver::lets_go(role.giver);
+        if whole {
             menu.push(Row::Item {
                 glyph: Some(icon::COPY), label: tr("Duplicate Role").into(), sub: None,
                 act: RoleAct::Duplicate, danger: false, enabled: !st.busy(|p| matches!(p, super::Pending::CreateRole)),
@@ -249,7 +301,7 @@ impl RustCord {
         }
         menu.push(Row::Sep);
         menu.push(item(None, tr("Copy Role ID"), RoleAct::CopyId));
-        if self.ss_can_edit_role(g, role) {
+        if whole {
             menu.push(Row::Item { glyph: None, label: tr("Delete Role").into(), sub: None, act: RoleAct::Delete, danger: true, enabled: true });
         }
         let mut picked = None;
@@ -273,6 +325,43 @@ impl RustCord {
             Some(RoleAct::Delete) => st.modal = Some(Modal::DeleteRole { id, name: role.name.clone() }),
             None => {}
         }
+    }
+
+    /// Above a role that `giver` gives to people: what can't be done with it,
+    /// in Discord's words. True: the name of the app was clicked, which leads
+    /// to the page with the server's apps.
+    pub(super) fn ss_role_giver(&self, ui: &mut Ui, t: &Theme, giver: Giver) -> bool {
+        let bot = match giver {
+            Giver::App(bot) => bot.and_then(|b| self.store.users.get(&b)).map(|u| u.display_name().to_owned()),
+            _ => None,
+        };
+        let text = tr(match giver {
+            Giver::Boosts => "This role is automatically managed by Discord for Server Boosting. It cannot be manually assigned to members or deleted.",
+            Giver::Connection => "Members are automatically assigned to this role. It cannot be manually assigned to or removed from members.",
+            Giver::App(_) if bot.is_some() => "This role is managed by an integration: {name}. It cannot be manually assigned to members. You can remove the integration to remove this role.",
+            Giver::App(_) => "This role is automatically managed by an integration. It cannot be manually assigned to members or deleted.",
+        });
+        let plain = |text: &str| egui::RichText::new(text).size(14.0).color(t.text_normal);
+        Frame::none()
+            .fill(overlay(0.08))
+            .rounding(8.0)
+            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let Some((name, (before, after))) = bot.zip(text.split_once("{name}")) else {
+                    ui.label(plain(text));
+                    return false;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(plain(before));
+                    let link = ui.add(egui::Label::new(plain(&name).color(t.text_link)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand);
+                    ui.label(plain(after));
+                    link.clicked()
+                })
+                .inner
+            })
+            .inner
     }
 
     /// A member's server nickname or display name, and their username.
@@ -422,36 +511,6 @@ impl RustCord {
             }
         });
     }
-
-    /// "View Server As Role": show the server as someone with only that role.
-    pub(super) fn view_server_as(&mut self, g: Id, role: Id) {
-        self.store.view_as = Some((g, role));
-        let here = self.current_guild == Some(g) && self.current_channel.is_some_and(|c| self.store.can_open_unasked(c) && self.store.channels.get(&c).is_some_and(|ch| ch.guild_id == Some(g)));
-        if !here {
-            self.select_guild(Some(g));
-        }
-    }
-
-    /// The bar over the previewed server, with the way back.
-    pub fn view_as_notice_ui(&mut self, ctx: &egui::Context) {
-        let Some((g, role)) = self.store.view_as.filter(|(g, _)| self.current_guild == Some(*g)) else { return };
-        let name = self.store.role_name(Some(g), role).unwrap_or_else(|| "@everyone".into());
-        let (bg, fg) = self.theme.notice_positive;
-        let hover = self.theme.bg_hover;
-        let mut leave = false;
-        TopBottomPanel::top("view_as_notice").exact_height(36.0).show_separator_line(false).frame(Frame::none().fill(bg)).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(trf("You are currently viewing the server as the role {name}", &[("name", &name)])).color(fg));
-                ui.add_space(10.0);
-                leave = crate::ui::button::notice_button(ui, "Stop Viewing", fg, hover).clicked();
-            });
-        });
-        if leave {
-            self.store.view_as = None;
-            self.open_server_roles(g);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -474,6 +533,47 @@ mod tests {
             "name": "Mods copy", "permissions": "9007199254740993", "color": 23,
             "hoist": true, "mentionable": false, "colors": role["colors"]
         }));
+    }
+
+    #[test]
+    fn a_role_that_discord_or_an_app_gives_stays_but_can_be_changed() {
+        let role = |managed: bool, tags: Value| serde_json::json!({ "id": "42", "name": "Some", "managed": managed, "tags": tags });
+        let giver = |r: Value| Giver::of(&r);
+        let booster = giver(role(true, serde_json::json!({ "premium_subscriber": null })));
+        assert_eq!((booster, Giver::lets_go(booster)), (Some(Giver::Boosts), false));
+        let bots = giver(role(true, serde_json::json!({ "bot_id": "9" })));
+        assert_eq!((bots, Giver::lets_go(bots)), (Some(Giver::App(Some(Id(9)))), false));
+        assert_eq!(giver(role(true, serde_json::json!({ "integration_id": "9" }))), Some(Giver::App(None)));
+        assert_eq!(giver(role(true, Value::Null)), Some(Giver::App(None)));
+        // (A linked role is made by people, who can delete it as well.)
+        let linked = giver(role(true, serde_json::json!({ "guild_connections": null })));
+        assert_eq!((linked, Giver::lets_go(linked)), (Some(Giver::Connection), true));
+        assert_eq!(giver(role(false, serde_json::json!({}))), None);
+        assert!(Giver::lets_go(None));
+    }
+
+    /// The owner, and anyone whose own role stands above it, edits the booster
+    /// role too.
+    #[test]
+    fn the_booster_role_can_be_edited_by_who_stands_above_it() {
+        let role = |id: &str, position: i64, managed: bool, permissions: u64| {
+            serde_json::json!({ "id": id, "name": id, "position": position, "permissions": permissions.to_string(), "managed": managed, "tags": { "premium_subscriber": null } })
+        };
+        let roles = serde_json::json!([role("600", 2, true, 0), role("601", 3, false, MANAGE_ROLES), role("602", 1, false, MANAGE_ROLES)]);
+        let edits = |owner: &str, mine: &[u64]| {
+            let me = serde_json::from_value(serde_json::json!({ "id": "7", "username": "me" })).unwrap();
+            let mut store = crate::store::Store::default();
+            store.me = Some(me);
+            let guild = serde_json::json!({ "id": "500", "name": "g", "owner_id": owner, "roles": roles });
+            store.guilds.insert(Id(500), crate::store::GuildState { guild: serde_json::from_value(guild).unwrap(), channels: Vec::new() });
+            store.my_roles.insert(Id(500), mine.iter().map(|r| Id(*r)).collect());
+            let rows = super::super::parse_roles(&roles);
+            can_edit(&store, Id(500), rows.iter().find(|r| r.id == Id(600)).unwrap())
+        };
+        assert!(edits("7", &[]));
+        assert!(edits("8", &[601]));
+        assert!(!edits("8", &[602]));
+        assert!(!edits("8", &[]));
     }
 
     #[test]

@@ -8,11 +8,13 @@
 //! deletions, typing and message context menus), so Vencord plugins can be
 //! ported natively. Settings are declarative and rendered by the client.
 
+pub mod names;
 pub mod plugins;
 pub mod profiles;
 pub use profiles::{for_backup, restored};
 pub mod settings;
 pub mod theme;
+pub mod vencord;
 pub mod wasm;
 
 pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
@@ -20,9 +22,11 @@ pub use settings::{PluginSettings, SettingDef, SettingKind, SettingValue};
 use discord::model::{Id, Message, OutgoingMessage};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct PluginMeta {
@@ -218,6 +222,8 @@ pub struct Entry {
     pub used: Used,
     pub plugin: Box<dyn Plugin>,
     pub meta: PluginMeta,
+    /// Its name as people read it, "Better GIF Picker".
+    pub title: String,
     pub enabled: bool,
     /// On, but not running: Safe Mode.
     pub paused: bool,
@@ -268,6 +274,8 @@ pub struct Rencord {
     pub external: wasm::External,
     entries: Vec<Entry>,
     path: Option<PathBuf>,
+    /// Since when there are changes that aren't saved yet.
+    unsaved: Cell<Option<Instant>>,
     me: Option<Id>,
     pub theme: ThemeConfig,
 }
@@ -276,6 +284,11 @@ impl Entry {
     /// Whether its switch is on: it runs, or would without Safe Mode.
     pub fn on(&self) -> bool {
         self.enabled || self.paused
+    }
+
+    /// Whether `name` means this plugin: its id, or its name as it's written anywhere.
+    pub fn is_called(&self, name: &str) -> bool {
+        [self.meta.id, self.meta.name, &self.title].iter().any(|n| n.eq_ignore_ascii_case(name))
     }
 
     /// Run one of the plugin's hooks. A plugin that panics is disabled
@@ -332,6 +345,7 @@ impl Rencord {
                     paused: on && paused,
                     settings,
                     plugin,
+                    title: names::title(meta.name),
                     meta,
                     crashed: None,
                 }
@@ -339,7 +353,7 @@ impl Rencord {
             .collect();
 
         let profiles = file.profiles.into_iter().take(20).collect();
-        let mut r = Self { paused, paused_theme: None, profiles, entries, path, me: None, theme: file.theme, external: Default::default() };
+        let mut r = Self { paused, paused_theme: None, profiles, entries, path, unsaved: Cell::default(), me: None, theme: file.theme, external: Default::default() };
         let me = r.me;
         for e in r.entries.iter_mut().filter(|e| e.enabled) {
             e.guarded(me, (), |p, cx| p.start(cx));
@@ -347,7 +361,26 @@ impl Rencord {
         r
     }
 
+    /// Save what [`Rencord::try_setting`] changed once nothing has changed for half a second. How
+    /// long until then, while there's something to save.
+    pub fn save_rested(&self) -> Option<Duration> {
+        const REST: Duration = Duration::from_millis(500);
+        let left = REST.checked_sub(self.unsaved.get()?.elapsed()).filter(|left| !left.is_zero());
+        if left.is_none() {
+            self.save();
+        }
+        left
+    }
+
+    /// Save what [`Rencord::try_setting`] changed now.
+    pub fn save_rest(&self) {
+        if self.unsaved.get().is_some() {
+            self.save();
+        }
+    }
+
     pub fn save(&self) {
+        self.unsaved.set(None);
         let Some(path) = &self.path else { return };
         let file = ConfigFile {
             profiles: self.profiles.clone(),
@@ -369,7 +402,10 @@ impl Rencord {
                 if let Some(dir) = path.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                if let Err(e) = std::fs::write(path, json) {
+                // (Beside it first, then in its place: a crash never leaves half a file.)
+                let new = path.with_extension("json.new");
+                let saved = std::fs::write(&new, &json).and_then(|()| std::fs::rename(&new, path)).or_else(|_| std::fs::write(path, &json));
+                if let Err(e) = saved {
                     log::error!("couldn't save Rencord config: {e}");
                 }
             }
@@ -458,12 +494,17 @@ impl Rencord {
     }
 
     pub fn set_setting(&mut self, index: usize, key: &str, value: SettingValue) {
-        if let Some(e) = self.entries.get_mut(index) {
-            e.settings.set(key, value.clone());
-            let me = self.me;
-            e.guarded(me, (), |p, cx| p.setting_changed(cx, key, &value));
-            self.save();
-        }
+        self.try_setting(index, key, value);
+        self.save();
+    }
+
+    /// Change a setting that may change again at once, as while somebody types or drags a slider:
+    /// it counts from now on, and [`Rencord::save_rested`] saves it.
+    pub fn try_setting(&mut self, index: usize, key: &str, value: SettingValue) {
+        let Some(e) = self.entries.get_mut(index) else { return };
+        e.settings.set(key, value.clone());
+        e.guarded(self.me, (), |p, cx| p.setting_changed(cx, key, &value));
+        self.unsaved.set(Some(Instant::now()));
     }
 
     /// The enabled plugin with this id, if it's of type `T`.
@@ -589,5 +630,51 @@ impl Rencord {
             Some(e) if e.enabled => e.guarded(me, ActionOutcome::Nothing, |p, cx| p.run_message_action(cx, action, msg)),
             _ => ActionOutcome::Nothing,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_saved_once_it_rests() {
+        let path = std::env::temp_dir().join(format!("rencord-rest-test-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut r = Rencord::load(Some(path.clone()));
+        assert!(r.save_rested().is_none(), "nothing has changed");
+        let (i, key) = r
+            .entries()
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| e.settings.defs().iter().find(|d| matches!(d.kind, SettingKind::Text { .. })).map(|d| (i, d.key)))
+            .expect("a plugin with a text");
+        let text = |r: &Rencord| r.entries()[i].settings.text(key).to_string();
+
+        r.try_setting(i, key, SettingValue::Text("half a wo".into()));
+        assert_eq!(text(&r), "half a wo", "it counts at once");
+        assert!(r.save_rested().is_some(), "but waits for the rest");
+        assert!(!path.exists());
+        r.try_setting(i, key, SettingValue::Text("half a word".into()));
+        r.unsaved.set(Instant::now().checked_sub(Duration::from_secs(1)));
+        assert!(r.save_rested().is_none());
+        assert_eq!(text(&Rencord::load(Some(path.clone()))), "half a word");
+
+        // Leaving RustCord doesn't wait.
+        r.try_setting(i, key, SettingValue::Text("the last one".into()));
+        r.save_rest();
+        assert_eq!(text(&Rencord::load(Some(path.clone()))), "the last one");
+        assert!(!path.with_extension("json.new").exists());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_plugin_goes_by_its_id_and_both_names() {
+        let r = Rencord::load(None);
+        let e = r.entries().iter().find(|e| e.title != e.meta.name).expect("a name with spaces");
+        for name in [e.meta.id.to_uppercase(), e.meta.name.to_lowercase(), e.title.clone()] {
+            assert!(e.is_called(&name), "{name}");
+        }
+        assert!(!e.is_called(""));
     }
 }

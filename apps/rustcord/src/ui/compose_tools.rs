@@ -20,7 +20,7 @@ use eframe::egui::{
 use reqwest::Method;
 use serde_json::{json, Value};
 
-const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
+pub(crate) const USE_APPLICATION_COMMANDS: u64 = 1 << 31;
 const CREATE_PUBLIC_THREADS: u64 = 1 << 35;
 const CREATE_PRIVATE_THREADS: u64 = 1 << 36;
 const SEND_POLLS: u64 = 1 << 49;
@@ -121,9 +121,11 @@ fn invitable(a: &discord::model::Activity) -> bool {
         }
 }
 
-fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: bool, width: f32) -> egui::Response {
-    let label = crate::i18n::tr(label);
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: bool) -> egui::Response {
+    let text = ui.painter().layout_no_wrap(crate::i18n::tr(label).to_owned(), FontId::proportional(14.0), Color32::PLACEHOLDER);
+    let after = if chevron { 24.0 } else { 8.0 };
+    super::menu_row_needs(ui, 8.0 + glyph.map_or(0.0, |_| 30.0) + text.size().x + after);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     let hot = resp.hovered();
     if hot {
         ui.painter().rect_filled(r, 4.0, t.bg_hover);
@@ -134,7 +136,7 @@ fn menu_row(ui: &mut Ui, t: &Theme, glyph: Option<&str>, label: &str, chevron: b
         ui.painter().text(pos2(x + 10.0, r.center().y), Align2::CENTER_CENTER, g, icon_font(18.0), fg);
         x += 30.0;
     }
-    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), fg);
+    ui.painter_at(r.with_max_x(r.right() - after)).galley(pos2(x, r.center().y - text.size().y / 2.0), text, fg);
     if chevron {
         ui.painter().text(pos2(r.right() - 12.0, r.center().y), Align2::CENTER_CENTER, icon::CHEVRON, icon_font(10.0), fg);
     }
@@ -326,12 +328,12 @@ fn reaction_image(e: &discord::model::ReactionEmoji) -> Option<String> {
 }
 
 /// A slash command (or one of its subcommands) as the launcher lists it.
-struct CommandEntry {
-    app: String,
+pub(crate) struct CommandEntry {
+    pub app: String,
     app_icon: Option<String>,
-    cmd: Value,
-    path: Vec<String>,
-    description: String,
+    pub cmd: Value,
+    pub path: Vec<String>,
+    pub description: String,
     /// The app's own description (Discord's search looks in it too).
     app_description: String,
 }
@@ -344,7 +346,7 @@ impl CommandEntry {
 
 /// Chat-input commands from an application-command-index reply, with
 /// subcommands spread out like Discord's list.
-fn command_entries(index: &Value) -> Vec<CommandEntry> {
+pub(crate) fn command_entries(index: &Value) -> Vec<CommandEntry> {
     let mut apps = HashMap::new();
     for app in index["applications"].as_array().into_iter().flatten() {
         if let Some(id) = app["id"].as_str() {
@@ -829,11 +831,13 @@ fn search_commands(entries: &[CommandEntry], terms: &[SearchTerms], text: &str, 
 }
 
 /// The command "/name " picks by itself, as Discord does: the only command
-/// (sub-commands counted) that goes by exactly that name.
+/// (sub-commands counted) that goes by exactly that name. So does one pasted
+/// with its options ("/play query: …").
 fn typed_command(entries: &[CommandEntry], draft: &str) -> Option<usize> {
     let text = draft.strip_prefix('/')?;
-    let t = text.trim_end();
-    if t.is_empty() || t.len() == text.len() || t.contains(':') || command_query(text).0 != t {
+    let (t, ended) = command_query(text);
+    let options = text.contains(':');
+    if t.is_empty() || t.len() == text.len() || !ended || (!options && t != text.trim_end()) {
         return None;
     }
     let sub = format!("{t} ");
@@ -848,7 +852,7 @@ fn typed_command(entries: &[CommandEntry], draft: &str) -> Option<usize> {
 }
 
 /// The value options of a command at `path` (below its subcommands).
-pub(super) fn option_defs(cmd: &Value, path: &[String]) -> Vec<Value> {
+pub(crate) fn option_defs(cmd: &Value, path: &[String]) -> Vec<Value> {
     let mut opts = cmd["options"].as_array().cloned().unwrap_or_default();
     for seg in path {
         opts = opts
@@ -913,7 +917,6 @@ impl RustCord {
         let sub_id = egui::Id::new("plus_schedule_sub");
         let mut sub_open = ctx.data(|d| d.get_temp::<bool>(sub_id).unwrap_or(false));
         let mut sched_row = Rect::NOTHING;
-        const W: f32 = 185.0;
         let menu = egui::Area::new(egui::Id::new("plus_menu"))
             .order(Order::Foreground)
             .pivot(Align2::LEFT_BOTTOM)
@@ -927,18 +930,18 @@ impl RustCord {
                     .shadow(POPOUT_SHADOW)
                     .inner_margin(Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_width(W);
+                        super::menu_width(ui, 185.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         let mut other = false;
                         if has(discord::model::permissions::ATTACH_FILES) {
-                            let r = menu_row(ui, &t, Some(GLYPH_UPLOAD), "Upload a File", false, W);
+                            let r = menu_row(ui, &t, Some(GLYPH_UPLOAD), "Upload a File", false);
                             other |= r.hovered();
                             if r.clicked() {
                                 pick = Some(Pick::Upload);
                             }
                             // (Discord: only with something typed.)
                             if self.drafts.get(&ch).is_some_and(|d| !d.is_empty()) {
-                                let r = menu_row(ui, &t, Some(GLYPH_UPLOAD), "Upload your message as a file", false, W);
+                                let r = menu_row(ui, &t, Some(GLYPH_UPLOAD), "Upload your message as a file", false);
                                 other |= r.hovered();
                                 if r.clicked() {
                                     pick = Some(Pick::TextFile);
@@ -946,21 +949,21 @@ impl RustCord {
                             }
                         }
                         if guild_text && has(CREATE_PUBLIC_THREADS) {
-                            let r = menu_row(ui, &t, Some(GLYPH_THREAD), "Create Thread", false, W);
+                            let r = menu_row(ui, &t, Some(GLYPH_THREAD), "Create Thread", false);
                             other |= r.hovered();
                             if r.clicked() {
                                 pick = Some(Pick::Thread);
                             }
                         }
                         if has(SEND_POLLS) {
-                            let r = menu_row(ui, &t, Some(GLYPH_POLL), "Create Poll", false, W);
+                            let r = menu_row(ui, &t, Some(GLYPH_POLL), "Create Poll", false);
                             other |= r.hovered();
                             if r.clicked() {
                                 pick = Some(Pick::Poll);
                             }
                         }
                         if has(USE_APPLICATION_COMMANDS) {
-                            let r = menu_row(ui, &t, Some(GLYPH_APPS), "Use Apps", false, W);
+                            let r = menu_row(ui, &t, Some(GLYPH_APPS), "Use Apps", false);
                             other |= r.hovered();
                             if r.clicked() {
                                 pick = Some(Pick::Apps);
@@ -974,13 +977,13 @@ impl RustCord {
                                 2 => (crate::style::icon::USER_PLAY, crate::i18n::trf("Invite {channel} to Listen to {name}", &[("channel", &where_to), ("name", &a.name)]), 3),
                                 _ => (crate::style::icon::EYE, crate::i18n::trf("Invite {channel} to Watch {name}", &[("channel", &where_to), ("name", &a.name)]), 4),
                             };
-                            let r = menu_row(ui, &t, Some(glyph), &label, false, W);
+                            let r = menu_row(ui, &t, Some(glyph), &label, false);
                             other |= r.hovered();
                             if r.clicked() {
                                 pick = Some(Pick::Invite(kind, a.clone()));
                             }
                         }
-                        let r = menu_row(ui, &t, Some(GLYPH_CALENDAR), "Schedule Message", true, W);
+                        let r = menu_row(ui, &t, Some(GLYPH_CALENDAR), "Schedule Message", true);
                         if r.hovered() || r.clicked() {
                             sub_open = true;
                         }
@@ -1007,10 +1010,10 @@ impl RustCord {
                         .shadow(POPOUT_SHADOW)
                         .inner_margin(Margin::same(8.0))
                         .show(ui, |ui| {
-                            ui.set_width(172.0);
+                            super::menu_width(ui, 172.0);
                             ui.spacing_mut().item_spacing.y = 2.0;
                             for (label, at) in &presets {
-                                if menu_row(ui, &t, None, label, false, 172.0).clicked() {
+                                if menu_row(ui, &t, None, label, false).clicked() {
                                     pick = Some(Pick::Schedule(*at));
                                 }
                             }
@@ -1018,7 +1021,7 @@ impl RustCord {
                             let y = ui.cursor().top();
                             ui.painter().hline((ui.max_rect().left() + 4.0)..=(ui.max_rect().right() - 4.0), y, Stroke::new(1.0_f32, t.border_subtle));
                             ui.add_space(6.0);
-                            if menu_row(ui, &t, None, "Custom...", false, 172.0).clicked() {
+                            if menu_row(ui, &t, None, "Custom...", false).clicked() {
                                 pick = Some(Pick::Custom);
                             }
                         });
@@ -1502,7 +1505,7 @@ impl RustCord {
     }
 
     /// Make `answers` your votes in a poll here; gives back the ones before.
-    fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
+    pub(crate) fn set_poll_answers(&mut self, ch: Id, msg: Id, answers: &[u32]) -> Vec<u32> {
         let mut before = Vec::new();
         let mut vote = |m: &mut Message| {
             let Some(poll) = m.poll.as_mut() else { return };
@@ -1863,7 +1866,8 @@ impl RustCord {
             self.compose.apps_dismissed = None;
         }
         let dismissed = self.compose.apps_dismissed.as_ref().is_some_and(|(c, d)| *c == ch && *d == draft);
-        if !draft.starts_with('/') || draft.contains('\n') || dismissed || self.fake_typing(&draft) {
+        // (Nor under the emoji, sticker or GIF picker, as on Discord.)
+        if !draft.starts_with('/') || draft.contains('\n') || dismissed || self.compose.expression.is_some() || self.fake_typing(&draft) {
             self.compose.apps_nav = 0;
             self.compose.apps_pick = false;
             self.compose.apps_listing = None;
@@ -1908,6 +1912,8 @@ impl RustCord {
             (e.cmd.clone(), e.app.clone(), e.path.clone(), e.app_icon.clone())
         };
         let typed = picker.typed.map(pick);
+        // What a pasted command says after its name ("/play query: …").
+        let given = typed.as_ref().map(|(cmd, _, path, _)| draft[super::slash::command_label(cmd, path).len()..].to_owned()).unwrap_or_default();
         let open = typed.is_none() && (browsing || !shown.is_empty() || loading);
         self.compose.apps_listing = open.then(|| (ch, draft.clone()));
         // Keyboard: arrows move the highlight, Enter/Tab picks it.
@@ -1934,7 +1940,7 @@ impl RustCord {
         };
         let app_icon = |ui: &Ui, e: Option<&CommandEntry>, url: &Option<String>, app: &str, r: Rect| {
             // A linked account's section: the platform's own logo.
-            let brand = e.and_then(|e| e.cmd["connection"].as_str()).and_then(super::brand_icons::connection);
+            let brand = e.and_then(|e| e.cmd["connection"].as_str()).and_then(|kind| super::brand_icons::connection(kind, t.light));
             match url {
                 _ if brand.is_some() => {
                     if let Some(src) = brand {
@@ -1986,10 +1992,15 @@ impl RustCord {
                 ui.painter().add(egui::Shape::rect_filled(rect, 5.0, t.surface_high));
                 ui.painter().rect_stroke(rect.expand(0.5), 5.5, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                 let list = if browsing {
-                    // App rail: 48 px, the icons 32 px (Built-In's 24) 8 px apart.
+                    // App rail: 48 px, the icons 32 px (Built-In's 24) 8 px
+                    // apart; it scrolls by itself when they don't all fit.
                     let rail_rect = Rect::from_min_size(rect.min, vec2(48.0, rect.height()));
                     ui.painter().rect_filled(rail_rect, egui::Rounding { nw: 5.0, sw: 5.0, ne: 0.0, se: 0.0 }, t.bg_tertiary);
-                    let mut y = rail_rect.top() + 16.0;
+                    let mut rail = ui.new_child(egui::UiBuilder::new().max_rect(rail_rect).layout(egui::Layout::top_down(egui::Align::Min)));
+                    let scroll = crate::ui::scroll::vertical().id_salt("apps_rail").auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+                    scroll.show(&mut rail, |ui| {
+                    let top = ui.cursor().top();
+                    let mut y = top + 16.0;
                     // Frequently Used: a clock, back to the top of the whole list.
                     if picker.has_frequent {
                         let r = Rect::from_center_size(pos2(rail_rect.center().x, y + 16.0), vec2(32.0, 32.0));
@@ -2015,8 +2026,9 @@ impl RustCord {
                             y += 4.0;
                         }
                         let r = Rect::from_center_size(pos2(rail_rect.center().x, y + 16.0), vec2(32.0, 32.0));
-                        if r.bottom() > rail_rect.bottom() - 4.0 {
-                            break;
+                        if !ui.is_rect_visible(r) {
+                            y += 40.0;
+                            continue;
                         }
                         let resp = ui.interact(r, egui::Id::new(("apps_rail", app.as_str())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         let active = app_filter.as_deref() == Some(app.as_str());
@@ -2030,6 +2042,8 @@ impl RustCord {
                         }
                         y += 40.0;
                     }
+                    ui.allocate_space(vec2(rail_rect.width(), y + 8.0 - top));
+                    });
                     // Commands: 8 px in from the rail and the edges.
                     Rect::from_min_max(pos2(rail_rect.right() + 8.0, rect.top() + 8.0), pos2(rect.right() - 8.0, rect.bottom() - 8.0))
                 } else {
@@ -2124,9 +2138,11 @@ impl RustCord {
             // option, the caret in the first (or after the name).
             self.drafts.insert(ch, String::new());
             self.compose.apps_sel = 0;
-            let options = super::slash::first_pills(&option_defs(&cmd, &path));
-            let focus = Some((!options.is_empty()).then_some(0));
-            self.compose.command = Some(CommandDraft { channel: ch, cmd, app_name, app_icon, path, options, tail: String::new(), at: None, focus, error: None });
+            let defs = option_defs(&cmd, &path);
+            let mut options = super::slash::first_pills(&defs);
+            let tail = super::slash::fill_pills(&defs, &mut options, &given);
+            let focus = Some(options.iter().position(|o| o.text.is_empty()).or((!options.is_empty()).then(|| options.len() - 1)));
+            self.compose.command = Some(CommandDraft { channel: ch, cmd, app_name, app_icon, path, options, tail, at: None, focus, all: false, error: None });
             self.compose.command_pick = Default::default();
         } else if open && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.compose.apps_dismissed = Some((ch, draft));
@@ -2207,6 +2223,11 @@ impl RustCord {
             self.send_message(d.channel, text);
             return Ok(());
         }
+        self.send_command(d, values).map(|_| ())
+    }
+
+    /// Sends an app's command; gives back the interaction's nonce.
+    pub(crate) fn send_command(&mut self, d: &CommandDraft, values: &[(String, Value)]) -> Result<String, String> {
         let guild = self.store.channels.get(&d.channel).and_then(|c| c.guild_id);
         let session_id = self.store.session_id.clone().ok_or(crate::i18n::tr("Not connected yet, try again in a moment."))?;
         let defs = option_defs(&d.cmd, &d.path);
@@ -2244,12 +2265,13 @@ impl RustCord {
         }
         let mut data = super::slash::command_data(&d.cmd, &d.path, opts);
         data["attachments"] = json!([]);
+        let nonce = crate::app::new_nonce().to_string();
         let mut body = json!({
             "type": 2,
             "application_id": d.cmd["application_id"],
             "channel_id": d.channel.to_string(),
             "session_id": session_id,
-            "nonce": crate::app::new_nonce().to_string(),
+            "nonce": nonce,
             "analytics_location": "slash_ui",
             "data": data,
         });
@@ -2261,19 +2283,20 @@ impl RustCord {
             self.api_in(d.channel, "cmd:run", Method::POST, "/interactions", Some(body));
         } else {
             self.rencord.name_uploads(&mut uploads);
-            let tag = format!("cmd:files:{}", body["nonce"].as_str().unwrap_or_default());
+            let tag = format!("cmd:files:{nonce}");
             self.api_results.remove(&tag);
             self.api_pending.insert(tag.clone());
             self.backend.send(crate::backend::Command::StoreFiles { tag: tag.clone(), channel: d.channel, uploads });
             self.compose.command_files.push((tag, body));
         }
-        Ok(())
+        Ok(nonce)
     }
 
     // ---- results ------------------------------------------------------------
 
-    /// Finish what the tools started once Discord answers.
-    pub(super) fn compose_tick(&mut self) {
+    /// Finish what the tools started once Discord answers (also while the
+    /// window is in the tray).
+    pub(crate) fn compose_tick(&mut self) {
         for i in (0..self.compose.removing.len()).rev() {
             let Some(result) = self.api_results.remove(&self.compose.removing[i].0) else { continue };
             let (_, ch, msg, id) = self.compose.removing.swap_remove(i);
@@ -2603,7 +2626,10 @@ mod tests {
         assert_eq!(picked("/shrug"), None);
         assert_eq!(picked("/shr "), None);
         assert_eq!(picked("/role "), None);
-        assert_eq!(picked("/shrug message:hi"), None);
+        // Pasted with its options.
+        assert_eq!(picked("/shrug message:hi").as_deref(), Some("/shrug"));
+        assert_eq!(picked("/role add user: @Ferris role: Mods").as_deref(), Some("/role add"));
+        assert_eq!(picked("/role user: @Ferris"), None);
     }
 }
 

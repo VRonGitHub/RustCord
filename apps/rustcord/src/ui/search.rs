@@ -15,9 +15,10 @@ mod results;
 mod suggest;
 
 pub use filters::SearchFilters;
+pub(in crate::ui) use names::plain;
 use names::Place;
 use parts::{tokens, unquoted};
-pub(super) use results::{jump_pill, pager_dock, PAGER_H, SEARCH_MAX_RESULTS, WIDTH as RESULTS_WIDTH};
+pub(super) use results::{jump_pill, pager_dock, CardLook, Heights, PAGER_H, SEARCH_MAX_RESULTS, WIDTH as RESULTS_WIDTH};
 pub use suggest::SearchSuggest;
 
 use crate::app::RustCord;

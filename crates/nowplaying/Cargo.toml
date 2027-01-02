@@ -19,7 +19,7 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Wind
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The MPRIS players on the session bus, at the version crates/voice uses.
-zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["tokio"] }
 # zbus's runtime, on the watcher's own thread (already in the graph).
 tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
 # The windows' titles where X11 lists them (already in the graph through winit).

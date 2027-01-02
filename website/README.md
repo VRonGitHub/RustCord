@@ -47,11 +47,13 @@ message. A running RustCord that looks for updates reads it every 5 minutes, so 
 file (those don't count towards the Functions' daily limit), keep its two keys, `stable` and
 `beta`, and keep it under 4 KB, which is all RustCord reads.
 
-A message, and the invite its "Join Server" button opens, if it has one, is written, signed and
-sent from the maintainer's RustCord, which starts the Website workflow with it. The build
-publishes it only if the signatures are right (`lib/team-message.js`; `node
-lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from the live
-site, and drops it once it has ended.
+A message is written, signed and sent from the maintainer's RustCord, which starts the Website
+workflow with it. One for everyone stands in the file as `message`. One that leaves out the people
+who are in a server already, or have said no to it (a question whether they want to join, say),
+stands there as `invitation`: versions of RustCord before 0.4.68 only read `message`, and would
+show it to all of them. The build publishes either only if the signatures are right and it knows
+everything in it (`lib/team-message.js`; `node lib/team-message.test.mjs` tests that), keeps it in
+later builds by reading it back from the live site, and drops it once it has ended.
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.
@@ -113,6 +115,12 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 - The name on the payment isn't kept or shown: nobody chose to show that one. Who connected
   Discord is shown under their name there, everyone else counts as "without a public name". One
   Discord account is one person; the same name on Buy Me a Coffee can be somebody else.
+- Both the name and the role take $1 (`LEAST` in `lib/paypal.js`, which the pages show too). All
+  donations of one Discord account count together for it, and less than that counts as "without a
+  public name". The site checks it because PayPal's Donate button has no minimum: it only knows any
+  amount, one fixed amount, or three suggested ones and any other. A donation made in dollars comes
+  in at PayPal's own exchange rate when the account is in another currency, so 90 cents at the
+  European Central Bank's rate are enough.
 - `GET /api/paypal` answers with the count, the total and what the donate page shows of the donors,
   for the build. A preview of the site has
   no database, so it can't change them.
@@ -123,8 +131,8 @@ When something doesn't answer, PayPal sends the message again, for up to four da
 
 "Connect Discord" (`/api/discord/connect`) asks Discord who the donor is and whether they may be
 added to the server. The answer goes into the `donors` table under a random code, and the code
-goes to PayPal in the link. When PayPal reports the payment, the code comes back with it: the
-donor's display name goes onto the site, and Discord adds them to the server with the donor role,
+goes to PayPal in the link. When PayPal reports the payment, the code comes back with it: from $1 on,
+the donor's display name goes onto the site, and Discord adds them to the server with the donor role,
 or gives them the role if they are in it already. A payment without a code counts all the same.
 
 - It takes a Discord application with a bot, but no bot has to run or be hosted. The bot has to be
@@ -158,7 +166,8 @@ application above.
 - `POST /api/ram` brings somebody's lowest average with that secret, a few times a day (`mb`, and
   `low` for one below 10 MB besides). A lower one than the last takes its place, a higher one only
   says that they are still there, so versions of RustCord that send their latest average instead
-  lose no record either. One within 50 minutes of the last changes nothing.
+  lose no record either. One within 50 minutes of the last changes nothing, unless it's a new
+  record: that counts after nine minutes, and the answer before is 429, so that it's sent again.
 - `POST /api/ram/leave` deletes the row.
 - `GET /api/ram` is the list: the best 100 of each system with when their record came, and how
   many people have each whole number of megabytes, from which everybody else's RustCord works out

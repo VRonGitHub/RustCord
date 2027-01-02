@@ -4,7 +4,9 @@
 //! Only what's listed here goes in: how RustCord looks and behaves, plugins
 //! with their settings, themes, and your own pictures, sounds and words. Never
 //! the saved accounts and their logins, API keys, the log, what a plugin
-//! recorded, or plugin files (a backup from someone else can't bring programs).
+//! recorded, or plugin files. A backup may be somebody else's: it can't bring
+//! programs or lead RustCord to a file outside its own folders, and what it
+//! turns on is said before it is restored.
 //!
 //! (The page itself is `ui/backup.rs`.) Restoring checks the file, leaves its contents in a folder beside the
 //! settings and restarts RustCord, which moves them into place before it reads
@@ -53,6 +55,32 @@ fn allowed(name: &str) -> bool {
         && !file.starts_with('.')
         && !file.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
         && (numbered || kind.is_some_and(|k| KINDS.contains(&k.as_str())))
+}
+
+/// Where a backup's theme file is on this computer: in the themes folder, by
+/// its name. (The path it had is another computer's, or leads to somebody's
+/// network folder: Windows logs on to one of those as soon as a file in it is
+/// opened, and gives its owner the hash of the person's password.)
+fn theme_here(dir: &Path, path: &str) -> Option<String> {
+    let name = path.rsplit(['/', '\\']).next().filter(|name| allowed(&format!("themes/{name}")))?;
+    Some(dir.join("themes").join(name).to_string_lossy().into_owned())
+}
+
+impl Backup {
+    /// One of its settings files (null without it).
+    fn settings(&self, name: &str) -> Value {
+        let bytes = self.files.get(name).and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+        bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    /// The plugins that are on in it, and the sites whose links open without
+    /// asking.
+    pub fn turns_on(&self) -> (Vec<String>, Vec<String>) {
+        let (prefs, rencord) = (self.settings("prefs.json"), self.settings("rencord.json"));
+        let plugins = rencord["plugins"].as_object().into_iter().flatten().filter(|(_, plugin)| plugin["enabled"] == true);
+        let sites = prefs["trusted_domains"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        (plugins.map(|(id, _)| id.clone()).collect(), sites.map(str::to_owned).collect())
+    }
 }
 
 /// A settings file as it goes into a backup.
@@ -120,6 +148,8 @@ fn checked(bytes: &[u8]) -> Option<Backup> {
             _ => true,
         }
     });
+    // (It is shown.)
+    backup.version = backup.version.chars().filter(|c| c.is_ascii_alphanumeric() || ".-".contains(*c)).take(30).collect();
     ((1..=NEWEST).contains(&backup.rustcord_backup) && !backup.files.is_empty()).then_some(backup)
 }
 
@@ -188,7 +218,7 @@ fn put_back_in(dir: &Path) -> std::io::Result<usize> {
         // start, or API keys would be lost.)
         let merged = match name.as_str() {
             "prefs.json" => with_own(&std::fs::read(&from)?, current(&to)?.as_deref()),
-            "rencord.json" => current(&to)?.and_then(|now| rencord::restored(&std::fs::read(&from).ok()?, &now)),
+            "rencord.json" => rencord::restored(&std::fs::read(&from)?, current(&to)?.as_deref(), |theme| theme_here(dir, theme)),
             _ => None,
         };
         if let Some(merged) = merged {
@@ -211,6 +241,23 @@ fn with_own(restored: &[u8], now: Option<&[u8]>) -> Option<Vec<u8>> {
         if let Some(v) = now.get(key) {
             map.insert(key.into(), v.clone());
         }
+    }
+    // (A message from the team that you closed, and an invitation that you turned down, here or
+    // before the backup, don't come back.)
+    for key in ["team_message_seen", "team_message_closed"] {
+        let newest = [map.get(key), now.get(key)].into_iter().flatten().filter_map(Value::as_u64).max();
+        map.insert(key.into(), newest.unwrap_or_default().into());
+    }
+    let mut settled: Vec<Value> = Vec::new();
+    for server in [map.get("team_questions"), now.get("team_questions")].into_iter().flatten().filter_map(Value::as_array).flatten() {
+        if !settled.contains(server) {
+            settled.push(server.clone());
+        }
+    }
+    map.insert("team_questions".into(), settled.into());
+    // (A sound of yours is a file in the folder for them, or none at all.)
+    if let Some(sounds) = map.get_mut("message_sounds").and_then(Value::as_array_mut) {
+        sounds.retain(|sound| sound["file"].as_str().is_none_or(|file| file.is_empty() || allowed(&format!("notification-sounds/{file}"))));
     }
     serde_json::to_vec_pretty(&restored).ok()
 }
@@ -264,6 +311,61 @@ mod tests {
         for dir in [from, to] {
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    /// An invitation turned down here or before the backup was made stays turned down.
+    #[test]
+    fn what_the_team_was_answered_is_kept() {
+        let old = br#"{"zoom":1.5,"team_message_seen":30,"team_message_closed":20,"team_questions":["1","2"]}"#;
+        let restored = |now: Option<&[u8]>| serde_json::from_slice::<Value>(&with_own(old, now).unwrap()).unwrap();
+        let both = restored(Some(br#"{"zoom":1,"team_message_seen":25,"team_message_closed":25,"team_questions":["2","3"]}"#));
+        assert_eq!((&both["team_message_seen"], &both["team_message_closed"]), (&30.into(), &25.into()));
+        assert_eq!(both["team_questions"], serde_json::json!(["1", "2", "3"]));
+        assert_eq!(both["zoom"], 1.5);
+        // (Onto a computer that had none of it.)
+        assert_eq!(restored(None)["team_questions"], serde_json::json!(["1", "2"]));
+    }
+
+    /// Somebody else's could name a folder of theirs on the network.
+    #[test]
+    fn a_backup_leads_to_no_other_folder() {
+        let dir = folder("inside");
+        let mine = dir.join("themes").join("x.css").to_string_lossy().into_owned();
+        for path in [r"\\host\share\x.css", "//host/share/x.css", r"\\?\UNC\host\share\x.css", r"C:\Users\someone\x.css", "/home/someone/x.css", "x.css"] {
+            assert_eq!(theme_here(&dir, path).as_ref(), Some(&mine), "{path}");
+        }
+        for path in [r"\\host\share", r"\\host\share\x.exe", "..", "C:x.css", "themes/", ""] {
+            assert_eq!(theme_here(&dir, path), None, "{path}");
+        }
+        // Also onto a computer that has no settings yet.
+        std::fs::create_dir_all(dir.join(WAITING)).unwrap();
+        std::fs::write(dir.join(WAITING).join("rencord.json"), r#"{"theme":{"source":"//host/share/x.css"}}"#).unwrap();
+        assert_eq!(put_back_in(&dir).unwrap(), 1);
+        let plugins: Value = serde_json::from_slice(&std::fs::read(dir.join("rencord.json")).unwrap()).unwrap();
+        assert_eq!(plugins["theme"]["source"], *mine);
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let sounds = |file: &str| {
+            let prefs = serde_json::json!({ "message_sounds": [{ "of": "all", "file": file }] }).to_string();
+            let prefs: Value = serde_json::from_slice(&with_own(prefs.as_bytes(), None).unwrap()).unwrap();
+            prefs["message_sounds"].as_array().unwrap().len()
+        };
+        for file in [r"\\host\share\x.mp3", "//host/share/x.mp3", r"C:\x.mp3", "C:x.mp3", "../x.mp3", "x.exe"] {
+            assert_eq!(sounds(file), 0, "{file}");
+        }
+        assert_eq!((sounds("0123456789abcdef.mp3"), sounds("")), (1, 1));
+    }
+
+    #[test]
+    fn what_a_backup_turns_on_is_known() {
+        let file = |json: Value| base64::engine::general_purpose::STANDARD.encode(json.to_string());
+        let prefs = file(serde_json::json!({ "trusted_domains": ["example.com"] }));
+        let plugins = file(serde_json::json!({ "plugins": { "AlwaysTrust": { "enabled": true }, "ClearURLs": { "enabled": false } } }));
+        let files = BTreeMap::from([("prefs.json".to_string(), prefs), ("rencord.json".to_string(), plugins)]);
+        let backup = checked(&serde_json::to_vec(&Backup { rustcord_backup: 1, version: "0.4.68-beta.1 <safe>".into(), files }).unwrap()).unwrap();
+        assert_eq!(backup.turns_on(), (vec!["AlwaysTrust".to_string()], vec!["example.com".to_string()]));
+        assert_eq!(backup.version, "0.4.68-beta.1safe");
+        assert_eq!(Backup::default().turns_on(), Default::default());
     }
 
     #[test]

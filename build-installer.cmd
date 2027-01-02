@@ -55,8 +55,10 @@ if not defined LIBCLANG_PATH if exist "%ProgramFiles%\LLVM\bin\libclang.dll" set
 if not defined LIBCLANG_PATH (echo LLVM is missing: install it, see the README's Quick Start. & exit /b 1)
 echo LLVM: found
 
-cargo build --release %REMAP% -p rustcord || exit /b 1
-cargo build --release %REMAP% -p rustcord-setup || exit /b 1
+rem (--locked: with the packages Cargo.lock names, and no others. After a new
+rem version number, `cargo update --workspace` writes that into it.)
+cargo build --locked --release %REMAP% -p rustcord || exit /b 1
+cargo build --locked --release %REMAP% -p rustcord-setup || exit /b 1
 
 rem The installer's name carries the version (the workspace's, in Cargo.toml).
 set "VER="

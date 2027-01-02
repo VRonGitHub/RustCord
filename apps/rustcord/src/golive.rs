@@ -845,7 +845,13 @@ impl RustCord {
         if !self.can_go_live() || self.voice.as_ref().is_none_or(|v| v.gen != gen) {
             return;
         }
-        // The Go Live window's settings as it would open with them.
+        log::info!("go live: Toggle Screen Share streams the game's window");
+        self.share_as_usual(source);
+    }
+
+    /// Go Live with `source` and the Go Live window's settings as it would open
+    /// with them, or switch the stream that's running to it.
+    pub(crate) fn share_as_usual(&mut self, source: voice::ScreenSource) {
         let (premium, tier) = (self.stream_premium(), self.voice_guild_tier());
         let prefs = &self.voice_ui.prefs;
         let preset = if matches!(prefs.stream_preset, PRESET_GAMING | PRESET_SCREENSHARE | PRESET_CUSTOM) { prefs.stream_preset } else { PRESET_GAMING };
@@ -853,7 +859,6 @@ impl RustCord {
         let custom_ok = matches!(height, 0 | 720 | 1080 | 1440) && matches!(fps, 15 | 30 | 60) && stream_quality_allowed(premium, tier, height, fps);
         let custom = if custom_ok { voice::StreamQuality { max_height: height, fps } } else { voice::StreamQuality { max_height: 720, fps: 30 } };
         let audio = !prefs.mute_stream_audio;
-        log::info!("go live: Toggle Screen Share streams the game's window");
         self.share_source(source, preset_quality(preset, premium, tier, custom), audio);
     }
 
@@ -1127,12 +1132,29 @@ impl RustCord {
         }
     }
 
+    /// Who watches your stream, without yourself.
+    pub(crate) fn own_stream_viewers(&self) -> Vec<Id> {
+        let me = self.store.me_id();
+        self.go_live.iter().flat_map(|g| &g.viewers).filter(|id| Some(**id) != me).copied().collect()
+    }
+
     /// Developer aid for the demo, with RUSTCORD_DEV_CALL=connected:
     /// RUSTCORD_DEV_STREAM=1920x1080@60 watches a stream that nobody sends,
-    /// =plain asks about one without end-to-end encryption.
+    /// =plain asks about one without end-to-end encryption, =own shares a screen
+    /// with everybody in the call watching.
     pub fn watch_pretend_stream(&mut self) {
         let Ok(kind) = crate::diagnostics::dev_var("RUSTCORD_DEV_STREAM") else { return };
         let Some(channel) = self.voice.as_ref().map(|v| v.channel) else { return };
+        if kind == "own" {
+            if self.go_live.is_none() {
+                self.create_stream(voice::ScreenSource::default(), voice::StreamQuality::default(), false);
+                let people = self.store.voice.get(&channel).cloned().unwrap_or_default();
+                if let Some(g) = &mut self.go_live {
+                    g.viewers = people;
+                }
+            }
+            return;
+        }
         let people = self.store.voice.get(&channel).into_iter().flatten().copied();
         let Some(streamer) = people.into_iter().find(|u| self.store.voice_flags_in(channel, *u).streaming) else { return };
         if kind == "plain" {

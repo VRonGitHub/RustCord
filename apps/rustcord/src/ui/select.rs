@@ -19,7 +19,7 @@ use eframe::egui::{
 use std::sync::Arc;
 
 /// A row's height (and the field's, by default).
-const ROW: f32 = 40.0;
+pub const ROW: f32 = 40.0;
 
 /// Where `Theme::apply` leaves the theme for widgets nobody hands one to.
 pub fn theme_id() -> egui::Id {
@@ -86,12 +86,20 @@ pub struct Select {
     list_height: f32,
     field_height: f32,
     text: WidgetText,
-    emoji: Option<String>,
+    lead: Option<Lead>,
+}
+
+/// What stands before a text.
+enum Lead {
+    /// An emoji (a language's flag).
+    Emoji(String),
+    /// A dot in a colour.
+    Dot(Color32),
 }
 
 impl Select {
     pub fn from_id_salt(salt: impl std::hash::Hash) -> Self {
-        Self { salt: egui::Id::new(salt), width: None, list_height: 5.0 * ROW, field_height: ROW, text: WidgetText::default(), emoji: None }
+        Self { salt: egui::Id::new(salt), width: None, list_height: 5.0 * ROW, field_height: ROW, text: WidgetText::default(), lead: None }
     }
 
     /// The field's width (default: all there is).
@@ -119,7 +127,13 @@ impl Select {
 
     /// An emoji drawn before the field's text (a language's flag).
     pub fn selected_emoji(mut self, emoji: &str) -> Self {
-        self.emoji = Some(emoji.to_string());
+        self.lead = Some(Lead::Emoji(emoji.to_string()));
+        self
+    }
+
+    /// A dot in `color` before the field's text.
+    pub fn selected_dot(mut self, color: Color32) -> Self {
+        self.lead = Some(Lead::Dot(color));
         self
     }
 
@@ -146,7 +160,7 @@ impl Select {
             } else {
                 p.rect_stroke(rect.shrink(0.5), 8.0, Stroke::new(1.0_f32, crate::style::overlay(0.2)));
             }
-            let x = rect.left() + 13.0 + self.emoji.as_deref().map_or(0.0, |e| paint_emoji(ui, e, pos2(rect.left() + 13.0, rect.center().y)));
+            let x = rect.left() + 13.0 + self.lead.as_ref().map_or(0.0, |lead| paint_lead(ui, &t, lead, pos2(rect.left() + 13.0, rect.center().y)));
             let galley = one_line(ui, &t, self.text, rect.right() - 40.0 - x);
             if !open {
                 resp = whole_on_hover(resp, &galley);
@@ -212,12 +226,17 @@ impl Select {
     }
 }
 
-/// A 20 px colour emoji with its left edge at `left` (vertically centred
-/// there); returns the room it takes, gap included.
-fn paint_emoji(ui: &Ui, emoji: &str, left: egui::Pos2) -> f32 {
+/// A 20 px colour emoji, or a dot in the same room, with its left edge at `left` (vertically
+/// centred there); returns the room it takes, gap included.
+fn paint_lead(ui: &Ui, t: &Theme, lead: &Lead, left: egui::Pos2) -> f32 {
     let r = Rect::from_min_size(pos2(left.x, left.y - 10.0), vec2(20.0, 20.0));
     if ui.is_rect_visible(r) {
-        egui::Image::new(crate::emoji::twemoji_url(emoji)).paint_at(ui, r);
+        match lead {
+            Lead::Emoji(emoji) => egui::Image::new(crate::emoji::twemoji_url(emoji)).paint_at(ui, r),
+            Lead::Dot(color) => {
+                ui.painter().circle(r.center(), 7.0, *color, Stroke::new(1.0_f32, t.border_subtle));
+            }
+        }
     }
     20.0 + 8.0
 }
@@ -229,14 +248,19 @@ pub fn option(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Respo
 
 /// A row with an emoji before its text (a language's flag).
 pub fn option_emoji(ui: &mut Ui, selected: bool, emoji: &str, text: impl Into<WidgetText>) -> Response {
-    option_row(ui, selected, Some(emoji), text.into())
+    option_row(ui, selected, Some(Lead::Emoji(emoji.to_string())), text.into())
 }
 
-fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText) -> Response {
+/// A row with a dot in `color` before its text.
+pub fn option_dot(ui: &mut Ui, selected: bool, color: Color32, text: impl Into<WidgetText>) -> Response {
+    option_row(ui, selected, Some(Lead::Dot(color)), text.into())
+}
+
+fn option_row(ui: &mut Ui, selected: bool, lead: Option<Lead>, text: WidgetText) -> Response {
     let t = theme(ui.ctx());
     let w = ui.available_width();
-    let lead = if emoji.is_some() { 28.0 } else { 0.0 };
-    let galley = one_line(ui, &t, text, w - 8.0 - lead - 32.0);
+    let beside = if lead.is_some() { 28.0 } else { 0.0 };
+    let galley = one_line(ui, &t, text, w - 8.0 - beside - 32.0);
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if selected {
@@ -248,11 +272,11 @@ fn option_row(ui: &mut Ui, selected: bool, emoji: Option<&str>, text: WidgetText
         };
         let p = ui.painter();
         p.rect_filled(rect, 4.0, fill);
-        if let Some(e) = emoji {
-            paint_emoji(ui, e, pos2(rect.left() + 8.0, rect.center().y));
+        if let Some(lead) = &lead {
+            paint_lead(ui, &t, lead, pos2(rect.left() + 8.0, rect.center().y));
         }
         resp = whole_on_hover(resp, &galley);
-        p.galley(pos2(rect.left() + 8.0 + lead, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
+        p.galley(pos2(rect.left() + 8.0 + beside, rect.center().y - galley.size().y / 2.0), galley, t.header_primary);
         if selected {
             paint_tick(p, pos2(rect.right() - 14.0, rect.center().y), 20.0, t.header_primary);
         }

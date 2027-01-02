@@ -6,11 +6,11 @@ use crate::app::RustCord;
 use crate::store::Store;
 use crate::style::{bold_font, icon, medium, overlay, Theme};
 use crate::ui::button::{icon_button, Button, Size};
-use crate::ui::chat::UiAction;
+use crate::ui::chat::{UiAction, TEXT_RIGHT as CHAT_RIGHT};
 use crate::ui::{elide_text_emoji, paint_icon, paint_text_emoji, text_emoji_width};
 use discord::http::SearchSort;
 use discord::model::{channel_kind, Channel, Id, Message};
-use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Margin, Rangef, Rect, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CursorIcon, FontId, Frame, Layout, Margin, Rangef, Rect, Sense, Stroke, Ui};
 
 /// Results on a page.
 const PAGE: u32 = discord::http::SEARCH_PAGE;
@@ -36,6 +36,52 @@ struct Clicked {
     channel: Option<Id>,
     message: Option<(Id, Id)>,
     actions: Vec<UiAction>,
+}
+
+/// The heights the messages of a list took when they were last drawn: those
+/// out of sight keep that room and aren't drawn.
+pub(in crate::ui) struct Heights {
+    id: egui::Id,
+    before: std::sync::Arc<Vec<(Id, f32)>>,
+    now: Vec<(Id, f32)>,
+}
+
+impl Heights {
+    pub(in crate::ui) fn load(ui: &Ui, id: egui::Id) -> Self {
+        let before: std::sync::Arc<Vec<(Id, f32)>> = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        Self { id, now: Vec::with_capacity(before.len()), before }
+    }
+
+    /// The next message of the list. `draw` gives back the height it took.
+    pub(in crate::ui) fn show(&mut self, ui: &mut Ui, message: Id, draw: impl FnOnce(&mut Ui) -> f32) {
+        let known = self.before.iter().find(|(id, _)| *id == message).map(|(_, h)| *h);
+        let near = ui.clip_rect().expand2(vec2(0.0, 400.0));
+        let far = known.filter(|h| !near.intersects(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), *h))));
+        let height = ui
+            .push_id(message.0, |ui| match far {
+                Some(h) => {
+                    ui.allocate_space(vec2(ui.available_width(), h));
+                    h
+                }
+                None => draw(ui),
+            })
+            .inner;
+        self.now.push((message, height));
+    }
+
+    pub(in crate::ui) fn store(self, ui: &Ui) {
+        if *self.before != self.now {
+            ui.data_mut(|d| d.insert_temp(self.id, std::sync::Arc::new(self.now)));
+        }
+    }
+}
+
+/// How a message's card looks: its colour, the space over and under the
+/// message, and the space right of its text.
+pub(in crate::ui) struct CardLook {
+    pub fill: Color32,
+    pub pad: f32,
+    pub right: f32,
 }
 
 /// The results from one channel that follow each other.
@@ -333,32 +379,17 @@ impl RustCord {
     }
 
     fn result_groups(&self, ui: &mut Ui, t: &Theme, groups: &[Group], out: &mut Clicked) {
-        // Results out of sight keep the room they took and aren't drawn.
-        let heights = ui.id().with("result_heights");
-        let before: std::sync::Arc<Vec<(Id, f32)>> = ui.data(|d| d.get_temp(heights)).unwrap_or_default();
-        let mut now = Vec::with_capacity(before.len());
-        let near = ui.clip_rect().expand2(vec2(0.0, 400.0));
+        let mut heights = Heights::load(ui, ui.id().with("result_heights"));
         for (i, g) in groups.iter().enumerate() {
             ui.push_id(("result_group", i), |ui| self.group_heading(ui, t, g.channel, out));
             ui.add_space(8.0);
             for m in &g.messages {
-                let known = before.iter().find(|(id, _)| *id == m.id).map(|(_, h)| *h);
-                let far = known.filter(|h| !near.intersects(Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), *h))));
-                let height = match far {
-                    Some(h) => {
-                        ui.push_id(m.id.0, |ui| ui.allocate_space(vec2(ui.available_width(), h)));
-                        h
-                    }
-                    None => ui.push_id(m.id.0, |ui| self.result_card(ui, t, m, out)).inner,
-                };
-                now.push((m.id, height));
+                heights.show(ui, m.id, |ui| self.result_card(ui, t, m, out));
                 ui.add_space(8.0);
             }
             ui.add_space(24.0);
         }
-        if *before != now {
-            ui.data_mut(|d| d.insert_temp(heights, std::sync::Arc::new(now)));
-        }
+        heights.store(ui);
     }
 
     /// Over a group: its channel (a click opens it) and, on the right, the
@@ -410,23 +441,26 @@ impl RustCord {
 
     /// A message as the chat draws it, in a card.
     pub(in crate::ui) fn message_card(&self, ui: &mut Ui, t: &Theme, m: &Message, actions: &mut Vec<UiAction>) -> Rect {
+        self.message_card_as(ui, m, CardLook { fill: t.bg_primary, pad: 8.0, right: CHAT_RIGHT }, actions)
+    }
+
+    /// The same in a card of another look, as wide as `ui`.
+    pub(in crate::ui) fn message_card_as(&self, ui: &mut Ui, m: &Message, look: CardLook, actions: &mut Vec<UiAction>) -> Rect {
         // (The chat's own copy if it has one: with what happened to it since.)
         let m = self.store.message(m.channel_id, m.id).unwrap_or(m);
-        Frame::none()
-            .fill(t.bg_primary)
-            .stroke(Stroke::new(1.0_f32, t.border_subtle))
-            .rounding(8.0)
-            .inner_margin(Margin::symmetric(0.0, 8.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 3.0;
-                // (Wider than the card, it's cut at the card's edge.)
-                let clip = Rect::from_x_y_ranges(ui.max_rect().x_range(), Rangef::EVERYTHING).intersect(ui.clip_rect());
-                ui.set_clip_rect(clip);
-                self.message_shown(ui, m, false, false, &mut None, actions);
-            })
-            .response
-            .rect
+        let (at, width) = (ui.cursor().min, ui.available_width());
+        let back = ui.painter().add(egui::Shape::Noop);
+        let room = Rect::from_min_size(pos2(at.x, at.y + look.pad), vec2(width + CHAT_RIGHT - look.right, f32::INFINITY));
+        let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(Layout::top_down(Align::Min)));
+        // An embed or a player wider than the card is cut at the card's edge.
+        // It doesn't make the card wider: what stands at the card's right end
+        // ("Jump") would be out of reach.
+        inside.set_clip_rect(ui.clip_rect().intersect(Rect::from_x_y_ranges(at.x..=at.x + width, Rangef::EVERYTHING)));
+        inside.spacing_mut().item_spacing = vec2(8.0, 3.0);
+        self.message_shown(&mut inside, m, false, false, &mut None, actions);
+        let (card, _) = ui.allocate_exact_size(vec2(width, inside.min_rect().height() + 2.0 * look.pad), Sense::hover());
+        ui.painter().set(back, egui::epaint::RectShape::new(card, 8.0, look.fill, Stroke::new(1.0_f32, self.theme.border_subtle)));
+        card
     }
 
     /// A result: a click on its card opens the message. Returns its height.
@@ -520,6 +554,9 @@ fn bar_menu<A: Copy>(ctx: &egui::Context, t: &Theme, name: &str, toggled: Option
     crate::ui::guild_menu::draw_menu(ctx, t, id.with("area"), pos2(corner.x - width, corner.y), &rows, 0, &mut picked, &mut rects);
     if let Some(r) = rects.first() {
         ctx.data_mut(|d| d.insert_temp(id.with("w"), r.width()));
+        if (r.width() - width).abs() > 0.5 {
+            ctx.request_discard("the menu has another width");
+        }
     }
     let outside = now > opened + 1 && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rects.iter().any(|r: &Rect| r.contains(p))));
     if picked.is_some() || outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {

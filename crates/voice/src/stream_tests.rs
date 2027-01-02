@@ -114,9 +114,17 @@ fn stream_dave_group_follows_the_rtc_server() {
     let codecs = stream_codecs(true, false);
     assert_eq!(codecs.len(), 2);
     assert_eq!(codecs[1]["encode"], true);
-    assert!(h264_selected(&json!({"video_codec":"h264"})));
-    assert!(!h264_selected(&json!({"video_codec":"H265"})));
-    assert!(!h264_selected(&json!({})));
+    let names = |codecs: Vec<Value>| -> Vec<String> { codecs.iter().map(|codec| codec["name"].as_str().unwrap().into()).collect() };
+    assert_eq!(names(codecs), ["opus", "H264"]);
+    let watching = stream_codecs(false, true);
+    assert_eq!((&watching[2]["encode"], &watching[2]["decode"]), (&json!(false), &json!(true)));
+    assert_eq!(names(watching), ["opus", "H264", "VP8"]);
+    // RustCord plays VP8, but never sends it.
+    let available = |codec: &str| [false, true].map(|watching| codec_available(&json!({"video_codec":codec}), watching));
+    assert_eq!(available("h264"), [true, true]);
+    assert_eq!(available("VP8"), [false, true]);
+    assert_eq!(available("H265"), [false, false]);
+    assert!(!codec_available(&json!({}), true));
 }
 
 #[test]

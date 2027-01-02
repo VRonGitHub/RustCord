@@ -102,6 +102,11 @@ fn tag(what: &str, v: &ModView) -> String {
     format!("modview:{what}:{}:{}", v.guild, v.user.id)
 }
 
+/// Discord's sign for a role: a shield with a person in it.
+pub(in crate::ui) fn shield_user(ui: &Ui, rect: Rect, color: Color32) {
+    svg(ui, "shield-user", 24, SHIELD_USER, rect, color);
+}
+
 /// One of Discord's icons, `paths` in a `view` px view box, painted in `rect`.
 fn svg(ui: &Ui, key: &str, view: u32, paths: &[(bool, &str)], rect: Rect, color: Color32) {
     let src = crate::ui::settings_icons::shape(&format!("modview-{key}"), &format!("0 0 {view} {view}"), paths, color);

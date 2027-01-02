@@ -321,6 +321,11 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     ) {
         crate::profile_function!(egui_winit::short_window_event_description(&event));
 
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(observe) = crate::WINDOW_INPUT.get() {
+            observe(window_id, &event);
+        }
+
         // Nb: Make sure this guard is dropped after this function returns.
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {

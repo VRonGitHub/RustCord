@@ -58,9 +58,9 @@ use none as sys;
 use crate::app::RustCord;
 use crate::i18n::{tr, trf};
 use crate::voice_call::OverlayGame;
-use discord::model::{Id, User};
+use discord::model::{Id, ReactionEmoji, User};
 use eframe::egui;
-use model::{Action, Browse, BrowseGuild, Chat, ImageKey, Line, Member, Model, Notice, NoticeKind, Voice};
+use model::{Action, Browse, BrowseGuild, Chat, Emoji, ImageKey, Line, Member, Model, Notice, NoticeKind, Person, Reaction, Voice};
 use std::collections::{HashMap, VecDeque};
 use thread::{Cmd, Config, Event};
 use std::hash::{Hash, Hasher};
@@ -78,6 +78,8 @@ const MAX_NOTICES: usize = 20;
 const CHAT_MESSAGES: usize = 30;
 /// Channels kept as "Recent overlay chats".
 const RECENT_CHATS: usize = 5;
+/// How many people the list for an "@name" offers in the overlay.
+const MOST_NAMES: usize = 6;
 
 #[cfg(windows)]
 pub use win::lock_key_pressed;
@@ -117,6 +119,8 @@ pub struct Overlay {
     /// Picking another channel for the overlay chat, from this server or
     /// (`Some(None)`) your direct messages.
     browse: Option<Option<Id>>,
+    /// The name being typed after an "@" in the overlay chat's message box.
+    names: Option<String>,
     /// Games the overlay has been over since RustCord started, newest
     /// first (Settings > Game Overlay > Games).
     pub seen: Vec<OverlayGame>,
@@ -273,7 +277,10 @@ fn emoji_key(emoji: &str) -> ImageKey {
 /// The emoji in the texts of other people that the overlay shows, each once.
 fn emoji_in(model: &Model) -> Vec<String> {
     let voice = model.voice.iter().flat_map(|v| v.members.iter().map(|m| &m.name).chain([&v.channel_name]).chain(&v.guild_name));
-    let chat = model.chat.iter().flat_map(|c| c.messages.iter().flat_map(|l| [&l.author, &l.text]).chain([&c.title]).chain(&c.subtitle).chain(c.recent.iter().map(|(_, name)| name)));
+    let chat = model.chat.iter().flat_map(|c| {
+        let said = c.messages.iter().flat_map(|l| [&l.author, &l.text].into_iter().chain(l.answers.iter().flat_map(|(who, said)| [who, said])));
+        said.chain([&c.title]).chain(&c.subtitle).chain(c.recent.iter().map(|(_, name)| name)).chain(c.people.iter().map(|p| &p.name))
+    });
     let browse = model.browse.iter().flat_map(|b| b.channels.iter().map(|(_, name, _)| name));
     let notices = model.notices.iter().flat_map(|n| [&n.title, &n.body]);
     let mut found: Vec<String> = Vec::new();
@@ -514,12 +521,19 @@ impl RustCord {
                     self.show_window(ctx);
                 }
             }
-            Action::Send { channel, text } => self.send_from_outside(ctx, channel, text),
+            Action::Send { channel, text, answers } => self.send_from_outside(ctx, channel, text, answers),
+            Action::React { channel, msg, emoji } => {
+                // (Your Super Reaction with it is taken back the same way.)
+                let burst = self.my_reactions_with(channel, msg, &emoji, true).0;
+                self.toggle_reaction(channel, msg, emoji, burst, crate::backend::react_from::HOVER_BAR);
+            }
+            Action::Names(typed) => self.overlay.names = typed,
             Action::Reply(channel) => self.overlay_open_channel(ctx, channel),
             Action::OpenChat(channel) => {
                 self.overlay.chat = Some(channel);
                 self.overlay.chat_closed = false;
                 self.overlay.browse = None;
+                self.overlay.names = None;
                 self.overlay.recent_chats.retain(|c| *c != channel);
                 self.overlay.recent_chats.insert(0, channel);
                 self.overlay.recent_chats.truncate(RECENT_CHATS);
@@ -528,6 +542,7 @@ impl RustCord {
                 // (Opening a chat from a notification unlocks the overlay, as in Discord.)
                 self.overlay.set_unlocked(true);
             }
+            Action::Uncover(channel) => self.uncover_chat(channel),
             Action::CloseChat => {
                 self.overlay.chat = None;
                 self.overlay.chat_closed = true;
@@ -557,8 +572,8 @@ impl RustCord {
     /// RustCord's message box sends one (its typed emoji and mentions turned
     /// into Discord's), but without the box's files. One that can't go now
     /// (slowmode, too long) goes into RustCord's message box instead, which
-    /// says why.
-    pub(crate) fn send_from_outside(&mut self, ctx: &egui::Context, channel: Id, text: String) {
+    /// says why. `answers`: the message it replies to.
+    pub(crate) fn send_from_outside(&mut self, ctx: &egui::Context, channel: Id, text: String, answers: Option<Id>) {
         let nitro = self.store.me.as_ref().and_then(|u| u.premium_type) == Some(2);
         let too_long = text.encode_utf16().count() > if nitro { 4000 } else { 2000 };
         if too_long || self.slowmode_left(channel).is_some() {
@@ -568,10 +583,13 @@ impl RustCord {
             }
             draft.push_str(&text);
             self.overlay_open_channel(ctx, channel);
+            if let Some(msg) = answers {
+                self.start_reply(channel, msg);
+            }
             return;
         }
         let content = self.outgoing_text(&text, channel);
-        self.send_beside_box(channel, content);
+        self.send_beside_box(channel, content, answers);
     }
 
     /// Opens a channel in RustCord's window (the overlay locks).
@@ -630,7 +648,7 @@ impl RustCord {
 
     /// The overlay chat's channel: the one opened in it, else the one open
     /// in RustCord's window.
-    fn overlay_chat_channel(&self) -> Option<Id> {
+    pub(crate) fn overlay_chat_channel(&self) -> Option<Id> {
         if self.overlay.chat_closed {
             return None;
         }
@@ -638,10 +656,10 @@ impl RustCord {
     }
 
     /// That channel, while the chat is on screen: unlocked, or in game with
-    /// "Show window in game".
+    /// "Show window in game" (unless it's hidden while you stream).
     fn overlay_chat_shown(&self) -> Option<Id> {
         let w = &self.voice_ui.prefs.overlay_widgets.chat;
-        self.overlay_chat_channel().filter(|_| self.overlay.unlocked || (w.on && w.pinned))
+        self.overlay_chat_channel().filter(|c| self.overlay.unlocked || (w.on && w.pinned && !self.chat_covered(*c)))
     }
 
     /// A hash of everything the overlay shows.
@@ -685,11 +703,21 @@ impl RustCord {
             }
         }
         if let Some(channel) = self.overlay_chat_shown() {
-            channel.hash(&mut h);
-            if let Some(list) = self.store.messages.get(&channel).map(|m| &m.list) {
-                list.len().hash(&mut h);
+            (channel, self.chat_covered(channel)).hash(&mut h);
+            if let Some(known) = self.store.messages.get(&channel) {
+                let list = &known.list;
+                (list.len(), known.loaded, known.newer).hash(&mut h);
                 for m in list.iter().rev().take(CHAT_MESSAGES) {
-                    (m.id, &m.content, m.attachments.len()).hash(&mut h);
+                    (m.id, &m.content, m.attachments.len(), m.reactions.len()).hash(&mut h);
+                    for r in &m.reactions {
+                        (r.count, r.me, r.me_burst).hash(&mut h);
+                    }
+                }
+            }
+            if self.overlay.unlocked {
+                self.overlay.names.hash(&mut h);
+                for q in self.overlay_quick(channel).iter() {
+                    q.name.hash(&mut h);
                 }
             }
         }
@@ -823,13 +851,24 @@ impl RustCord {
         let placeholder = if guild.is_some() { trf("Message #{name}", &[("name", &name)]) } else { trf("Message @{name}", &[("name", &name)]) };
         let title = if guild.is_some() { format!("#{name}") } else { name };
         let subtitle = guild.and_then(|g| self.store.guilds.get(&g)).map(|g| g.guild.name.clone());
+        let covered = self.chat_covered(channel);
+        let known = self.store.messages.get(&channel).filter(|_| !covered);
+        let newest = known.is_some_and(|m| m.loaded && !m.newer);
         let mut lines = Vec::with_capacity(CHAT_MESSAGES);
         let mut avatars = Vec::with_capacity(CHAT_MESSAGES);
-        if let Some(list) = self.store.messages.get(&channel).map(|m| &m.list) {
+        if let Some(list) = known.map(|m| &m.list) {
             let mut last: Option<(Id, u64)> = None;
             for m in list.iter().skip(list.len().saturating_sub(CHAT_MESSAGES)) {
                 let at = m.id.0 >> 22;
-                let grouped = last.is_some_and(|(a, t)| a == m.author.id && at.saturating_sub(t) < 7 * 60 * 1000);
+                let answers = m.referenced_message.as_deref().map(|r| {
+                    let said = self.readable_mentions(guild, channel, &r.content);
+                    let said = match r.attachments.first() {
+                        Some(a) if said.is_empty() => a.filename.clone(),
+                        _ => said.split_whitespace().collect::<Vec<_>>().join(" "),
+                    };
+                    (self.store.name_in(guild, Some(channel), &r.author), said)
+                });
+                let grouped = answers.is_none() && last.is_some_and(|(a, t)| a == m.author.id && at.saturating_sub(t) < 7 * 60 * 1000);
                 last = Some((m.author.id, at));
                 let mut text = self.readable_mentions(guild, channel, &m.content);
                 for a in &m.attachments {
@@ -839,15 +878,49 @@ impl RustCord {
                     text.push_str(&a.filename);
                 }
                 let author = self.store.name_in(guild, Some(channel), &m.author);
-                lines.push(Line { id: m.id, author, avatar: None, time: crate::ui::short_time(&m.timestamp).to_string(), text, grouped });
+                let reactions = m.reactions.iter().map(|r| Reaction { with: Emoji { emoji: r.emoji.clone(), picture: 0 }, count: r.count, mine: r.me || r.me_burst }).collect();
+                lines.push(Line { id: m.id, author, avatar: None, time: crate::ui::short_time(&m.timestamp).to_string(), text, grouped, answers, reactions });
                 avatars.push(avatar_url(&m.author));
             }
         }
         for (line, url) in lines.iter_mut().zip(avatars) {
             line.avatar = Some(self.overlay_image(url, AVATAR_PX, true));
+            for r in &mut line.reactions {
+                r.with.picture = self.overlay_emoji(&r.with.emoji);
+            }
         }
+        let quick: Vec<_> = self.overlay_quick(channel).iter().map(|q| q.emoji.clone()).collect();
+        let quick = quick.into_iter().map(|emoji| Emoji { picture: self.overlay_emoji(&emoji), emoji }).collect();
+        let people = match self.overlay.names.clone().filter(|_| self.overlay.unlocked) {
+            Some(typed) => self.people_called(channel, &typed, MOST_NAMES),
+            None => Vec::new(),
+        };
+        let people = people
+            .into_iter()
+            .map(|(name, tag, user)| Person { name, tag, user: user.map(|u| (u.id, self.overlay_image(avatar_url(&u), AVATAR_PX, true))) })
+            .collect();
         let recent = self.overlay.recent_chats.iter().filter_map(|id| self.store.channels.get(id).map(|c| (*id, self.store.label(c)))).collect();
-        Chat { channel, guild, title, subtitle, placeholder, can_send, messages: lines, recent }
+        let people_for = self.overlay.names.clone().unwrap_or_default();
+        Chat { channel, guild, title, subtitle, placeholder, can_send, quick, people, people_for, messages: lines, newest, covered, recent }
+    }
+
+    /// The reactions on the overlay chat's message buttons: the same as in
+    /// RustCord's window, none where you may not react.
+    fn overlay_quick(&self, channel: Id) -> Arc<[crate::ui::emoji_frecency::QuickReaction]> {
+        if self.can_add_reactions(channel) {
+            self.quick_reactions(channel, crate::ui::emoji_frecency::QuickPlace::HoverBar)
+        } else {
+            Arc::new([])
+        }
+    }
+
+    /// An emoji's picture for the overlay (a server's own one doesn't move there).
+    fn overlay_emoji(&mut self, emoji: &ReactionEmoji) -> ImageKey {
+        let url = match (emoji.id, emoji.name.as_deref()) {
+            (Some(id), _) => crate::ui::emoji_img(id, false, 48),
+            (None, name) => crate::emoji::twemoji_url(name.unwrap_or_default()),
+        };
+        self.overlay_image(url, EMOJI_PX, false)
     }
 }
 
@@ -950,7 +1023,8 @@ mod tests {
             status: "Voice Connected".into(),
             connected: true,
         };
-        let line = |id: u64, author: &str, text: &str, grouped: bool| Line { id: Id(id << 22), author: author.into(), avatar: None, time: "14:05".into(), text: text.into(), grouped };
+        let line = |id: u64, author: &str, text: &str, grouped: bool| Line { id: Id(id << 22), author: author.into(), time: "14:05".into(), text: text.into(), grouped, ..Default::default() };
+        let emoji = |e: &str| Emoji { emoji: ReactionEmoji::unicode(e), picture: emoji_key(e) };
         let chat = Chat {
             channel: Id(9),
             guild: Some(Id(2)),
@@ -958,7 +1032,16 @@ mod tests {
             subtitle: Some("RustCord Test Bench".into()),
             placeholder: "Message #general".into(),
             can_send: true,
-            messages: vec![line(1, "Kovanth", "anyone up for a round?", false), line(2, "Kovanth", "lobby's open", true), line(3, "Scynder", "give me five minutes, finishing a match", false)],
+            quick: vec![emoji("😂"), emoji("👍"), emoji("❤️")],
+            people: vec![],
+            people_for: String::new(),
+            messages: vec![
+                line(1, "Kovanth", "anyone up for a round?", false),
+                Line { reactions: vec![Reaction { with: emoji("👍"), count: 2, mine: true }, Reaction { with: emoji("🎮"), count: 1, mine: false }], ..line(2, "Kovanth", "lobby's open", true) },
+                Line { answers: Some(("Kovanth".into(), "anyone up for a round?".into())), ..line(3, "Scynder", "give me five minutes, finishing a match", false) },
+            ],
+            newest: true,
+            covered: false,
             recent: vec![],
         };
         let notices = vec![
@@ -1002,6 +1085,79 @@ mod tests {
         assert_eq!(emoji_key("🎮"), image_key(&crate::emoji::twemoji_url("🎮"), EMOJI_PX));
     }
 
+    /// The overlay's chat with these events, one frame for each: what it asked for.
+    fn chat_frames(ctx: &egui::Context, state: &mut ui::State, model: &Model, frames: Vec<Vec<egui::Event>>) -> Vec<Action> {
+        let mut asked = Vec::new();
+        for events in frames {
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0))), events, ..Default::default() };
+            let image = |_: ImageKey| None;
+            let input = ui::Input { model, unlocked: true, image: &image, now: Instant::now(), refused: false, fullscreen: false };
+            asked.extend(ui::run(ctx, raw, state, &input).1.actions);
+        }
+        asked
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        let press = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        vec![press(true), press(false)]
+    }
+
+    fn click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        vec![vec![egui::Event::PointerMoved(at)], vec![], vec![button(true)], vec![button(false)], vec![]]
+    }
+
+    #[test]
+    fn a_message_is_reacted_to_and_answered_in_the_overlay() {
+        let model = full_model(Instant::now());
+        let (ctx, mut state) = (egui::Context::default(), ui::State::default());
+        crate::style::install_fonts(&ctx);
+        chat_frames(&ctx, &mut state, &model, vec![vec![]; 4]);
+        let chat = ctx.memory(|m| m.area_rect(egui::Id::new(("overlay_widget", crate::voice_call::OverlayWidgetKind::Chat as u8)))).unwrap();
+        // The pointer goes down the chat until it's on a message: that one has the buttons.
+        let mut y = chat.top() + 60.0;
+        while state.over.is_none() && y < chat.bottom() {
+            chat_frames(&ctx, &mut state, &model, vec![vec![egui::Event::PointerMoved(egui::pos2(chat.center().x, y))], vec![]]);
+            y += 6.0;
+        }
+        let (msg, bar) = state.over.expect("a message with its buttons");
+        let asked = chat_frames(&ctx, &mut state, &model, click(bar.left_center() + egui::vec2(17.0, 0.0)));
+        assert!(asked.iter().any(|a| matches!(a, Action::React { channel: Id(9), msg: m, emoji } if *m == msg && emoji.name.as_deref() == Some("😂"))));
+        // The last button answers it: the next message sent goes to it.
+        let (_, bar) = state.over.expect("still there, with the pointer on it");
+        chat_frames(&ctx, &mut state, &model, click(bar.right_center() - egui::vec2(17.0, 0.0)));
+        assert_eq!(state.answers.as_ref().map(|a| a.0), Some(msg));
+        let asked = chat_frames(&ctx, &mut state, &model, vec![vec![egui::Event::Text("on my way".into())], key(egui::Key::Enter)]);
+        assert!(asked.iter().any(|a| matches!(a, Action::Send { channel: Id(9), text, answers } if text == "on my way" && *answers == Some(msg))));
+        assert!(state.answers.is_none() && state.draft.is_empty());
+    }
+
+    #[test]
+    fn a_name_is_picked_from_the_list_in_the_overlay() {
+        let mut model = full_model(Instant::now());
+        let (ctx, mut state) = (egui::Context::default(), ui::State::default());
+        crate::style::install_fonts(&ctx);
+        chat_frames(&ctx, &mut state, &model, vec![vec![]; 3]);
+        ctx.memory_mut(|m| m.request_focus(ui::chat_box(Id(9))));
+        let asked = chat_frames(&ctx, &mut state, &model, vec![vec![], vec![egui::Event::Text("gg @ko".into())], vec![]]);
+        assert!(asked.iter().any(|a| matches!(a, Action::Names(Some(typed)) if typed == "ko")));
+        let chat = model.chat.as_mut().unwrap();
+        chat.people = vec![Person { name: "Kovanth".into(), tag: "kovanth".into(), user: None }, Person { name: "Korro".into(), tag: "korro".into(), user: None }];
+        chat.people_for = "ko".into();
+        // Down, then Enter: the second one, and nothing is sent.
+        let asked = chat_frames(&ctx, &mut state, &model, vec![vec![], key(egui::Key::ArrowDown), key(egui::Key::Enter), vec![]]);
+        assert_eq!(state.draft, "gg @korro ");
+        assert!(!asked.iter().any(|a| matches!(a, Action::Send { .. })));
+        assert!(asked.iter().any(|a| matches!(a, Action::Names(None))), "the list goes");
+        // The names of the letters before don't stand in for somebody else's.
+        chat_frames(&ctx, &mut state, &model, vec![vec![egui::Event::Text("@kov".into())], vec![], key(egui::Key::Enter), vec![]]);
+        assert_eq!(state.draft, "gg @korro @kovanth ");
+        // Esc closes the list and nothing else; the next Enter sends.
+        chat_frames(&ctx, &mut state, &model, vec![vec![egui::Event::Text("@ko".into())], vec![], key(egui::Key::Escape), vec![]]);
+        let asked = chat_frames(&ctx, &mut state, &model, vec![key(egui::Key::Enter)]);
+        assert!(asked.iter().any(|a| matches!(a, Action::Send { text, .. } if text == "gg @korro @kovanth @ko")));
+    }
+
     /// Unlocked, a widget is dragged from anywhere on it that isn't a text box.
     #[test]
     fn widgets_are_dragged_from_anywhere_on_them() {
@@ -1025,8 +1181,7 @@ mod tests {
                     let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
                     let image = |_: ImageKey| None;
                     let input = ui::Input { model: &model, unlocked: true, image: &image, now, refused: false, fullscreen: false };
-                    let mut out = ui::Output::default();
-                    let _ = ctx.run(raw, |ctx| out = ui::show(ctx, state, &input));
+                    let (_, out) = ui::run(&ctx, raw, state, &input);
                     out.actions.iter().any(|a| matches!(a, Action::Layout(l) if place(l) != place(&model.layout)))
                 };
                 for _ in 0..4 {
@@ -1082,6 +1237,9 @@ mod tests {
             ("clear", false, false),
             ("browse", true, false),
             ("none", true, false),
+            ("hover", true, false),
+            ("names", true, false),
+            ("covered", true, false),
         ] {
             let mut model = model.clone();
             match name {
@@ -1098,6 +1256,15 @@ mod tests {
                     model.browse = Some(Browse { at: Some(Id(2)), guilds: vec![guild(1, "Rust"), guild(2, "Test Bench"), guild(3, "Ökologie")], channels });
                 }
                 "none" => model.chat = None,
+                "covered" => {
+                    let chat = model.chat.as_mut().unwrap();
+                    (chat.covered, chat.messages) = (true, Vec::new());
+                }
+                "names" => {
+                    let chat = model.chat.as_mut().unwrap();
+                    let person = |id: u64, name: &str, tag: &str| Person { name: name.into(), tag: tag.into(), user: (id > 0).then_some((Id(id << 22), 0)) };
+                    chat.people = vec![person(2, "Kovanth", "kovanth"), person(3, "Ökologie mit einem sehr langen Namen, der hier nicht hineinpasst", "oeko"), person(0, "@everyone", "everyone")];
+                }
                 _ => {}
             }
             let ctx = egui::Context::default();
@@ -1106,6 +1273,9 @@ mod tests {
             ctx.style_mut(|s| s.interaction.selectable_labels = false);
             let mut state = ui::State::default();
             state.panel = panel;
+            if name == "names" {
+                (state.draft, state.draft_channel, state.answers) = ("gg @".into(), Some(9), Some((Id(3 << 22), "Scynder".into())));
+            }
             let mut textures = raster::Textures::default();
             let mut out = ui::Output::default();
             // Enough frames for areas to size themselves (on their first)
@@ -1115,11 +1285,23 @@ mod tests {
                 let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), ..Default::default() };
                 let image = |_: ImageKey| None;
                 let typing = name == "typing";
-                if typing {
-                    ctx.memory_mut(|m| m.request_focus(egui::Id::new(("overlay_chat_box", 9u64))));
+                let mut raw = raw;
+                if name == "hover" {
+                    // (The second message, in the chat's place at the bottom right.)
+                    let chat = ctx.memory(|m| m.area_rect(egui::Id::new(("overlay_widget", crate::voice_call::OverlayWidgetKind::Chat as u8))));
+                    raw.events.extend(chat.map(|r| egui::Event::PointerMoved(r.center() + egui::vec2(0.0, 20.0))));
+                }
+                if typing || name == "names" {
+                    let id = ui::chat_box(Id(9));
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    let mut edit = egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+                    let end = egui::text::CCursor::new(state.draft.chars().count());
+                    edit.cursor.set_char_range(Some(egui::text_selection::CCursorRange::one(end)));
+                    edit.store(&ctx, id);
                 }
                 let input = ui::Input { model: &model, unlocked, image: &image, now, refused: false, fullscreen: typing };
-                let f = ctx.run(raw, |ctx| out = ui::show(ctx, &mut state, &input));
+                let (f, drawn) = ui::run(&ctx, raw, &mut state, &input);
+                out = drawn;
                 textures.set(&f.textures_delta);
                 full = Some(f);
             }

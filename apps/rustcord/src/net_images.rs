@@ -117,12 +117,23 @@ enum Entry {
 /// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`, `#fit=`): the server
 /// never sees it, so cache and fetch by the URL without it.
 fn without_fragment(uri: &str) -> &str {
+    // The still of a GIF has an extra '?' so egui won't play it itself.
+    // The player takes it back off. Use the same address here, or the two
+    // downloads can run side by side, each keeping the whole file in RAM.
+    if let Some(key) = uri.strip_suffix("#still") {
+        return crate::video::clip_source(key);
+    }
     uri.split('#').next().unwrap_or(uri)
 }
 
-/// A downloaded SVG, drawn by [`crate::svg`] at the size it's shown at.
+/// Where Discord keeps its own art. What people upload is never there.
+const ART: [&str; 3] = ["https://discord.com/assets/", "https://cdn.discordapp.com/assets/", "https://cdn.discordapp.com/quests/"];
+
+/// A downloaded SVG, drawn by [`crate::svg`] at the size it's shown at: one of
+/// Discord's own. How much work an SVG takes is up to whoever made it, so
+/// nobody else's is drawn (Discord web shows them as files, too).
 fn is_svg(uri: &str) -> bool {
-    without_fragment(uri).split('?').next().unwrap_or(uri).ends_with(".svg")
+    ART.iter().any(|place| uri.starts_with(place)) && without_fragment(uri).split('?').next().unwrap_or(uri).ends_with(".svg")
 }
 
 /// `#fit=<w>x<h>`: a picture drawn at most that big (in pixels), however big
@@ -546,8 +557,15 @@ impl LruTextures {
         let mut gone_clips = HashSet::new();
         let still_used: HashSet<String> = {
             let mut cache = self.cache.lock().expect("textures");
+            // When the window loses focus a playing GIF shows its still.
+            // Keep that texture with the clip. Expiring it after 45 seconds
+            // meant downloading the whole GIF again on a change of focus.
+            let playing: HashSet<_> = cache.iter()
+                .filter(|((uri, _), tex)| tex.frame.is_some() && !drop(uri, tex))
+                .map(|((uri, _), _)| crate::video::clip_source(uri).to_owned())
+                .collect();
             cache.retain(|(uri, _), tex| {
-                let keep = !drop(uri, tex);
+                let keep = !drop(uri, tex) || (uri.ends_with("#still") && playing.contains(without_fragment(uri)));
                 if !keep {
                     gone += 1;
                     if tex.frame.is_some() {
@@ -569,18 +587,44 @@ impl LruTextures {
     }
 }
 
+/// What a nearby copy of this clip can show without changing its texture.
+pub fn shown_frame(clip: &str) -> Option<usize> {
+    let cache = TEXTURES.get()?.cache.lock().ok()?;
+    cache.iter().find_map(|((uri, _), tex)| if uri == clip { tex.frame } else { None })
+}
+
+/// The picture at `uri` in another size, if one is loaded already: the
+/// biggest. It stands in while the size that is wanted is on its way.
+pub fn other_size(uri: &str) -> Option<SizedTexture> {
+    let mut cache = TEXTURES.get()?.cache.lock().expect("textures");
+    // (A clip has frames, and a stand-in of its own.)
+    let others = cache.iter_mut().filter(|((other, _), tex)| tex.frame.is_none() && same_picture(uri, other));
+    let (_, tex) = others.max_by_key(|(_, tex)| tex.handle.size())?;
+    (tex.used, tex.seen) = (Instant::now(), Instant::now());
+    Some(SizedTexture::from_handle(&tex.handle))
+}
+
+/// Whether two addresses are the same file's: Discord's servers make copies of
+/// one in the size and format that the address asks for.
+fn same_picture(a: &str, b: &str) -> bool {
+    fn parts(uri: &str) -> (&str, impl Iterator<Item = &str>) {
+        let (file, asked) = uri.split_once('?').unwrap_or((uri, ""));
+        (file, asked.split('&').filter(|p| !matches!(p.split('=').next(), Some("" | "width" | "height" | "size" | "format" | "quality"))))
+    }
+    let ((file_a, rest_a), (file_b, rest_b)) = (parts(a), parts(b));
+    file_a == file_b && rest_a.eq(rest_b)
+}
+
 /// A playing clip has moved on to frame `idx` (see `video::show_pictures`):
 /// writes it into the textures that show the clip.
 pub fn show_picture(clip: &str, idx: usize, image: impl FnOnce() -> Arc<egui::ColorImage>) {
     let Some(textures) = TEXTURES.get() else { return };
     let mut cache = textures.cache.lock().expect("textures");
-    let mut behind: Vec<_> = cache.iter_mut().filter(|((uri, _), tex)| uri == clip && tex.frame.is_some_and(|f| f != idx)).collect();
-    if behind.is_empty() {
-        return;
-    }
-    let image = image();
-    for ((_, options), tex) in &mut behind {
-        tex.put(image.clone(), *options);
+    // Usually just one texture. Share the pixels if it has several, and
+    // don't decode anything if they're already showing this frame.
+    let image = std::cell::LazyCell::new(image);
+    for ((_, options), tex) in cache.iter_mut().filter(|((uri, _), tex)| uri == clip && tex.frame.is_some_and(|f| f != idx)) {
+        tex.put(Arc::clone(&image), *options);
         tex.frame = Some(idx);
         (tex.used, tex.seen) = (Instant::now(), Instant::now());
     }
@@ -1255,9 +1299,36 @@ mod decode_order_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{addresses, ask, asked_for, fit_of, log_url, shrink_to_cover};
+    use super::{addresses, ask, asked_for, fit_of, is_svg, log_url, same_picture, shrink_to_cover};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn the_still_and_the_clip_share_one_download() {
+        for url in ["https://example.org/a.gif", "https://example.org/a.gif?size=64", "https://example.org/a.webp?animated=true", "https://example.org/img?name=a.gif"] {
+            let key = crate::video::clip_key(url);
+            let still = format!("{key}#still");
+            assert_eq!(super::without_fragment(&still), url);
+            assert_eq!(super::without_fragment(&still), crate::video::clip_source(&key));
+        }
+        assert_eq!(super::without_fragment("https://example.org/a.gif?#fit=100x100"), "https://example.org/a.gif?");
+    }
+
+    #[test]
+    fn a_playing_gif_keeps_its_still_until_it_leaves() {
+        use super::{egui, Instant, LruTextures, Texture};
+        let ctx = egui::Context::default();
+        let cache = LruTextures { cache: Default::default(), last_sweep: std::sync::Mutex::new(Instant::now()) };
+        let still = "https://example.org/a.gif?#still";
+        for (uri, frame) in [(still, None), ("https://example.org/a.gif?#@shown=480x270", Some(1)), ("https://example.org/b.gif?#still", None)] {
+            let handle = ctx.load_texture(uri, egui::ColorImage::new([1, 1], egui::Color32::WHITE), Default::default());
+            let tex = Texture { handle, used: Instant::now(), seen: Instant::now(), frame };
+            cache.cache.lock().unwrap().insert((uri.into(), Default::default()), tex);
+        }
+        assert_eq!(cache.evict(&ctx, |_, tex| tex.frame.is_none(), true), 1);
+        assert!(cache.cache.lock().unwrap().contains_key(&(still.into(), Default::default())));
+        assert_eq!(cache.evict(&ctx, |_, _| true, true), 2);
+    }
 
     #[test]
     fn a_picture_that_came_whole_is_shrunk_as_discord_would_have() {
@@ -1268,6 +1339,39 @@ mod tests {
         assert_eq!(came(400, 300), None);
         assert_eq!(came(401, 301), None);
         assert_eq!(asked_for("https://cdn.discordapp.com/attachments/1/2/a.png?ex=1", &image::DynamicImage::new_rgba8(4000, 3000)), None);
+    }
+
+    #[test]
+    fn only_discords_own_art_is_drawn_as_an_svg() {
+        for art in ["https://discord.com/assets/ea08bfae3e0ab96d.svg", "https://cdn.discordapp.com/assets/content/bc32.svg?size=64#fit=10x10", "https://cdn.discordapp.com/quests/1/logo.svg"] {
+            assert!(is_svg(art), "{art}");
+        }
+        for other in [
+            "https://cdn.discordapp.com/attachments/1/2/assets/a.svg",
+            "https://media.discordapp.net/attachments/1/2/a.svg?width=10&height=10",
+            "https://images-ext-1.discordapp.net/external/a/https/discord.com/assets/a.svg",
+            "https://discord.com.example/assets/a.svg",
+            "https://example.com/?https://discord.com/assets/a.svg",
+            "https://discord.com/assets/a.png",
+        ] {
+            assert!(!is_svg(other), "{other}");
+        }
+    }
+
+    /// The chat's small copy stands in for the big one, and no other picture does.
+    #[test]
+    fn a_picture_is_known_in_every_size() {
+        let big = "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&format=webp&width=1600&height=1000";
+        assert!(same_picture(big, "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3&width=400&height=250"));
+        assert!(same_picture("https://cdn.discordapp.com/avatars/1/a.webp?size=1024", "https://cdn.discordapp.com/avatars/1/a.webp?size=80"));
+        for other in [
+            "https://media.discordapp.net/attachments/1/3/a.png?ex=1&is=2&hm=3&width=400&height=250",
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=4&width=400&height=250",
+            "https://media.discordapp.net/attachments/1/2/a.png?ex=1&is=2&hm=3#still",
+            "https://media.discordapp.net/attachments/1/2/a.png",
+        ] {
+            assert!(!same_picture(big, other), "{other}");
+        }
     }
 
     #[test]

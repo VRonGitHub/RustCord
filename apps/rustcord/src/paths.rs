@@ -13,6 +13,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// Whether `name` is a file's name and no more: joined to a folder, it stays in
+/// there. (A whole path would take the folder's place.)
+pub fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+}
+
 fn project() -> Option<directories::ProjectDirs> {
     if cfg!(test) {
         return None;
@@ -79,6 +85,18 @@ fn copy_settings(from: &Path, to: &Path) -> std::io::Result<()> {
 pub fn cache_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| project().map(|d| d.cache_dir().to_path_buf())).clone()
+}
+
+/// The folder other programs keep their settings in and your home folder, to look for another
+/// client's settings (`ui::vencord_import`). A test window can be given one for both.
+pub fn other_programs() -> Option<(PathBuf, PathBuf)> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(dir) = crate::diagnostics::dev_var_os("RUSTCORD_DEV_HOME") {
+        return Some((dir.clone().into(), dir.into()));
+    }
+    directories::BaseDirs::new().map(|dirs| (dirs.config_dir().to_path_buf(), dirs.home_dir().to_path_buf()))
 }
 
 #[cfg(test)]

@@ -248,6 +248,10 @@ pub enum Command {
     /// Who READY tells Rich Presence programs they talk to. They can connect
     /// from then on; `Null` closes the pipe again.
     RpcUser(serde_json::Value),
+    /// You join a party of this application's game: it's told the secret.
+    JoinGame { app: Id, secret: String },
+    /// AI apps can connect to RustCord from now on, or no longer (see `mcp`).
+    Mcp(bool),
     /// The games' Rich Presence activities now (application ID, RPC activity):
     /// resolved (name, images) and put in your presence. Empty clears them.
     RpcActivities(Vec<(String, serde_json::Value)>),
@@ -377,6 +381,8 @@ fn looked_up<E: std::fmt::Display>(result: Result<discord::http::InviteLookup, E
 
 pub enum Event {
     Gateway(GatewayEvent),
+    /// Something a tool of an AI app needs the window's thread for.
+    Mcp(crate::mcp::Job),
     /// Discord refused the login on a request: the session is over, as
     /// with the gateway's `AuthFailed` (see `Http::login_refused`).
     LoginRefused,
@@ -391,6 +397,9 @@ pub enum Event {
     /// Accepting this person's friend request needs confirming: you share
     /// no friends or small servers with them.
     FriendStranger { user: Id },
+    /// Discord refused a friend request made with a button: `why`, in its
+    /// words, has `{name}` where the person's name goes.
+    FriendRefused { user: Id, why: String },
     /// A queued friend-list change for this person has been sent (`ok`:
     /// Discord made it) or dropped.
     RelationshipDone { user: Id, ok: bool },
@@ -889,7 +898,10 @@ async fn relationship_queue(mut rx: UnboundedReceiver<RelJob>) {
                         // (Whoever asked for a block says why it failed.)
                         RelOp::Block { .. } => {}
                         RelOp::Add(request) if request.stranger => em.emit(Event::Error(crate::i18n::trf("Couldn't accept the friend request: {error}", &[("error", &error)]))),
-                        _ => em.emit(Event::Error(crate::i18n::trf("Couldn't update friend: {error}", &[("error", &error)]))),
+                        op => match e.downcast_ref().filter(|_| matches!(op, RelOp::Add(_))).and_then(|api| friend_refusal(api, "{name}")) {
+                            Some(why) => em.emit(Event::FriendRefused { user, why }),
+                            None => em.emit(Event::Error(crate::i18n::trf("Couldn't update friend: {error}", &[("error", &error)]))),
+                        },
                     }
                     // Signed out, locked or asked to verify: don't keep going.
                     if matches!(status, Some(401 | 403)) || code == Some(40002) {
@@ -983,6 +995,7 @@ fn error_text(e: &anyhow::Error) -> String {
     match GivenUp::of(e) {
         Some(GivenUp::Captcha) => crate::i18n::tr("Discord wanted a captcha").into(),
         Some(GivenUp::Verify) => crate::i18n::tr("Multi-factor authentication cancelled").into(),
+        None if e.is::<discord::http::SlowDown>() => crate::i18n::tr("You are being rate limited.").into(),
         None => format!("{e:#}"),
     }
 }
@@ -1226,6 +1239,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     let mut member_search = MemberSearch::default();
     let mut registry: Option<JoinHandle<()>> = None;
+    let mut mcp = crate::mcp::server::Server::default();
     // Searches on their way, by place (None: all your DMs).
     let mut searching: HashMap<Option<Id>, JoinHandle<()>> = HashMap::new();
     // The voice call, and where you are (to resend op 4 on mute / deafen).
@@ -1273,7 +1287,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Rich Presence: the local discord-ipc pipe, and the games' activities as
     // they go into your presence (with a generation so a slow lookup can't
     // overwrite a newer update).
-    let rpc_user: crate::rpc::SharedUser = std::sync::Arc::new(std::sync::Mutex::new(serde_json::Value::Null));
+    let mut rpc = crate::rpc::Pipe::default();
     // "Listening to Spotify" (beside the games' activities), the token it is read with
     // (None: Spotify isn't connected or doesn't show as status; looked up again later)
     // and whether a look is under way.
@@ -1305,7 +1319,6 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     // Picture URLs Discord didn't take as external assets: not asked for again
     // (a game repeating them would otherwise repeat the request each update).
     let rpc_assets_failed: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Default::default();
-    let mut rpc_server: Option<tokio::task::JoinHandle<()>> = None;
 
     // Friend-list changes, one at a time and paced (see `relationship_queue`).
     let rel_queue = {
@@ -1786,19 +1799,12 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     }
                 }
             }
-            Command::RpcUser(user) => {
-                if user.is_null() {
-                    if let Some(server) = rpc_server.take() {
-                        server.abort();
-                    }
-                } else if rpc_server.is_none() {
-                    // (It outlives the session it's started in.)
-                    let (user, em) = (rpc_user.clone(), base.clone());
-                    rpc_server = Some(tokio::spawn(crate::rpc::serve(user, move |e| em.emit(Event::Rpc(e)))));
-                }
-                if let Ok(mut u) = rpc_user.lock() {
-                    *u = user;
-                }
+            Command::Mcp(on) => mcp.set(on, &base),
+            // (It outlives the session it's started in.)
+            Command::RpcUser(user) => rpc.set(user, &base),
+            Command::JoinGame { app, secret } => {
+                let told = rpc.join(&app.to_string(), &secret);
+                log::info!("game: {}", if told { "told which party to join" } else { "gone before it could be told which party to join" });
             }
             Command::RpcActivities(list) => {
                 let gen = rpc_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -2392,9 +2398,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             }
             Command::Search { guild, channel, dms, query, filters } => {
                 let (http, em) = (http.clone(), em.clone());
-                // (The one before in the same place isn't waited for any more.)
+                // (The one before in the same place isn't waited for any more,
+                // unless one of the two is an AI app's.)
                 let place = search_place(guild, channel, dms);
-                if let Some(before) = searching.remove(&place) {
+                let of_window = !query.starts_with(crate::mcp::SEARCH);
+                if let Some(before) = of_window.then(|| searching.remove(&place)).flatten() {
                     before.abort();
                 }
                 let search = tokio::spawn(async move {
@@ -2405,7 +2413,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                     };
                     em.emit(Event::Search { place, query, filters, result, channels });
                 });
-                searching.insert(place, search);
+                if of_window {
+                    searching.insert(place, search);
+                }
             }
             Command::FetchMentions { before, guild, roles, everyone } => {
                 let (http, em) = (http.clone(), em.clone());
@@ -2737,7 +2747,7 @@ async fn fetch_list(client: &reqwest::Client, url: &str, etag: Option<String>, m
 /// (web modules 237309, 125233 and the error codes it knows). `api` is
 /// Discord's answer, if it gave one; `error` the whole story, for the log.
 fn friend_request_error(api: Option<&discord::http::ApiError>, error: &str, name: &str) -> String {
-    use crate::i18n::{tr, trf};
+    use crate::i18n::tr;
     log::warn!("friend request to {name} refused: {error}");
     let Some(api) = api else {
         return tr("A network error has occurred.").into();
@@ -2749,16 +2759,22 @@ fn friend_request_error(api: Option<&discord::http::ApiError>, error: &str, name
     if api.message.contains("note") {
         return tr("Notes can only contain plain text and must be under 120 characters.").into();
     }
+    friend_refusal(api, name).unwrap_or_else(|| tr("Hm, that didn't work. Double-check that the username is correct.").into())
+}
+
+/// The same for the error codes that say what is wrong.
+fn friend_refusal(api: &discord::http::ApiError, name: &str) -> Option<String> {
+    use crate::i18n::{tr, trf};
     let text = match api.code {
-        Some(80000) => return trf("{name} is not accepting friend requests. They'll have to add you to become friends.", &[("name", &name)]),
+        Some(80000) => return Some(trf("{name} is not accepting friend requests. They'll have to add you to become friends.", &[("name", &name)])),
         Some(30002) => "You've maxed out your friend list. Welcome to the elite 1,000 friends club!",
         Some(80007) => "You're already friends with that user!",
         Some(40068 | 340007) => "Your account has limited access",
         Some(30059) => "You've maxed out your block list.",
         Some(30078) => "You've maxed out your pending outgoing friend requests.",
-        _ => "Hm, that didn't work. Double-check that the username is correct.",
+        _ => return None,
     };
-    tr(text).into()
+    Some(tr(text).into())
 }
 
 pub fn spawn_theme_fetch(client: reqwest::Client, url: String, em: Emitter) {

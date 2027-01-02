@@ -46,6 +46,17 @@ impl PanelState {
     }
 }
 
+/// RustCord: a panel is laid out with the size it had in the frame before. When what is in it has
+/// another one now, this frame would show the panel and everything beside it in the wrong place,
+/// and the next one would make them jump: it is laid out again before it is shown instead. (Not
+/// for contents that don't fit into a fixed size: those are as big as in the frame before.)
+fn lay_out_again_if_resized(ui: &Ui, before: Option<f32>, laid_out: f32, is: f32) {
+    let differs = |from: f32| (is - from).abs() > 0.5;
+    if differs(laid_out) && before.map_or(true, differs) && !ui.is_sizing_pass() {
+        ui.ctx().request_discard("a panel has another size");
+    }
+}
+
 // ----------------------------------------------------------------------------
 
 /// [`Left`](Side::Left) or [`Right`](Side::Right)
@@ -236,9 +247,10 @@ impl SidePanel {
         let available_rect = ui.available_rect_before_wrap();
         let mut panel_rect = available_rect;
         let mut width = default_width;
+        let before = PanelState::load(ui.ctx(), id).map(|state| state.rect.width());
         {
-            if let Some(state) = PanelState::load(ui.ctx(), id) {
-                width = state.rect.width();
+            if let Some(before) = before {
+                width = before;
             }
             width = clamp_to_range(width, width_range).at_most(available_rect.width());
             side.set_rect_width(&mut panel_rect, width);
@@ -329,6 +341,7 @@ impl SidePanel {
             ui.ctx().set_cursor_icon(cursor_icon);
         }
 
+        lay_out_again_if_resized(ui, before, panel_rect.width(), rect.width());
         PanelState { rect }.store(ui.ctx(), id);
 
         {
@@ -723,12 +736,11 @@ impl TopBottomPanel {
         let available_rect = ui.available_rect_before_wrap();
         let mut panel_rect = available_rect;
 
-        let mut height = if let Some(state) = PanelState::load(ui.ctx(), id) {
-            state.rect.height()
-        } else {
+        let before = PanelState::load(ui.ctx(), id).map(|state| state.rect.height());
+        let mut height = before.unwrap_or_else(|| {
             default_height
                 .unwrap_or_else(|| ui.style().spacing.interact_size.y + frame.inner_margin.sum().y)
-        };
+        });
         {
             height = clamp_to_range(height, height_range).at_most(available_rect.height());
             side.set_rect_height(&mut panel_rect, height);
@@ -821,6 +833,7 @@ impl TopBottomPanel {
             ui.ctx().set_cursor_icon(cursor_icon);
         }
 
+        lay_out_again_if_resized(ui, before, panel_rect.height(), rect.height());
         PanelState { rect }.store(ui.ctx(), id);
 
         {

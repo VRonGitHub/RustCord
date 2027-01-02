@@ -463,7 +463,8 @@ fn name_mentions(content: &str, mut name: impl FnMut(char, Id) -> Option<String>
 
 impl RustCord {
     /// Everyone RustCord knows who can be mentioned in a channel, most recent
-    /// speakers first: (user, server nickname).
+    /// speakers first: (user, what the chat calls them instead of their name:
+    /// their server nickname, in a DM or group the one you gave a friend).
     pub(super) fn mention_pool(&self, ch: Id) -> Vec<(User, Option<String>)> {
         let Some(channel) = self.store.channels.get(&ch) else { return Vec::new() };
         let mut seen: HashSet<Id> = HashSet::new();
@@ -471,17 +472,17 @@ impl RustCord {
         let Some(guild) = channel.guild_id else {
             for u in channel.recipients.iter().chain(self.store.me.as_ref()) {
                 if seen.insert(u.id) {
-                    out.push((u.clone(), None));
+                    out.push((u.clone(), self.store.nick_in(None, Some(ch), u.id)));
                 }
             }
             return out;
         };
-        let nick = |id: Id| self.store.members.get(&(guild, id)).and_then(|m| m.nick.clone());
+        let called = |id: Id| self.store.nick_in(Some(guild), None, id);
         if let Some(cm) = self.store.messages.get(&ch) {
             // (Webhooks post under made-up users: nobody to mention.)
             for m in cm.list.iter().rev().filter(|m| m.webhook_id.is_none()) {
                 if seen.insert(m.author.id) {
-                    let n = nick(m.author.id).or_else(|| m.member.as_ref().and_then(|p| p.nick.clone()));
+                    let n = called(m.author.id).or_else(|| m.member.as_ref().and_then(|p| p.nick.clone()));
                     out.push((m.author.clone(), n));
                 }
             }
@@ -490,16 +491,16 @@ impl RustCord {
             for item in list.items.iter().flatten() {
                 if let ListItem::Member { user, nick, .. } = item {
                     if seen.insert(user.id) {
-                        out.push((user.clone(), nick.clone()));
+                        out.push((user.clone(), called(user.id).or_else(|| nick.clone())));
                     }
                 }
             }
         }
-        for ((g, uid), info) in &self.store.members {
+        for (g, uid) in self.store.members.keys() {
             if *g == guild && !seen.contains(uid) {
                 if let Some(u) = self.store.users.get(uid) {
                     seen.insert(*uid);
-                    out.push((u.clone(), info.nick.clone()));
+                    out.push((u.clone(), called(*uid)));
                 }
             }
         }
@@ -528,29 +529,26 @@ impl RustCord {
         out
     }
 
-    /// The list for "#query": names starting with it, then containing it,
-    /// then merely having its letters in order ("#te" finds "thesis"), as
-    /// Discord's does.
+    /// The list for "#query": channels whose name starts with it, then those
+    /// that have it in theirs, then threads and posts that do, and last what
+    /// merely has its letters in order ("#te" finds "thesis", as on Discord).
     fn channel_entries(&self, ch: Id, query: &str) -> Vec<Entry> {
         let q = query.to_lowercase();
         let mut hits: Vec<(u8, &discord::model::Channel)> = self
             .channel_pool(ch)
             .into_iter()
             .filter_map(|c| {
-                let name = c.name.as_deref()?.to_lowercase();
-                let rank = if name.starts_with(&q) {
-                    0
-                } else if name.contains(&q) {
-                    1
-                } else if in_order(&name, &q) {
-                    2
-                } else {
-                    return None;
+                let name = c.name.as_deref()?;
+                let rank = match super::channel_rank::fits(name, &q) {
+                    Some(fit) => super::channel_rank::place(c.kind, fit),
+                    None if in_order(&name.to_lowercase(), &q) => 4,
+                    None => return None,
                 };
                 Some((rank, c))
             })
             .collect();
-        // (A stable sort: sidebar order survives within a rank.)
+        // (A stable sort: within a rank the sidebar's order stays, channels
+        // before threads.)
         hits.sort_by_key(|(rank, _)| *rank);
         hits.into_iter()
             .take(MAX_TEXT)
@@ -685,7 +683,10 @@ impl RustCord {
             .mention_pool(ch)
             .into_iter()
             .filter_map(|(u, nick)| {
-                let r = rank(&[u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or("")])?;
+                // (Their own nickname in the server finds them too where you
+                // gave them another name with Customise Look.)
+                let own = channel.guild_id.and_then(|g| self.store.members.get(&(g, u.id))).and_then(|m| m.nick.as_deref());
+                let r = rank(&[u.username.as_str(), u.global_name.as_deref().unwrap_or(""), nick.as_deref().unwrap_or(""), own.unwrap_or("")])?;
                 Some((r, u, nick))
             })
             .collect();
@@ -725,6 +726,25 @@ impl RustCord {
             out.extend(roles.into_iter().take(MAX_ROLES).map(|(_, r)| Entry::Role { name: r.name.clone(), color: r.color, gradient: r.gradient().filter(|_| styles) }));
         }
         out
+    }
+
+    /// Who "@query" could be, for a message box that isn't the chat's own
+    /// (the game overlay's): the name to show, what to write after the "@",
+    /// and the person (none: a role, or everyone).
+    pub(crate) fn people_called(&self, ch: Id, query: &str, most: usize) -> Vec<(String, String, Option<User>)> {
+        let hides = crate::streamer::hides_personal();
+        let entries = self.mention_entries(ch, '@', query).into_iter().filter_map(|e| match e {
+            Entry::User { user, nick } => {
+                let shown = shown_name(&user, nick.as_deref());
+                let tag = if hides { shown.clone() } else { user_tag(&user) };
+                Some((shown, tag, Some(user)))
+            }
+            Entry::Role { name, .. } => Some((format!("@{name}"), name, None)),
+            Entry::Everyone => Some(("@everyone".into(), "everyone".into(), None)),
+            Entry::Here => Some(("@here".into(), "here".into(), None)),
+            _ => None,
+        });
+        entries.take(most).collect()
     }
 
     /// The text about to be sent, with its "@username", "@Role" and

@@ -1271,7 +1271,11 @@ impl RustCord {
                                 let glyph = if drafting { icon::FORUM } else { icon::SEARCH };
                                 super::paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)), glyph, t.interactive_normal);
                                 ui.add_space(8.0);
-                                let buttons = if can_post && !drafting { 117.0 } else { media.map_or(12.0, |r| card.right() - r.left() + 8.0) };
+                                // (Discord's New Post: 20 px to its icon's middle, 14 to its
+                                // label, 12 after it: 101 px in English.)
+                                let post = ui.painter().layout_no_wrap(crate::i18n::tr("New Post").to_owned(), medium(14.0), Color32::WHITE);
+                                let post_w = (20.0 + 14.0 + post.size().x + 12.0).ceil().max(101.0);
+                                let buttons = if can_post && !drafting { post_w + 16.0 } else { media.map_or(12.0, |r| card.right() - r.left() + 8.0) };
                                 let hint = crate::i18n::tr(if drafting {
                                     "Title"
                                 } else if can_post {
@@ -1295,11 +1299,11 @@ impl RustCord {
                                 let mut start = enter && can_post && !drafting && !self.forum.query.trim().is_empty();
                                 if can_post && !drafting {
                                     ui.add_space(8.0);
-                                    let (r, resp) = ui.allocate_exact_size(vec2(101.0, 32.0), Sense::click());
+                                    let (r, resp) = ui.allocate_exact_size(vec2(post_w, 32.0), Sense::click());
                                     let fill = if resp.hovered() { t.accent.gamma_multiply(0.85) } else { t.accent };
                                     ui.painter().rect(r, 8.0, fill, Stroke::new(1.0_f32, crate::style::rgba(255, 255, 255, 20)));
                                     super::paint_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), vec2(16.0, 16.0)), icon::FORUM, Color32::WHITE);
-                                    ui.painter().text(pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::tr("New Post"), medium(14.0), Color32::WHITE);
+                                    ui.painter().galley(pos2(r.left() + 34.0, r.center().y - post.size().y / 2.0), post, Color32::WHITE);
                                     start |= resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                                 }
                                 if start {

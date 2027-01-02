@@ -234,7 +234,7 @@ pub struct Options {
     /// Set to `1` for pure single-pass immediate mode.
     /// Set to something larger than `1` to allow multi-pass when needed.
     ///
-    /// Default is `2`. This means sometimes a frame will cost twice as much,
+    /// Default is `4`. This means sometimes a frame will cost twice as much,
     /// but usually only rarely (e.g. when showing a new panel for the first time).
     ///
     /// egui will usually only ever run one pass, even if `max_passes` is large.
@@ -315,7 +315,9 @@ impl Default for Options {
             zoom_with_keyboard: true,
             tessellation_options: Default::default(),
             repaint_on_widget_change: false,
-            max_passes: NonZeroUsize::new(2).unwrap(),
+            // (RustCord: 2 before. What moves one thing moves another: the message box has another
+            // height, so the chat has to scroll, so other messages come into view.)
+            max_passes: NonZeroUsize::new(4).unwrap(),
             screen_reader: false,
             preload_font_glyphs: true,
             warn_on_id_clash: cfg!(debug_assertions),

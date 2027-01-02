@@ -143,7 +143,8 @@ fn welcome_cannot_add_an_unexpected_dm_peer() {
     welcomed.extend(welcome);
     assert!(bob.group_changed(30, &welcomed).is_err());
     assert!(!bob.ready);
-    assert!(bob.execute(0).is_err());
+    bob.execute(0).unwrap();
+    assert!(!bob.ready && !bob.can_send());
 }
 
 #[test]
@@ -306,11 +307,10 @@ fn protocol_transitions_execute_independently_of_mls_and_do_not_clobber_pending(
     assert_eq!(alice.pending, None);
     assert!(!alice.ready);
 
-    // Spurious execution ID fails.
-    assert_eq!(
-        alice.execute(99),
-        Err("Unexpected DAVE encryption transition")
-    );
+    // An id nobody prepared changes nothing.
+    alice.execute(99).unwrap();
+    assert_eq!(alice.pending_protocol, Some(1));
+    assert!(!alice.ready);
 
     // Protocol transition executes successfully without requiring MLS session readiness.
     alice.execute(1).unwrap();
@@ -384,4 +384,40 @@ fn protocol_transitions_execute_independently_of_mls_and_do_not_clobber_pending(
     charlie.execute(10).unwrap();
     assert_eq!(charlie.pending_protocol, None);
     assert!(charlie.ready);
+}
+
+#[test]
+fn a_transition_overtaken_by_the_next_one_keeps_the_call_going() {
+    let server = Delivery::new();
+    let transition = |bytes: &[u8], id: u16| [id.to_be_bytes().as_slice(), bytes].concat();
+    let member = |id: u64| {
+        let mut dave = Dave::new(id, None, 3).unwrap();
+        dave.session.set_external_sender(&server.external).unwrap();
+        dave.connect(&[1, 2, 4]).unwrap();
+        dave
+    };
+    let (mut alice, mut bob, mut charlie) = (member(1), member(2), member(4));
+    let (commit, welcome) = server.add(&mut alice, &bob.key_package().unwrap());
+    alice.group_changed(29, &transition(&commit, 5)).unwrap();
+    bob.group_changed(30, &transition(&welcome, 5)).unwrap();
+
+    // Somebody else joins before Discord has carried out the first one.
+    let (commit, welcome) = server.add(&mut alice, &charlie.key_package().unwrap());
+    alice.group_changed(29, &transition(&commit, 6)).unwrap();
+    charlie.group_changed(30, &transition(&welcome, 6)).unwrap();
+    alice.execute(5).unwrap();
+    assert_eq!(alice.pending, Some(6));
+    assert!(!alice.can_send(), "the newest keys aren't everybody's yet");
+
+    alice.execute(6).unwrap();
+    charlie.execute(6).unwrap();
+    assert!(alice.can_send() && charlie.can_send());
+    let encrypted = alice.encrypt_opus(b"synthetic opus bytes").unwrap();
+    assert_eq!(
+        charlie.decrypt(1, davey::MediaType::AUDIO, &encrypted).unwrap(),
+        b"synthetic opus bytes"
+    );
+    // Discord's late word about one that is long over.
+    alice.execute(5).unwrap();
+    assert!(alice.can_send());
 }

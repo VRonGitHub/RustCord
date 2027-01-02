@@ -388,15 +388,20 @@ impl<'a> Place<'a> {
             let here = all.iter().filter(|(c, _)| c.id == self.ch);
             return here.chain(all.iter().filter(|(c, _)| c.id != self.ch)).take(most).map(room_of).collect();
         }
-        let mut found: Vec<(bool, i32, &(&Channel, String))> = Vec::new();
+        // (A dash in a channel's name stands for a space.)
+        let (spaced, q) = (|name: &str| name.replace(['-', '_'], " "), q.replace(['-', '_'], " "));
+        let mut found: Vec<((u8, bool), i32, &(&Channel, String))> = Vec::new();
         for c in all {
-            let Some(m) = answers(&c.1, &q) else { continue };
+            let Some(m) = answers(&spaced(&c.1), &q) else { continue };
             let thread = channel_kind::is_thread(c.0.kind);
             let away = if thread && c.0.archived() { 3 } else { 0 } + if thread && !self.store.joined_threads.contains(&c.0.id) { 5 } else { 0 };
-            found.push((!thread && channel_kind::is_voice(c.0.kind), points(m) - away, c));
+            // What is called that comes before what only has its words or
+            // letters, and a channel before the threads and posts in them.
+            // Voice channels come after everything that is mainly for reading.
+            let group = if channel_kind::is_voice(c.0.kind) { 2 } else { u8::from(m < Match::Inside) };
+            found.push(((group, thread), points(m) - away, c));
         }
-        // Voice channels come after everything that is mainly for reading.
-        found.sort_by_key(|(voice, points, _)| (*voice, -points));
+        found.sort_by_key(|(group, points, _)| (*group, -points));
         found.into_iter().take(most).map(|(_, _, c)| room_of(c)).collect()
     }
 

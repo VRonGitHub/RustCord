@@ -13,8 +13,10 @@ use discord::model::{channel_kind, Id, User};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Margin, Modifiers, Rect, Sense, Stroke, TextEdit, Ui};
 use serde_json::json;
 
-/// Discord's limit: ten people in a group DM, you included.
-pub(super) const MAX_MEMBERS: usize = 10;
+/// Discord's limit: ten people in a group DM, you included, and 25 for
+/// somebody with Nitro.
+const MAX_MEMBERS: usize = 10;
+const MAX_MEMBERS_NITRO: usize = 25;
 /// The owner's crown (`--icon-feedback-warning`, read from the page).
 pub(super) const CROWN: Color32 = Color32::from_rgb(206, 129, 0);
 const CRITICAL: Color32 = Color32::from_rgb(0xd2, 0x2d, 0x39);
@@ -191,7 +193,7 @@ impl RustCord {
             }
             // Discord: 16 px under the list, 16 px in from the left, 8 from
             // the right: a 40 px button with the icon before its label.
-            if people.len() < MAX_MEMBERS {
+            if people.len() < self.group_limit() {
                 ui.add_space(16.0);
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                 let r = Rect::from_min_max(pos2(row.left() + 16.0, row.top()), pos2(row.right() - 8.0, row.bottom()));
@@ -422,6 +424,11 @@ impl RustCord {
     /// title, a 42 px search field across the dialog holding a 30 px chip per
     /// person picked, up to 500 px of friends, then Cancel and Create Message
     /// (211 × 40, 8 apart) 24 px from the bottom.
+    /// How many people fit into a group DM of yours, you included.
+    pub(super) fn group_limit(&self) -> usize {
+        if self.has_tier2() { MAX_MEMBERS_NITRO } else { MAX_MEMBERS }
+    }
+
     pub fn group_invite_ui(&mut self, ctx: &egui::Context) {
         self.group_invite_results();
         let Some(dialog) = self.group_invite.as_ref() else { return };
@@ -439,7 +446,8 @@ impl RustCord {
         let t = self.theme.clone();
         let is_group = channel.as_ref().is_some_and(|c| c.kind == channel_kind::GROUP_DM);
         // A new group from a DM holds you, them and whoever is picked.
-        let room = MAX_MEMBERS.saturating_sub(channel.as_ref().map_or(0, |c| c.recipients.len()) + 1);
+        let limit = self.group_limit();
+        let room = limit.saturating_sub(channel.as_ref().map_or(0, |c| c.recipients.len()) + 1);
         let candidates = self.invite_candidates(ch, &dialog.search);
         let creating = self.api_pending.contains(CREATE_TAG);
         let search_id = egui::Id::new(("group_invite_search", ch.map_or(0, |c| c.0)));
@@ -483,8 +491,8 @@ impl RustCord {
             ui.painter().text(x.center(), Align2::CENTER_CENTER, icon::CLOSE, icon_font(14.0), if xr.hovered() { t.header_primary } else { t.interactive_normal });
             close |= xr.clicked();
             let room_line = match left_to_add {
-                _ if fresh => crate::i18n::trf("{n} / {limit} member limit", &[("n", &(picked_now + 1)), ("limit", &MAX_MEMBERS)]),
-                0 => crate::i18n::tr("This group has reached its limit of 10 members.").to_string(),
+                _ if fresh => crate::i18n::trf("{n} / {limit} member limit", &[("n", &(picked_now + 1)), ("limit", &limit)]),
+                0 => crate::i18n::tr("This group has reached its limit of 10 members.").replace("10", &limit.to_string()),
                 1 => crate::i18n::tr("You can add 1 more person.").to_string(),
                 n => crate::i18n::trf("You can add {n} more people.", &[("n", &n)]),
             };

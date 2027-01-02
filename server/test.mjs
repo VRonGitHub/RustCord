@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CLAIMABLE_AFTER, handle, HELLO_EVERY, memoryStore, MAX_LOOKUP } from "./registry.mjs";
+import { CLAIMABLE_AFTER, handle, HELLO_EVERY, memoryStore, MAX_LOOKUP, networkOf } from "./registry.mjs";
+import worker from "./worker.mjs";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -57,15 +58,38 @@ test("a row belongs to the first secret: no other can say hello for it or hide i
   assert.ok(!JSON.stringify([...store.rows.values()]).includes(MINE));
 });
 
-test("a hidden row can't be found out or brought back by anyone else", async () => {
+test("a hidden row stays hidden, whoever else says hello for it", async () => {
   const store = memoryStore();
+  const DAY = 86_400;
+  const shown = async (now) => (await call(store, now, "/v1/lookup", { keys: [A] })).users;
   await call(store, 1000, "/v1/hello", { key: A, secret: MINE });
   await call(store, 2000, "/v1/bye", { key: A, secret: MINE });
   // Someone else's bye answers as it would for a key with no row.
   assert.deepEqual(await call(store, 2100, "/v1/bye", { key: A, secret: THEIRS }), await call(store, 2100, "/v1/bye", { key: C, secret: THEIRS }));
-  // Their hello makes a new row, as for anyone without one: the old date isn't shown.
-  assert.deepEqual((await call(store, 2200, "/v1/hello", { key: A, secret: THEIRS })).users[A], [2200, 2200]);
-  // Rows from before owners existed, hidden, start over the same way.
+  // Their hello is refused, with a secret and without one, for as long as its
+  // owner's RustCord is started now and then (each start says bye).
+  for (const now of [2200, 20 * DAY, 40 * DAY, 60 * DAY]) {
+    for (const body of [{ key: A, secret: THEIRS }, { key: A }]) {
+      assert.equal((await handle(post("/v1/hello", body), store, now)).status, 403);
+    }
+    assert.deepEqual(await shown(now), {});
+    await call(store, now + 5000, "/v1/bye", { key: A, secret: MINE });
+  }
+  // Only the day of that is kept, not the time.
+  assert.equal(store.rows.get(A).seen, 60 * DAY);
+  // Its owner shows it again, with its date.
+  assert.deepEqual((await call(store, 61 * DAY, "/v1/hello", { key: A, secret: MINE })).users[A], [1000, 61 * DAY]);
+});
+
+test("a hidden row whose owner has been gone for 30 days starts over", async () => {
+  const store = memoryStore();
+  await call(store, 1000, "/v1/hello", { key: A, secret: MINE });
+  await call(store, 2000, "/v1/bye", { key: A, secret: MINE });
+  const later = 1 + CLAIMABLE_AFTER;
+  assert.equal((await handle(post("/v1/hello", { key: A }), store, later)).status, 403);
+  // (A RustCord reinstalled with its settings deleted.) The old date isn't shown.
+  assert.deepEqual((await call(store, later, "/v1/hello", { key: A, secret: THEIRS })).users[A], [later, later]);
+  // So does one from before rows had owners: nobody can tell whose it is.
   const old = memoryStore(new Map([[B, { joined: 500, seen: 600, hidden: true, owner: null }]]));
   assert.deepEqual((await call(old, 2300, "/v1/hello", { key: B, secret: THEIRS })).users[B], [2300, 2300]);
 });
@@ -117,4 +141,108 @@ test("only JSON requests are read, so a web page can't write rows through a brow
   assert.equal(store.rows.size, 0);
   assert.equal((await handle(post("/v1/hello", { key: A }, "Application/JSON; charset=utf-8"), store, 1000)).status, 200);
   assert.equal(store.rows.size, 1);
+});
+
+/** Cloudflare's `ratelimits` binding: so many of one key, and then no more. */
+const limiter = (most) => {
+  const seen = new Map();
+  return {
+    seen,
+    async limit({ key }) {
+      seen.set(key, (seen.get(key) ?? 0) + 1);
+      return { success: seen.get(key) <= most };
+    },
+  };
+};
+
+test("whoever asks for far too much is turned away before anything is read", async () => {
+  const store = { get: assert.fail, put: assert.fail, lookup: assert.fail };
+  const limits = { request: async () => false, newRow: assert.fail };
+  for (const [path, body] of [
+    ["/v1/hello", { key: A, secret: MINE }],
+    ["/v1/bye", { key: A, secret: MINE }],
+    ["/v1/lookup", { keys: [A] }],
+  ]) {
+    const answer = await handle(post(path, body), store, 1000, limits);
+    assert.equal(answer.status, 429, path);
+    assert.equal(answer.headers.get("retry-after"), "60");
+  }
+});
+
+test("too many new rows are refused, while everyone who has one keeps it", async () => {
+  const store = memoryStore();
+  await call(store, 1000, "/v1/hello", { key: A, secret: MINE });
+  await call(store, 1000, "/v1/hello", { key: C, secret: MINE });
+  await call(store, 1100, "/v1/bye", { key: C, secret: MINE });
+  const full = { request: async () => true, newRow: async () => false };
+  const status = async (path, body) => (await handle(post(path, body), store, 2000, full)).status;
+  assert.equal(await status("/v1/hello", { key: B, secret: THEIRS }), 429);
+  assert.equal(store.rows.size, 2);
+  // One that changes hands counts as new.
+  const gone = async (path, body) => (await handle(post(path, body), store, 2001 + CLAIMABLE_AFTER, full)).status;
+  assert.equal(await gone("/v1/hello", { key: C, secret: THEIRS }), 429);
+  assert.equal(store.rows.get(C).hidden, true);
+  // Your own, in any way.
+  for (const path of ["/v1/hello", "/v1/bye", "/v1/hello"]) assert.equal(await status(path, { key: A, secret: MINE }), 200, path);
+  assert.equal(await status("/v1/lookup", { keys: [A, B] }), 200);
+  assert.deepEqual(store.rows.get(A), { ...store.rows.get(A), joined: 1000, seen: 2000, hidden: false });
+});
+
+test("requests are counted by network: an IPv4 address, or 48 bits of an IPv6 one", () => {
+  assert.equal(networkOf("203.0.113.7"), "203.0.113.7");
+  for (const same of ["2001:db8:1::", "2001:db8:1:ffff::1", "2001:0DB8:0001:2:3:4:5:6"]) assert.equal(networkOf(same), "2001:db8:1", same);
+  assert.equal(networkOf("2001:db8:2::1"), "2001:db8:2");
+  assert.equal(networkOf("2001::1"), "2001:0:0");
+  assert.equal(networkOf("2001::3:4:5:6:7:8"), "2001:0:3");
+  assert.equal(networkOf("::1"), "0:0:0");
+});
+
+test("on Cloudflare: one network is stopped, the others are not, and without counters all are let through", async () => {
+  const lookup = (address) => {
+    const request = post("/v1/lookup", { keys: [] });
+    if (address) request.headers.set("cf-connecting-ip", address);
+    return request;
+  };
+  const env = { REQUESTS: limiter(2) };
+  const status = async (address, on = env) => (await worker.fetch(lookup(address), on)).status;
+  assert.deepEqual([await status("203.0.113.7"), await status("203.0.113.7"), await status("203.0.113.7")], [200, 200, 429]);
+  assert.equal(await status("203.0.113.8"), 200);
+  assert.deepEqual([await status("2001:db8:1::1"), await status("2001:db8:1:5::2"), await status("2001:db8:1:6::3")], [200, 200, 429]);
+  // No address, no counters, or counters that fail: nobody is locked out.
+  for (let i = 0; i < 5; i++) assert.equal(await status(null), 200);
+  for (let i = 0; i < 5; i++) assert.equal(await status("203.0.113.7", {}), 200);
+  const error = console.error;
+  console.error = () => {};
+  const broken = { REQUESTS: { limit: () => Promise.reject(new Error("down")) } };
+  for (let i = 0; i < 5; i++) assert.equal(await status("203.0.113.7", broken), 200);
+  console.error = error;
+  // The Pages project of an older address hands everything on, the sender's address with it.
+  const asked = [];
+  const old = { REGISTRY: { fetch: async (r) => (asked.push(r.headers.get("cf-connecting-ip")), worker.fetch(r, env)) } };
+  assert.equal(await status("203.0.113.7", old), 429);
+  assert.equal(await status("203.0.113.9", old), 200);
+  assert.deepEqual(asked, ["203.0.113.7", "203.0.113.9"]);
+});
+
+test("new rows are counted by network and all together", async () => {
+  const rows = new Map();
+  const DB = {
+    prepare: (sql) => ({
+      bind: (key, joined, seen, hidden, owner) => ({
+        first: async () => rows.get(key) ?? null,
+        run: async () => void rows.set(key, { joined, seen, hidden, owner }),
+      }),
+    }),
+  };
+  const env = { DB, REQUESTS: limiter(100), NEW_ROWS: limiter(2), NEW_ROWS_ALL: limiter(3) };
+  const hello = async (n, address, secret = MINE) => {
+    const request = post("/v1/hello", { key: n.toString(16).padStart(64, "0"), secret });
+    request.headers.set("cf-connecting-ip", address);
+    return (await worker.fetch(request, env)).status;
+  };
+  assert.deepEqual([await hello(1, "203.0.113.1"), await hello(2, "203.0.113.1"), await hello(3, "203.0.113.1")], [200, 200, 429]);
+  assert.deepEqual([await hello(4, "203.0.113.2"), await hello(5, "203.0.113.3")], [200, 429]);
+  assert.equal(rows.size, 3);
+  // A row that exists says hello as before.
+  assert.equal(await hello(1, "203.0.113.1"), 200);
 });

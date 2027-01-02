@@ -110,7 +110,7 @@ pub struct Scheduled {
 }
 
 impl Scheduled {
-    fn parse(v: &Value, me: Option<&discord::model::User>) -> Option<Scheduled> {
+    pub(crate) fn parse(v: &Value, me: Option<&discord::model::User>) -> Option<Scheduled> {
         let id = Id::from_value(&v["scheduled_message_id"])?;
         let args = &v["create_args"];
         let channel = Id::from_value(&args["channel_id"])?;
@@ -541,7 +541,13 @@ impl RustCord {
             let guild = self.store.channels.get(&s.channel_id).and_then(|c| c.guild_id);
             let who = self.store.name_in(guild, Some(s.channel_id), &m.author);
             let text = self.readable_mentions(guild, s.channel_id, &m.content);
-            let body = if text.trim().is_empty() { crate::i18n::tr("Sent an attachment").to_string() } else { format!("{who}: {text}") };
+            let body = if self.chat_covered(s.channel_id) {
+                who
+            } else if text.trim().is_empty() {
+                crate::i18n::tr("Sent an attachment").to_string()
+            } else {
+                format!("{who}: {text}")
+            };
             let target = crate::tray::NotificationTarget { account: self.account, guild, channel: s.channel_id };
             crate::tray::notify(crate::tray::Notification { title: crate::i18n::tr("⏰ Reminder Due").to_string(), text: body, target: Some(target), ..Default::default() });
         }
@@ -1481,7 +1487,15 @@ impl RustCord {
     fn inbox_message(&self, ui: &mut Ui, t: &Theme, m: &Message, start: bool, jump: bool, actions: &mut Vec<UiAction>) -> bool {
         let top = ui.cursor().top();
         ui.add_space(if start { 2.0 } else { 0.0 });
+        let covered = self.chat_covered(m.channel_id);
+        if covered {
+            super::chat_cover::covered_message(ui, t);
+        }
+        // (With nothing in it then, for the pill beside it to stand as usual.)
         ui.horizontal_top(|ui| {
+            if covered {
+                return;
+            }
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             ui.add_space(16.0);
             if start {

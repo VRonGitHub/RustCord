@@ -950,6 +950,9 @@ where
             _ = tokio::time::sleep_until(looked.0 + LOOK_EVERY) => {
                 check = slept(looked.1.elapsed().unwrap_or_default(), looked.0.elapsed());
                 looked = (Instant::now(), SystemTime::now());
+                if check {
+                    crate::http::discord_line().renew();
+                }
             }
 
             _ = tokio::time::sleep_until(next_heartbeat) => {
@@ -957,6 +960,8 @@ where
                     return st.unreachable("no hello from gateway".into());
                 };
                 if !acked {
+                    // (Nor do the requests' connections answer, then.)
+                    crate::http::discord_line().renew();
                     return SessionEnd::Reconnect("heartbeat not acknowledged".into());
                 }
                 acked = false;
@@ -965,6 +970,9 @@ where
                 }
                 // Long overdue: the PC slept, and as a rule its connections are gone.
                 let slept = last_heartbeat.elapsed().is_ok_and(|t| t > interval + 2 * CHECK_WAIT);
+                if slept {
+                    crate::http::discord_line().renew();
+                }
                 last_heartbeat = SystemTime::now();
                 next_heartbeat = Instant::now() + if slept { CHECK_WAIT } else { interval };
             }

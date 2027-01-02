@@ -25,6 +25,8 @@ const FADE_FIRST: f32 = 0.2;
 const MOST_AT_ONCE: usize = 3;
 /// Deleted messages kept fading at once; past it the rest just go.
 const MOST_GONE: usize = 10;
+/// The most Super Reactions that burst at once.
+const MOST_BURSTS: usize = 5;
 /// Every row and pill motion is over by then.
 const LONGEST: f64 = 0.6;
 /// A reaction's emoji follows its pill, and its count the emoji (measured).
@@ -65,6 +67,10 @@ pub struct MessageMotion {
     reactions: HashMap<Id, (u64, Vec<u64>)>,
     /// Reactions that turned up while their message was on screen.
     reaction_born: HashMap<(Id, u64), f64>,
+    /// Super Reactions whose burst is playing: (message, emoji key, since).
+    bursts: Vec<(Id, u64, f64)>,
+    /// The Super Reaction under the pointer, which bursts once as it's pointed at.
+    burst_pointed: Option<(Id, u64)>,
 }
 
 /// Whether chat rows move now: RustCord is the focused window (or
@@ -181,6 +187,32 @@ impl MessageMotion {
         }
     }
 
+    /// Somebody gave `msg` a Super Reaction: its burst plays from `now` on.
+    /// (Discord plays five of them at once at most.)
+    pub fn burst(&mut self, msg: Id, key: u64, now: f64) {
+        self.bursts.retain(|(m, k, since)| (*m, *k) != (msg, key) && now - since < super::super_reactions::BURST);
+        if self.bursts.len() >= MOST_BURSTS {
+            self.bursts.remove(0);
+        }
+        self.bursts.push((msg, key, now));
+    }
+
+    /// Seconds since the burst of `msg`'s Super Reaction began, while it
+    /// plays. `pointed`: the pointer is on it, which starts one as it comes.
+    pub fn bursting(&mut self, msg: Id, key: u64, pointed: bool, now: f64) -> Option<f32> {
+        let here = Some((msg, key));
+        let playing = |list: &[(Id, u64, f64)]| list.iter().find(|(m, k, _)| (*m, *k) == (msg, key)).map(|(_, _, since)| now - since).filter(|t| (0.0..super::super_reactions::BURST).contains(t));
+        if pointed && self.burst_pointed != here {
+            self.burst_pointed = here;
+            if playing(&self.bursts).is_none() {
+                self.burst(msg, key, now);
+            }
+        } else if !pointed && self.burst_pointed == here {
+            self.burst_pointed = None;
+        }
+        playing(&self.bursts).map(|t| t as f32)
+    }
+
     /// How far a new reaction on `msg` has come in (`None` once it's in).
     pub fn pop(&self, msg: Id, key: u64, now: f64) -> Option<Pop> {
         let t = (now - *self.reaction_born.get(&(msg, key))?) as f32;
@@ -254,6 +286,26 @@ mod tests {
         mm.note_list(Id(1), &[msg(10), real.clone()], true, 3, 0.1);
         let (look, _) = mm.arrival(&real, 0.1).unwrap();
         assert!(look.room > 0.9, "{look:?}");
+    }
+
+    #[test]
+    fn a_super_reaction_bursts_as_it_comes_and_once_when_pointed_at() {
+        let mut mm = MessageMotion::default();
+        assert!(mm.bursting(Id(5), 1, false, 0.0).is_none());
+        mm.burst(Id(5), 1, 1.0);
+        assert!(mm.bursting(Id(5), 1, false, 1.5).is_some_and(|t| (t - 0.5).abs() < 1e-3));
+        assert!(mm.bursting(Id(5), 2, false, 1.5).is_none(), "only that emoji's");
+        let over = 1.1 + super::super::super_reactions::BURST;
+        assert!(mm.bursting(Id(5), 1, false, over).is_none());
+        // Pointed at: once, until the pointer has left it.
+        assert!(mm.bursting(Id(5), 1, true, 10.0).is_some());
+        assert!(mm.bursting(Id(5), 1, true, 20.0).is_none());
+        assert!(mm.bursting(Id(5), 1, false, 21.0).is_none());
+        assert!(mm.bursting(Id(5), 1, true, 22.0).is_some());
+        for key in 10..20 {
+            mm.burst(Id(6), key, 30.0);
+        }
+        assert_eq!(mm.bursts.len(), MOST_BURSTS);
     }
 
     #[test]

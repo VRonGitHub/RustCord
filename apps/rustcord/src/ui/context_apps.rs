@@ -26,7 +26,7 @@ pub(crate) struct AppCommands {
 
 /// The command indexes for `channel`: the server's (or the DM's) and your own
 /// apps', the same lists the slash command picker reads.
-pub(super) fn index_tags(guild: Option<Id>, channel: Id) -> [(String, String); 2] {
+pub(crate) fn index_tags(guild: Option<Id>, channel: Id) -> [(String, String); 2] {
     let here = match guild {
         Some(g) => (format!("apps:g:{g}"), format!("/guilds/{g}/application-command-index")),
         None => (format!("apps:c:{channel}"), format!("/channels/{channel}/application-command-index")),
@@ -87,12 +87,14 @@ impl RustCord {
     }
 
     /// Run a context menu command on `target` (a message or a user id): the
-    /// interaction Discord web sends, with no options.
-    pub(crate) fn run_context_command(&mut self, channel: Id, cmd: &Value, target: Id) {
+    /// interaction Discord web sends, with no options. Gives back its nonce
+    /// (None: not connected, and a toast says so).
+    pub(crate) fn run_context_command(&mut self, channel: Id, cmd: &Value, target: Id) -> Option<String> {
         let Some(session_id) = self.store.session_id.clone() else {
             self.toast(crate::i18n::tr("Not connected yet, try again in a moment."), true);
-            return;
+            return None;
         };
+        let nonce = crate::app::new_nonce().to_string();
         let guild = self.store.channels.get(&channel).and_then(|c| c.guild_id);
         let mut data = json!({
             "version": cmd["version"],
@@ -112,7 +114,7 @@ impl RustCord {
             "application_id": cmd["application_id"],
             "channel_id": channel.to_string(),
             "session_id": session_id,
-            "nonce": crate::app::new_nonce().to_string(),
+            "nonce": nonce,
             "analytics_location": "slash_ui",
             "data": data,
         });
@@ -122,6 +124,7 @@ impl RustCord {
         }
         self.api_in(channel, "cmd:run", reqwest::Method::POST, "/interactions", Some(body));
         self.track_command(cmd, &[], channel);
+        Some(nonce)
     }
 }
 
