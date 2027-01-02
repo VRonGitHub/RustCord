@@ -34,6 +34,7 @@ impl RustCord {
     /// Each frame: the settings kept outside the window, and lines to say.
     pub fn vencord_extras_tick(&mut self) {
         crate::presence::set_idle_after(self.rencord.enabled(more::CUSTOM_IDLE_ID).map(|p| p.settings.number("idleTimeout")));
+        super::set_dont_round_timestamps(self.rencord.enabled(rencord::plugins::dont_round_my_timestamps::ID).is_some());
         while let Some((sound, volume)) = self.narrator.ready() {
             self.audio.say(sound, volume * self.voice_ui.prefs.output_volume / 100.0);
         }

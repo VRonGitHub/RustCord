@@ -3416,11 +3416,23 @@ pub fn format_unix(unix: i64, style: char) -> std::rc::Rc<str> {
     }
 }
 
+/// Set from Rencord's DontRoundMyTimestamps plugin (see `vencord_extras_tick`).
+static DONT_ROUND_TIMESTAMPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_dont_round_timestamps(on: bool) {
+    DONT_ROUND_TIMESTAMPS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Discord's `<t:…:R>` wording (moment.js thresholds): "a few seconds ago",
 /// "a minute ago", "5 minutes ago", "an hour ago", "a day ago", "in 3 days"…
 pub fn relative_time(secs: i64) -> String {
+    format_relative_time(secs, DONT_ROUND_TIMESTAMPS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn format_relative_time(secs: i64, round_down: bool) -> String {
     let s = secs.unsigned_abs() as f64;
     let (m, h, d) = (s / 60.0, s / 3600.0, s / 86_400.0);
+    let round = |v: f64| if round_down { v.floor() as i64 } else { v.round() as i64 };
     // Whole sentences, not pieces: the word order differs by language.
     let when = |future: &'static str, past: &'static str, n: Option<i64>| {
         let template = if secs > 0 { future } else { past };
@@ -3429,28 +3441,38 @@ pub fn relative_time(secs: i64) -> String {
             None => crate::i18n::tr(template).to_string(),
         }
     };
+    let count = |n: i64, one_future: &'static str, one_past: &'static str, many_future: &'static str, many_past: &'static str| {
+        // Flooring near a threshold (e.g. 1.9h -> 1) falls back to the singular
+        // phrasing, matching moment.js `relativeTimeRounding(Math.floor)`.
+        if n <= 1 {
+            when(one_future, one_past, None)
+        } else {
+            when(many_future, many_past, Some(n))
+        }
+    };
     if s < 45.0 {
         when("in a few seconds", "a few seconds ago", None)
     } else if s < 90.0 {
         when("in a minute", "a minute ago", None)
     } else if m < 45.0 {
-        when("in {n} minutes", "{n} minutes ago", Some(m.round() as i64))
+        count(round(m), "in a minute", "a minute ago", "in {n} minutes", "{n} minutes ago")
     } else if m < 90.0 {
         when("in an hour", "an hour ago", None)
     } else if h < 22.0 {
-        when("in {n} hours", "{n} hours ago", Some(h.round() as i64))
+        count(round(h), "in an hour", "an hour ago", "in {n} hours", "{n} hours ago")
     } else if h < 36.0 {
         when("in a day", "a day ago", None)
     } else if d < 26.0 {
-        when("in {n} days", "{n} days ago", Some(d.round() as i64))
+        count(round(d), "in a day", "a day ago", "in {n} days", "{n} days ago")
     } else if d < 45.0 {
         when("in a month", "a month ago", None)
     } else if d < 320.0 {
-        when("in {n} months", "{n} months ago", Some((d / 30.4).round().max(2.0) as i64))
+        let months = if round_down { (d / 30.4).floor() as i64 } else { (d / 30.4).round().max(2.0) as i64 };
+        count(months, "in a month", "a month ago", "in {n} months", "{n} months ago")
     } else if d < 548.0 {
         when("in a year", "a year ago", None)
     } else {
-        when("in {n} years", "{n} years ago", Some((d / 365.0).round() as i64))
+        count(round(d / 365.0), "in a year", "a year ago", "in {n} years", "{n} years ago")
     }
 }
 
@@ -4171,5 +4193,44 @@ mod contained_tests {
         assert_eq!(contained(cell, vec2(96.0, 48.0)), Rect::from_min_size(pos2(10.0, 30.0), vec2(40.0, 20.0)));
         assert_eq!(contained(cell, vec2(24.0, 96.0)), Rect::from_min_size(pos2(25.0, 20.0), vec2(10.0, 40.0)));
         assert_eq!(contained(cell, vec2(0.0, 96.0)), cell);
+    }
+}
+
+#[cfg(test)]
+mod relative_time_tests {
+    use super::format_relative_time;
+
+    const MIN: i64 = 60;
+    const HOUR: i64 = 3600;
+    const DAY: i64 = 86_400;
+
+    #[test]
+    fn default_rounding_matches_moment_thresholds() {
+        assert_eq!(format_relative_time(-30, false), "a few seconds ago");
+        assert_eq!(format_relative_time(-114, false), "2 minutes ago");
+        assert_eq!(format_relative_time(-119 * MIN, false), "2 hours ago");
+        assert_eq!(format_relative_time(-47 * HOUR, false), "2 days ago");
+        assert_eq!(format_relative_time(-45 * DAY, false), "2 months ago");
+        assert_eq!(format_relative_time(-2774 * DAY, false), "8 years ago");
+        assert_eq!(format_relative_time(2774 * DAY, false), "in 8 years");
+    }
+
+    #[test]
+    fn rounding_down_floors_values_and_keeps_singular_wording() {
+        assert_eq!(format_relative_time(-30, true), "a few seconds ago");
+        assert_eq!(format_relative_time(-114, true), "a minute ago");
+        assert_eq!(format_relative_time(-120, true), "2 minutes ago");
+        assert_eq!(format_relative_time(-119 * MIN, true), "an hour ago");
+        assert_eq!(format_relative_time(-120 * MIN, true), "2 hours ago");
+        assert_eq!(format_relative_time(-47 * HOUR, true), "a day ago");
+        assert_eq!(format_relative_time(-48 * HOUR, true), "2 days ago");
+        assert_eq!(format_relative_time(-45 * DAY, true), "a month ago");
+        assert_eq!(format_relative_time(-60 * DAY, true), "a month ago");
+        assert_eq!(format_relative_time(-61 * DAY, true), "2 months ago");
+        assert_eq!(format_relative_time(-548 * DAY, true), "a year ago");
+        assert_eq!(format_relative_time(-720 * DAY, true), "a year ago");
+        assert_eq!(format_relative_time(-730 * DAY, true), "2 years ago");
+        assert_eq!(format_relative_time(-2774 * DAY, true), "7 years ago");
+        assert_eq!(format_relative_time(2774 * DAY, true), "in 7 years");
     }
 }

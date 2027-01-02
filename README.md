@@ -791,6 +791,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | VcNarrator | VcNarrator | Says aloud who joins and leaves the voice channel you're in, with your system's own voice. |
 | CustomIdle | CustomIdle | How long it takes until your status turns to Idle by itself, or never. |
 | SortFriendRequests | SortFriendRequests | Friend requests are sorted by when they came, the newest first. |
+| DontRoundMyTimestamps | DontRoundMyTimestamps | Always rounds relative timestamps down, so 7.6 years ago shows as 7 years ago instead of 8. |
 | CopyMessageTimestamp | (none) | Copy a message timestamp as Discord full-date markup. |
 | CopyMessageQuote | (none) | Copy message text as a Markdown blockquote without sending anything. |
 | CopyAttachmentLinks | (none) | Copy non-spoiler HTTPS attachment links from a message. |

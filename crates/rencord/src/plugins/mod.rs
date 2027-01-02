@@ -95,6 +95,7 @@ pub use voice_messages::VoiceMessages;
 
 pub mod copy_user_urls;
 pub mod custom_rpc;
+pub mod dont_round_my_timestamps;
 pub mod copy_emoji_markdown;
 pub mod voice_download;
 pub mod always_expand_roles;
@@ -188,6 +189,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(no_server_emojis::NoServerEmojis),
         Box::new(quick_mention::QuickMention),
         Box::new(no_typing_animation::NoTypingAnimation),
+        Box::new(dont_round_my_timestamps::DontRoundMyTimestamps),
         Box::new(image_link::ImageLink),
         Box::new(no_mosaic::NoMosaic),
         Box::new(show_all_message_buttons::ShowAllMessageButtons),
@@ -233,7 +235,7 @@ mod port_tests {
     #[test]
     fn new_ports_are_registered_once_and_off_by_default() {
         let entries = builtin();
-        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests"] {
+        for id in ["CopyUserURLs", "CopyEmojiMarkdown", "VoiceDownload", "AlwaysExpandRoles", "ForceOwnerCrown", "BetterRoleDot", "PlainFolderIcon", "NoServerEmojis", "QuickMention", "NoTypingAnimation", "DontRoundMyTimestamps", "BetterSessions", "CustomRPC", "MusicRichPresence", "USRBG", "FakeMessage", "IrcColors", "RoleColorEverywhere", "MessageClickActions", "QuickReply", "RevealAllSpoilers", "GifPaste", "FavoriteEmojiFirst", "BlurNSFW", "UserVoiceShow", "VcNarrator", "CustomIdle", "SortFriendRequests"] {
             let mut matches = entries.iter().map(|p| p.meta()).filter(|meta| meta.id == id);
             let meta = matches.next().expect("registered");
             assert!(matches.next().is_none());
