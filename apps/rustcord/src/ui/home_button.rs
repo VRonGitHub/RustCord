@@ -7,7 +7,8 @@
 //! logo would all but disappear. [`TILE`] picks the tile, in one place.
 //!
 //! With another app icon picked (Settings → Appearance), the button shows
-//! that one instead, unless it's told not to.
+//! that one instead, unless it's told not to. A theme, or you in the same
+//! place, can give the tile other colours (`Theme::home_tile`).
 
 use super::app_icon::AppIconSpec;
 use crate::style::Theme;
@@ -71,11 +72,26 @@ fn resting(t: &Theme) -> Color32 {
         return Color32::from_rgb(0x2b, 0x2b, 0x30);
     }
     let grey = crate::style::rgba(150, 150, 160, 51);
-    let under = t.bg_tertiary;
-    let k = 1.0 - grey.a() as f32 / 255.0;
-    let on = |g: u8, u: u8| (g as f32 + u as f32 * k).round() as u8;
-    let landed = Color32::from_rgb(on(grey.r(), under.r()), on(grey.g(), under.g()), on(grey.b(), under.b()));
-    if crate::style::luminance(landed) <= 0.05 { grey } else { crate::style::rgba(0, 0, 0, 64) }
+    if crate::style::luminance(landed(grey, t.bg_tertiary)) <= 0.05 { grey } else { crate::style::rgba(0, 0, 0, 64) }
+}
+
+/// What a translucent `fill` looks like on the solid `under`.
+fn landed(fill: Color32, under: Color32) -> Color32 {
+    let k = 1.0 - fill.a() as f32 / 255.0;
+    let on = |f: u8, u: u8| (f as f32 + u as f32 * k).round() as u8;
+    Color32::from_rgb(on(fill.r(), under.r()), on(fill.g(), under.g()), on(fill.b(), under.b()))
+}
+
+/// The tile's colour: yours or the theme's, else [`TILE`]'s.
+fn fill(t: &Theme, hot: bool) -> Color32 {
+    t.home_tile[usize::from(hot)].unwrap_or_else(|| TILE.fill(t, hot))
+}
+
+/// The tile's colour as it's seen on the server list, for the settings'
+/// colour picker to begin with.
+pub fn seen(t: &Theme, hot: bool) -> [u8; 3] {
+    let c = landed(fill(t, hot), t.bg_tertiary);
+    [c.r(), c.g(), c.b()]
 }
 
 /// A picked app icon's box: a little larger, as it's drawn with an edge.
@@ -138,7 +154,7 @@ fn logo_px(size: f32, pixels_per_point: f32, scale: f32) -> u32 {
 /// is applied around this), drawn `scale` times its size, `hot` while
 /// hovered or selected.
 pub fn paint(ui: &Ui, t: &Theme, rest: Rect, scale: f32, hot: bool) {
-    super::fill_squircle(ui.painter(), rest, TILE.fill(t, hot));
+    super::fill_squircle(ui.painter(), rest, fill(t, hot));
     if let Some(edge) = TILE.edge(t, hot) {
         ui.painter().add(egui::Shape::closed_line(super::squircle(rest.shrink(0.5)), egui::Stroke::new(1.0_f32, edge)));
     }
@@ -166,13 +182,6 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// A translucent fill as it lands on `under`.
-    fn over(fill: Color32, under: Color32) -> Color32 {
-        let a = fill.a() as f32 / 255.0;
-        let mix = |f: u8, u: u8| (f as f32 + u as f32 * (1.0 - a)).round() as u8;
-        Color32::from_rgb(mix(fill.r(), under.r()), mix(fill.g(), under.g()), mix(fill.b(), under.b()))
-    }
-
     /// The logo's orange stands out (3:1, WCAG's bar for graphics) from the
     /// tile in every theme, at rest and hot, whatever the accent: the tile
     /// never takes it. (Every tile, so any of them can be swapped in.)
@@ -186,12 +195,26 @@ mod tests {
                     for hot in [false, true] {
                         let fill = tile.fill(&t, hot);
                         assert_ne!(fill, t.accent);
-                        let c = contrast(orange, over(fill, t.bg_tertiary));
+                        let c = contrast(orange, landed(fill, t.bg_tertiary));
                         assert!(c >= 3.0, "{tile:?} {base} glass {glass} hot {hot}: {c:.2}");
                     }
                 }
             }
         }
+    }
+
+    /// Each state takes its own colour, and one left alone keeps RustCord's.
+    #[test]
+    fn a_colour_of_its_own_goes_before_the_tiles() {
+        let t = Theme::preset("dark");
+        assert_eq!(seen(&t, true), [0x09, 0x2a, 0x6c]);
+        let pink = Color32::from_rgb(0xff, 0xc3, 0xdf);
+        let hot = Theme { home_tile: [None, Some(pink)], ..t.clone() };
+        assert_eq!(fill(&hot, true), pink);
+        assert_eq!(fill(&hot, false), fill(&t, false));
+        let rest = Theme { home_tile: [Some(pink), None], ..t.clone() };
+        assert_eq!(seen(&rest, false), [0xff, 0xc3, 0xdf]);
+        assert_eq!(fill(&rest, true), fill(&t, true));
     }
 
     /// Whole sizes per zoom, quarter steps while the Dock grows it, never

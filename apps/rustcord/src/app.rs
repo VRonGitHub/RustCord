@@ -6013,6 +6013,9 @@ impl RustCord {
         }
         if !crate::safe_mode::on() {
             crate::ui::theme_builder::paint_over(&mut self.theme, &self.prefs.own_parts);
+            for (tile, own) in self.theme.home_tile.iter_mut().zip(self.prefs.home_tile) {
+                *tile = own.map(|[r, g, b]| egui::Color32::from_rgb(r, g, b)).or(*tile);
+            }
         }
         self.theme.apply(&self.ctx);
         // The font it names, if any (#45).

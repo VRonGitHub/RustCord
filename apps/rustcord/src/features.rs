@@ -889,6 +889,9 @@ pub struct LocalPrefs {
     pub app_icon: crate::ui::app_icon::AppIcon,
     /// The Home button shows it too.
     pub home_shows_icon: bool,
+    /// Your own colours for the Home button's tile, inactive and hovered or
+    /// selected (None: the theme's, else RustCord's).
+    pub home_tile: [Option<[u8; 3]>; 2],
     /// The friends list's order, and your own labels for friends.
     pub friend_order: crate::ui::friend_list_tools::FriendOrder,
     pub friend_labels: Vec<crate::ui::friend_list_tools::FriendLabel>,
@@ -1150,6 +1153,7 @@ impl Default for LocalPrefs {
             ui_theme: Default::default(),
             app_icon: Default::default(),
             home_shows_icon: true,
+            home_tile: [None; 2],
             friend_order: Default::default(),
             friend_labels: Vec::new(),
             looks: Default::default(),
