@@ -208,6 +208,8 @@ enum Pick {
     Ban,
     CopyId,
     CopyUrl,
+    /// Rencord's PermissionsViewer.
+    Permissions,
     ModView,
     Transfer,
 }
@@ -1299,6 +1301,9 @@ impl RustCord {
                     rows.item(ui, None, "Transfer Ownership", true, Pick::Transfer);
                 }
                 rows.group();
+                if self.permissions_viewer() {
+                    rows.item(ui, Some(icon::SHIELD), "Permissions", false, Pick::Permissions);
+                }
                 rows.item(ui, Some(icon::ID), "Copy User ID", false, Pick::CopyId);
                 if self.rencord.enabled(rencord::plugins::copy_user_urls::ID).is_some() {
                     rows.item(ui, Some(icon::LINK), "Copy User URL", false, Pick::CopyUrl);
@@ -1482,6 +1487,7 @@ impl RustCord {
             Pick::CopyId => self.ctx.copy_text(uid.to_string()),
             Pick::CopyUrl => self.ctx.copy_text(rencord::plugins::copy_user_urls::profile_url(uid)),
             Pick::ModView => self.open_mod_view(g, user),
+            Pick::Permissions => self.open_permissions(super::permissions_view::Subject::Member(g, uid)),
             Pick::Transfer => self.moderation.dialog = Some(Dialog::Transfer { guild: g, user, ack: false }),
         }
     }

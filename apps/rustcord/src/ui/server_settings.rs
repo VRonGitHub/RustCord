@@ -83,13 +83,13 @@ const TEXT: u8 = 1;
 const VOICE: u8 = 2;
 const BOTH: u8 = TEXT | VOICE;
 
-struct PermDef {
-    bit: u64,
-    name: &'static str,
+pub(super) struct PermDef {
+    pub(super) bit: u64,
+    pub(super) name: &'static str,
     /// Name on a channel's permission page ("Manage Channel", "Manage Permissions").
-    channel_name: &'static str,
-    desc: &'static str,
-    scope: u8,
+    pub(super) channel_name: &'static str,
+    pub(super) desc: &'static str,
+    pub(super) scope: u8,
 }
 
 impl PermDef {
@@ -113,7 +113,7 @@ const fn pc(shift: u32, name: &'static str, channel_name: &'static str, desc: &'
 }
 
 /// Discord's permission list, grouped and ordered like its role editor.
-const PERM_GROUPS: &[(&str, &[PermDef])] = &[
+pub(super) const PERM_GROUPS: &[(&str, &[PermDef])] = &[
     (
         "General Server Permissions",
         &[

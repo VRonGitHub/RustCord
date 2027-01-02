@@ -29,6 +29,7 @@ pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
 pub mod pin_dms;
+pub mod permissions_viewer;
 mod platform_indicators;
 mod reverse_image_search;
 mod send_timestamps;
@@ -162,6 +163,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(OpenInApp),
         Box::new(StaffTag),
         Box::new(ServerDetails),
+        Box::new(permissions_viewer::PermissionsViewer),
         Box::new(ViewProfilePicture),
         Box::new(Usrbg),
         Box::new(CharacterCounter),

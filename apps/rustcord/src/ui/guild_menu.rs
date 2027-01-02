@@ -50,6 +50,8 @@ const RAID_KINDS: [(&str, &str); 5] = [
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum GuildAct {
     MarkRead,
+    /// Rencord's PermissionsViewer.
+    Permissions,
     Invite,
     /// Mute for this many seconds (-1: until unmuted).
     Mute(i64),
@@ -432,6 +434,10 @@ impl RustCord {
             rows.push(Row::Sep);
             rows.push(Row::Item { glyph: None, label: "Leave Server".into(), sub: None, act: GuildAct::Leave, danger: true, enabled: true });
         }
+        if self.permissions_viewer() {
+            rows.push(Row::Sep);
+            rows.push(item(Some(icon::SHIELD), "Permissions", GuildAct::Permissions));
+        }
         rows.extend(self.copy_server_info(&gs.guild));
         rows
     }
@@ -471,6 +477,7 @@ impl RustCord {
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
             GuildAct::MarkRead => self.mark_guild_read(g),
+            GuildAct::Permissions => self.open_permissions(super::permissions_view::Subject::Server(g)),
             GuildAct::Invite => {
                 let ch = self
                     .current_channel

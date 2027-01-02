@@ -28,6 +28,8 @@ fn join_groups<const N: usize>(groups: [Vec<Row<ChannelAct>>; N]) -> Vec<Row<Cha
 /// Something a channel menu row does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ChannelAct {
+    /// Rencord's PermissionsViewer.
+    Permissions,
     Thread(super::thread::ThreadAct),
     MarkRead,
     /// Forget what MessageLogger kept of its messages.
@@ -236,6 +238,9 @@ impl RustCord {
         }
         if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
             copy.push(item(None, crate::i18n::tr("Copy Channel JSON"), ChannelAct::CopyRaw));
+        }
+        if self.permissions_viewer() && c.guild_id.is_some() {
+            copy.insert(0, item(Some(icon::SHIELD), "Permissions", ChannelAct::Permissions));
         }
 
         // Opened in the Favorites server: Discord's Favorites rows instead of
@@ -474,6 +479,7 @@ impl RustCord {
             }
             ChannelAct::Delete => self.server_dialog = Some(crate::features::ServerDialog::DeleteChannel { channel: ch, category }),
             ChannelAct::CopyId => self.ctx.copy_text(ch.to_string()),
+            ChannelAct::Permissions => self.open_permissions(super::permissions_view::Subject::Channel(ch)),
             ChannelAct::CopyRaw => {
                 if self.rencord.enabled(rencord::plugins::view_raw::ID).is_some() {
                     if let Ok(json) = serde_json::to_string_pretty(c) { self.ctx.copy_text(json); }

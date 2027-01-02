@@ -597,6 +597,8 @@ pub struct RustCord {
     pub adding_account: bool,
     /// The "Manage Accounts" window.
     pub manage_accounts: Option<crate::ui::switch_accounts::ManageAccounts>,
+    /// The window of Rencord's PermissionsViewer.
+    pub permissions_view: Option<crate::ui::permissions_view::PermissionsView>,
     /// Quick switcher ("Find or start a conversation").
     pub switcher: Option<crate::ui::switcher::Switcher>,
     /// Channels opened lately, newest first (the quick switcher's "Previous
@@ -1355,6 +1357,7 @@ impl RustCord {
             login_handed_at: None,
             adding_account: false,
             manage_accounts: None,
+            permissions_view: None,
             switcher: None,
             login_view: None,
             lock_window: None,
@@ -2273,6 +2276,7 @@ impl RustCord {
         self.embed_request = None;
         self.pending_place = None;
         self.quest_video = None;
+        self.permissions_view = None;
     }
 
     /// Drop the fetched command lists whose tag matches (see `index_tags`).

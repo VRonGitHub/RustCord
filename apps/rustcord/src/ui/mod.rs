@@ -29,6 +29,7 @@ pub(crate) mod friends;
 pub(crate) mod context_apps;
 pub mod friend_nickname;
 mod vencord_extras;
+pub mod permissions_view;
 pub mod person_look;
 mod picture_text;
 pub mod theme_builder;
@@ -817,6 +818,7 @@ impl RustCord {
         self.manage_accounts_ui(ctx);
         self.custom_status_dialog_ui(ctx);
         self.reactions_dialog_ui(ctx);
+        self.permissions_view_ui(ctx);
         self.switcher_ui(ctx);
         self.tag_popout_ui(ctx);
         self.tag_adopt_ui(ctx);

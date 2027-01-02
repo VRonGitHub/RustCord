@@ -727,6 +727,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | OpenInApp | OpenInApp | Spotify, Steam and TIDAL links open in their apps when those are installed, each with its own switch. A middle click still opens the browser. |
 | StaffTag | (none) | A crown beside the names of a server's owner, administrators and moderators, and of a thread's or group's owner, in their role's colour; which, in the tooltip. |
 | ServerDetails | (none) | A server's owner, age, when you joined, its channels, roles, boosts and language in its server-list tooltip. Only what Discord already sent is used. |
+| PermissionsViewer | PermissionsViewer | "Permissions" in the menus of servers, channels and members: what they may do, and which role gives it. |
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
 | USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
