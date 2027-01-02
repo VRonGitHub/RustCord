@@ -7028,6 +7028,12 @@ impl RustCord {
         let pass = ctx.cumulative_pass_nr();
         let now = ctx.input(|i| i.time);
         let warm_id = egui::Id::new("embed_view_warm");
+        // The volume is part of the webview: once changed, an idle one goes and
+        // the next player gets its own.
+        let spotify = self.rencord.enabled(rencord::plugins::fix_spotify_embeds::ID).map(|p| p.settings.number(rencord::plugins::fix_spotify_embeds::VOLUME) as f32 / 100.0);
+        if self.embed_view.as_ref().is_some_and(|v| v.spotify != spotify && v.playing.is_none()) {
+            self.embed_view = None;
+        }
         let hovered = ctx.data(|d| d.get_temp::<(u64, f64)>(warm_id)).is_some_and(|(p, since)| p == pass && now - since >= 0.1);
         if let Some(v) = self.embed_view.as_mut().filter(|_| hovered) {
             v.keep_warm();
@@ -7049,7 +7055,7 @@ impl RustCord {
         // the click only has to load the page.
         if let Some(ch) = here.filter(|_| hovered && self.embed_view.is_none() && self.embed_request.is_none()) {
             let t = Instant::now();
-            match EmbedView::warm(frame, ch) {
+            match EmbedView::warm(frame, ch, spotify) {
                 Ok(v) => {
                     log::info!("embed player: webview warmed up in {} ms", t.elapsed().as_millis());
                     self.embed_view = Some(v);
@@ -7066,7 +7072,7 @@ impl RustCord {
                 let t = Instant::now();
                 let result = match &mut self.embed_view {
                     Some(v) => v.play(req.key, req.channel, &req.src, req.bg),
-                    None => EmbedView::open(frame, req.key, req.channel, &req.src, req.bg, p.rect, ppp).map(|v| self.embed_view = Some(v)),
+                    None => EmbedView::open(frame, req.key, req.channel, &req.src, req.bg, p.rect, ppp, spotify).map(|v| self.embed_view = Some(v)),
                 };
                 log::info!("embed player: loading {} ms after the click ({} ms in a {} webview)", req.at.elapsed().as_millis(), t.elapsed().as_millis(), if reused { "kept" } else { "new" });
                 if let Err(e) = result {

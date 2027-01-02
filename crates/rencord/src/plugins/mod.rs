@@ -11,6 +11,7 @@ mod better_nsfw_tag;
 mod clear_urls;
 mod compress_to_fit;
 pub mod do_not_track;
+pub mod fix_spotify_embeds;
 pub mod fake_nitro;
 pub mod fake_message;
 mod game_activity_toggle;
@@ -154,6 +155,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(FakeNitro),
         Box::new(FakeMessage::new()),
         Box::new(SpotifyControls),
+        Box::new(fix_spotify_embeds::FixSpotifyEmbeds),
         Box::new(CompressToFit),
         Box::new(MicSoundboard),
         Box::new(volume_booster::VolumeBooster),

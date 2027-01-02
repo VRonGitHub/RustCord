@@ -42,6 +42,8 @@ pub enum Event {
 pub struct EmbedView {
     view: WebView,
     _context: Box<WebContext>,
+    /// The volume Spotify's players get in it (None: their own).
+    pub spotify: Option<f32>,
     /// The page the `rustcord` protocol serves: swapped for every player, so
     /// one webview is reused instead of building a new one per play.
     html: Arc<Mutex<String>>,
@@ -81,6 +83,14 @@ fn esc(s: &str) -> String {
 /// player says it's ready it is told to play: its embed protocol, the one
 /// Spotify's iFrame API speaks (`{type: "ready"}` in, `{command: "play"}` out).
 const SPOTIFY_AUTOPLAY: &str = "const f=document.getElementById('f'),sp='https://open.spotify.com';let played=false;window.addEventListener('message',e=>{if(e.source!==f.contentWindow||e.origin!==sp||!e.data||e.data.type!=='ready')return;f.contentWindow.postMessage({command:'load_complete_ack'},sp);if(!played){played=true;f.contentWindow.postMessage({command:'play'},sp);}});";
+
+/// Spotify's player has no volume of its own: every sound it starts gets this
+/// one, 0 to 1 (Rencord's FixSpotifyEmbeds). Every frame of the webview runs
+/// it before its own scripts.
+fn spotify_volume(volume: f32) -> String {
+    let volume = volume.clamp(0.0, 1.0);
+    format!("(()=>{{if(location.hostname!=='open.spotify.com')return;const media=HTMLMediaElement.prototype,start=media.play;media.play=function(){{this.volume={volume:.3};return start.call(this)}}}})();")
+}
 
 fn page(src: &str, bg: egui::Color32) -> String {
     format!(
@@ -134,7 +144,7 @@ impl Drop for EmbedView {
 
 impl EmbedView {
     /// A hidden webview showing `html`, at `b` (physical pixels).
-    fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4]) -> Result<Self, String> {
+    fn create(parent: &impl HasWindowHandle, channel: Id, html: String, bg: egui::Color32, b: [i32; 4], spotify: Option<f32>) -> Result<Self, String> {
         #[cfg(target_os = "linux")]
         crate::linux::web_pages_available()?;
         let (send, events) = sync_channel(8);
@@ -156,6 +166,7 @@ impl EmbedView {
             })
             .with_url("rustcord://localhost/")
             .with_autoplay(true)
+            .with_initialization_script_for_main_only(spotify.map(spotify_volume).unwrap_or_default(), false)
             .with_devtools(false)
             // Shown by `place`. It may be made on a mere hover, which mustn't
             // take the keyboard away from the chat.
@@ -188,13 +199,13 @@ impl EmbedView {
             builder.with_https_scheme(true)
         };
         let view = builder.build_as_child(parent).map_err(|e| crate::i18n::trf("Couldn't open the player: {e}", &[("e", &e)]))?;
-        Ok(Self { view, _context: context, html, loads: 0, playing: None, channel, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
+        Ok(Self { view, _context: context, spotify, html, loads: 0, playing: None, channel, idle_since: Instant::now(), events, fullscreen: false, visible: false, placed: None })
     }
 
     /// A hidden webview on the blank page, made ahead of a likely click in
     /// `channel`.
-    pub fn warm(parent: &impl HasWindowHandle, channel: Id) -> Result<Self, String> {
-        Self::create(parent, channel, blank(), egui::Color32::BLACK, [0, 0, 640, 360])
+    pub fn warm(parent: &impl HasWindowHandle, channel: Id, spotify: Option<f32>) -> Result<Self, String> {
+        Self::create(parent, channel, blank(), egui::Color32::BLACK, [0, 0, 640, 360], spotify)
     }
 
     /// The pointer is on a play button again: keep the idle webview longer.
@@ -205,11 +216,12 @@ impl EmbedView {
     }
 
     /// Open a player for `src` (an https iframe URL), to be put over `rect`.
-    pub fn open(parent: &impl HasWindowHandle, key: Key, channel: Id, src: &str, bg: egui::Color32, rect: egui::Rect, ppp: f32) -> Result<Self, String> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(parent: &impl HasWindowHandle, key: Key, channel: Id, src: &str, bg: egui::Color32, rect: egui::Rect, ppp: f32, spotify: Option<f32>) -> Result<Self, String> {
         if !src.starts_with("https://") {
             return Err("This player's address isn't secure (https).".into());
         }
-        let mut v = Self::create(parent, channel, page(src, bg), bg, physical(rect, ppp))?;
+        let mut v = Self::create(parent, channel, page(src, bg), bg, physical(rect, ppp), spotify)?;
         v.playing = Some((key, channel));
         Ok(v)
     }
@@ -528,6 +540,13 @@ mod tests {
         assert_eq!(geometry(rect, clip, 2.0), ([200, 100, 800, 450], Some([0, 200, 800, 450])));
         assert!(EmbedView::in_view(rect, clip));
         assert!(!EmbedView::in_view(rect, egui::Rect::from_min_max(egui::pos2(0.0, 300.0), egui::pos2(1000.0, 1000.0))));
+    }
+
+    #[test]
+    fn spotifys_volume_stays_between_silent_and_full() {
+        assert!(spotify_volume(0.1).contains("this.volume=0.100;"));
+        assert!(spotify_volume(7.0).contains("this.volume=1.000;"));
+        assert!(spotify_volume(-1.0).contains("this.volume=0.000;"));
     }
 
     #[test]
