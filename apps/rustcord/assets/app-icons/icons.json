@@ -1,10 +1,11 @@
 [
   {
     "id": "default",
-    "name": "Default",
-    "macos": "../icon-256.png",
-    "windows-and-linux": "../icon-256.png",
-    "windows-ico": "../rustcord.ico"
+    "name": "Orange",
+    "macos": "orange.png",
+    "windows-and-linux": "windows-and-linux/orange.png",
+    "windows-ico": "windows-and-linux/orange.ico",
+    "macos_padded": true
   },
   {
     "id": "light",
@@ -23,11 +24,11 @@
     "macos_padded": true
   },
   {
-    "id": "orange",
-    "name": "Orange",
-    "macos": "orange.png",
-    "windows-and-linux": "windows-and-linux/orange.png",
-    "windows-ico": "windows-and-linux/orange.ico",
+    "id": "the-og",
+    "name": "The OG",
+    "macos": "the-og.png",
+    "windows-and-linux": "windows-and-linux/the-og.png",
+    "windows-ico": "windows-and-linux/the-og.ico",
     "macos_padded": true
   },
   {

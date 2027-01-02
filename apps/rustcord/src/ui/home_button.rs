@@ -7,7 +7,8 @@
 //! logo would all but disappear. [`TILE`] picks the tile, in one place.
 //!
 //! With another app icon picked (Settings → Appearance), the button shows
-//! that one instead, unless it's told not to.
+//! RustCord's standard mark, or the OG mark when that icon is picked, unless
+//! it's told not to.
 
 use super::app_icon::AppIconSpec;
 use crate::style::Theme;
@@ -15,8 +16,17 @@ use eframe::egui::{self, Color32, Rect, TextureHandle, TextureOptions, Ui};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-/// RustCord's logo (assets/rustcord.svg).
+/// RustCord's logo (assets/rustcord.svg), shown when the Home button is not
+/// set to show an app icon.
 const LOGO: &[u8] = include_bytes!("../../assets/rustcord.svg");
+/// Home-button marks: the OG icon gets its own art; every other app icon uses
+/// the standard mark.
+const OG_ICON: &[u8] = include_bytes!("../../assets/og-icon-256.png");
+const STANDARD_ICON: &[u8] = include_bytes!("../../assets/icon-256.png");
+
+fn home_icon_bytes(id: &str) -> &'static [u8] {
+    if id == "the-og" { OG_ICON } else { STANDARD_ICON }
+}
 
 /// The logo's box on the 40 px tile (Discord's logo is 24 px there too).
 const LOGO_SIZE: f32 = 24.0;
@@ -89,10 +99,10 @@ fn shown_id() -> egui::Id {
     egui::Id::new("home_button_icon")
 }
 
-/// Shows `icon` from now on; the logo for none or RustCord's own.
+/// Shows the corresponding Home-button mark for `icon`; the SVG logo for none.
 pub fn show_icon(ctx: &egui::Context, icon: Option<&'static AppIconSpec>) {
     ctx.data_mut(|d| {
-        d.insert_temp(shown_id(), Shown(icon.filter(|i| !i.is_default())));
+        d.insert_temp(shown_id(), Shown(icon));
         d.remove::<Textures>(egui::Id::new("home_logo_textures"));
     });
 }
@@ -104,11 +114,8 @@ struct Textures(Arc<Mutex<HashMap<u32, TextureHandle>>>);
 
 /// The picked app icon `px` pixels square.
 fn icon_picture(icon: &AppIconSpec, px: u32) -> Option<egui::ColorImage> {
-    let whole = image::load_from_memory(icon.bytes).ok()?.into_rgba8();
-    let (uv, side) = (icon.preview_uv(), whole.width() as f32);
-    let at = |v: f32| (v * side).round() as u32;
-    let middle = image::imageops::crop_imm(&whole, at(uv.min.x), at(uv.min.y), at(uv.width()), at(uv.height())).to_image();
-    Some(egui::ColorImage::from_rgba_unmultiplied([px as usize; 2], super::own_icon::resized(&middle, px).as_raw()))
+    let image = image::load_from_memory(home_icon_bytes(icon.id)).ok()?.into_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([px as usize; 2], super::own_icon::resized(&image, px).as_raw()))
 }
 
 /// The logo (or `icon`) `px` pixels square, rasterised the first time it's asked for.
@@ -205,6 +212,14 @@ mod tests {
         assert_eq!(logo_px(LOGO_SIZE, 2.0, 1.5), 72);
         for s in [1.0, 1.01, 1.2, 1.26, 1.49, 1.5] {
             assert!(logo_px(LOGO_SIZE, 1.5, s) as f32 >= LOGO_SIZE * 1.5 * s - 0.5, "{s}");
+        }
+    }
+
+    #[test]
+    fn only_the_og_selection_uses_the_og_home_icon() {
+        assert_eq!(home_icon_bytes("the-og"), OG_ICON);
+        for id in ["default", "light", "dark", "orange-alt", "own:123"] {
+            assert_eq!(home_icon_bytes(id), STANDARD_ICON, "{id}");
         }
     }
 
