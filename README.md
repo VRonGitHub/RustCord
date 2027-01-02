@@ -730,6 +730,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | ViewProfilePicture | (none) | Buttons in a profile's banner open the avatar and the banner at full size. |
 | USRBG | USRBG | Custom profile banners from the USRBG database for anyone, without Nitro, on profiles and in voice calls (off by default; asks usrbg.is-hardly.online for its public banner list while enabled). |
 | CharacterCounter | CharacterCounter | Your message's length and Discord's limit (2,000, or 4,000 with Nitro) above the message box, coloured as you get close. |
+| BetterUploadButton | BetterUploadButton | A click on the message box's + opens the file picker; a right-click opens its menu. |
 | CopyFileContents | CopyFileContents | A button on text file previews copies the file's contents (the first 50 KB of a bigger one). |
 | NewGuildSettings | NewGuildSettings | Applies selected server notification and channel settings once after a successful join in RustCord. |
 | UserHistory | (none) | Earlier names and cached avatars of friends and DM contacts. Local, opt-in and clearable. |

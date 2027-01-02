@@ -7698,6 +7698,7 @@ impl RustCord {
         let translate = self.translate_button_shown();
         let plugin_buttons = self.plugin_buttons(&draft);
         let (mut plus, mut emoji_at, mut upload_action, mut gif_at) = (None, None, None, None);
+        let mut pick_files = false;
         let (mut gift, mut sticker_at) = (false, None);
         // The GIF / sticker / emoji buttons (clicks there toggle the picker).
         let mut expr_buttons = Rect::NOTHING;
@@ -7744,7 +7745,17 @@ impl RustCord {
                     let open = self.compose.plus_menu.is_some_and(|(c, _, _)| c == ch);
                     let c = if b.hovered() || open { t.interactive_hover } else { t.interactive_normal };
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, icon::ADD, icon_font(16.0), c);
-                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let b = b.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    // Rencord's BetterUploadButton (Vencord's). (Where files can't
+                    // be sent, a click opens the menu as ever.)
+                    if self.rencord.enabled(rencord::plugins::better_upload_button::ID).is_some() && self.may_attach(ch) {
+                        let b = b.on_hover_text(crate::i18n::tr("Upload a File (Right-click for more)"));
+                        if b.clicked() {
+                            pick_files = true;
+                        } else if b.secondary_clicked() {
+                            plus = Some(r);
+                        }
+                    } else if b.clicked() {
                         plus = Some(r);
                     }
                     ui.add_space(16.0);
@@ -8122,6 +8133,9 @@ impl RustCord {
         self.drafts.insert(ch, draft);
         if let Some(action) = upload_action {
             self.apply_upload_action(ui.ctx(), ch, action);
+        }
+        if pick_files {
+            self.pick_files(ch);
         }
         if let Some(r) = plus {
             self.toggle_plus_menu(ch, r);

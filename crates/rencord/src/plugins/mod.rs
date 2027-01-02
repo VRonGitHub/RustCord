@@ -8,6 +8,7 @@ pub mod better_folders;
 pub mod better_gif_picker;
 pub mod better_sessions;
 mod better_nsfw_tag;
+pub mod better_upload_button;
 mod clear_urls;
 mod compress_to_fit;
 pub mod do_not_track;
@@ -150,6 +151,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(pin_dms::PinDms),
         Box::new(NoPendingCount),
         Box::new(BetterGifPicker),
+        Box::new(better_upload_button::BetterUploadButton),
         Box::new(ShowHiddenChannels),
         Box::new(FakeNitro),
         Box::new(FakeMessage::new()),
