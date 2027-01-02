@@ -149,7 +149,7 @@ impl RustCord {
     fn stop_covered_video(&mut self, id: Id) {
         let Some(url) = self.video_player.as_ref().map(|p| p.url.clone()) else { return };
         let plays = |m: &Message| message_plays_video(m, id, &url);
-        let shown = [self.current_channel, self.thread_panel].into_iter().flatten().filter_map(|c| self.store.messages.get(&c)).any(|cm| cm.list.iter().any(plays));
+        let shown = [self.current_channel, self.split_thread()].into_iter().flatten().filter_map(|c| self.store.messages.get(&c)).any(|cm| cm.list.iter().any(plays));
         if shown {
             self.video_player = None;
         }
@@ -296,7 +296,7 @@ impl RustCord {
     /// Where Discord web asks about what loads and arrives: the open channel
     /// and the thread open beside it.
     pub(crate) fn scans_here(&self, channel: Id) -> bool {
-        self.current_channel == Some(channel) || self.thread_panel == Some(channel)
+        self.chat_shown(channel)
     }
 
     /// Ask Discord to scan the media of these messages that hasn't been (as

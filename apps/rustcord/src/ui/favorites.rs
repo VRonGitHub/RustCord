@@ -293,7 +293,7 @@ impl RustCord {
                         Some(g) => resp.on_hover_text(g.guild.name.clone()),
                         None => resp,
                     };
-                    if resp.clicked() {
+                    if !super::tab_bar::tab_click(&resp, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(id)) && resp.clicked() {
                         select = Some(id);
                     }
                     if resp.secondary_clicked() {

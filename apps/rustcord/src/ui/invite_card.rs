@@ -230,7 +230,7 @@ impl RustCord {
     /// web's pace allows, and open a server joined from an invite once it
     /// arrives.
     pub fn invites_tick(&mut self, ctx: &egui::Context) {
-        let channels = (self.current_channel, self.thread_panel);
+        let channels = (self.current_channel, self.split_thread());
         let lists = [channels.0, channels.1].into_iter().flatten().filter_map(|c| self.store.messages.get(&c));
         if let Some(gifts) = self.invites.watch(channels, lists.flat_map(|cm| cm.list.iter())) {
             self.gifts.here = gifts;

@@ -107,6 +107,7 @@ mod gif_star;
 pub(crate) mod gif_folders;
 pub mod inbox;
 pub use guild_badge::GuildBadge;
+pub mod tab_bar;
 pub mod tag_adopt;
 mod settings;
 pub(crate) mod nitro;
@@ -363,8 +364,8 @@ impl RustCord {
                 let mut nav = None;
                 if main {
                     for (glyph, tip, fwd, enabled) in [
-                        (icon::BACK, "Back", false, !self.nav_back.is_empty()),
-                        (icon::FORWARD_NAV, "Forward", true, !self.nav_forward.is_empty()),
+                        (icon::BACK, "Back", false, self.tabs.can_step(-1)),
+                        (icon::FORWARD_NAV, "Forward", true, self.tabs.can_step(1)),
                     ] {
                         let r = Rect::from_min_size(pos2(left, bar.center().y - 12.0), vec2(28.0, 24.0));
                         left += 30.0;
@@ -402,31 +403,22 @@ impl RustCord {
                 }
                 // Where you are, centred.
                 // Discord: 14 px medium, a 16 px icon (4 px corners) 8 px before it.
-                if let Some((icon_url, label)) = location {
+                if self.tab_bar_shown() {
+                    let area = Rect::from_min_max(pos2(left + 8.0, bar.top()), pos2(x - 8.0, bar.bottom()));
+                    self.tab_bar(ui, area);
+                } else if let Some((icon_url, label)) = location {
                     let galley = ui.painter().layout_no_wrap(label, crate::style::medium(14.0), t.text_normal);
                     let w = galley.size().x + if icon_url.is_some() { 24.0 } else { 0.0 };
                     let mut pos = pos2(bar.center().x - w / 2.0, bar.center().y);
                     if let Some(u) = icon_url {
                         let r = Rect::from_center_size(pos2(pos.x + 8.0, pos.y), vec2(16.0, 16.0));
-                        if let Some(a) = u.strip_prefix("acronym:") {
-                            ui.painter().rect_filled(r, 4.0, Color32::from_rgb(15, 15, 29));
-                            ui.painter().with_clip_rect(r).text(r.center(), Align2::CENTER_CENTER, a, crate::style::medium(6.0), t.text_normal);
-                        } else if let Some(g) = u.strip_prefix("glyph:") {
-                            paint_icon(ui.painter(), r, g, t.interactive_normal);
-                        } else if u == "discover:" {
-                            egui::Image::new(add_server::tinted_svg("title-discover", add_server::RAIL_DISCOVER, t.interactive_normal)).paint_at(ui, r);
-                        } else if u == "logo:" {
-                            let c = t.interactive_normal;
-                            let rgb = (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32;
-                            egui::Image::new(brand_icons::discord_logo(rgb)).paint_at(ui, r);
-                        } else {
-                            egui::Image::new(u).rounding(4.0).paint_at(ui, r);
-                        }
+                        tab_bar::paint_place_icon(ui, &t, r, &u);
                         pos.x += 24.0;
                     }
                     ui.painter().galley(pos2(pos.x, pos.y - galley.size().y / 2.0), galley, t.text_normal);
                 }
             });
+        self.tab_menu_ui(ctx);
         self.resize_edges(ctx);
     }
 
@@ -669,7 +661,7 @@ impl RustCord {
                     let r = ui.max_rect();
                     ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0_f32, t.border_subtle));
                     if self.voice_chat_panel(ui, th) {
-                        self.thread_panel = None;
+                        self.close_beside(th);
                     }
                 });
             split_edge = Some(panel.response.rect);

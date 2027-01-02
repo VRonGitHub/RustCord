@@ -49,6 +49,7 @@ const RAID_KINDS: [(&str, &str); 5] = [
 /// Something a server menu row does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum GuildAct {
+    NewTab,
     MarkRead,
     Invite,
     /// Mute for this many seconds (-1: until unmuted).
@@ -373,6 +374,7 @@ impl RustCord {
         let muted = self.store.muted_guilds.contains(&g);
         let mut rows = Vec::new();
 
+        rows.push(item(None, "Open in New Tab", GuildAct::NewTab));
         rows.push(Row::Item { glyph: None, label: "Mark as Read".into(), sub: None, act: GuildAct::MarkRead, danger: false, enabled: self.store.guild_has_unread(g) || self.store.guild_mentions(g) > 0 });
         rows.push(Row::Sep);
         if has(permissions::CREATE_INSTANT_INVITE) {
@@ -470,6 +472,7 @@ impl RustCord {
         }
         let notify = self.store.guild_notify.get(&g).cloned().unwrap_or_default();
         match act {
+            GuildAct::NewTab => self.open_in_new_tab(super::tab_bar::Wanted::Server(Some(g))),
             GuildAct::MarkRead => self.mark_guild_read(g),
             GuildAct::Invite => {
                 let ch = self

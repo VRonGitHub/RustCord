@@ -3039,6 +3039,10 @@ impl RustCord {
         }
 
         section(ui, t, 8, "Layout");
+        if let Some(v) = toggle_row(ui, t, "Always Show Tab Bar", "Show the tab bar in the title bar even with a single tab open.", self.prefs.channel_tabs_always) {
+            self.prefs.channel_tabs_always = v;
+            self.save_prefs();
+        }
         note(ui, t, "The grip at the top of the member list drags it to the other side, too.");
         let now = self.prefs.member_list_side;
         for (side, title) in [(super::layout::Side::Right, "Member list on the right"), (super::layout::Side::Left, "Member list on the left")] {

@@ -322,14 +322,6 @@ impl ProfileAsked {
     }
 }
 
-/// A place in the app, for back / forward.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct NavEntry {
-    pub guild: Option<Id>,
-    pub channel: Option<Id>,
-    pub friends: bool,
-}
-
 /// Messages you missed in a channel: everything after `last_read`.
 #[derive(Clone, Copy, Debug)]
 pub struct NewSince {
@@ -704,10 +696,9 @@ pub struct RustCord {
     pub search_input: String,
     /// The list of filters under the search box.
     pub search_suggest: crate::ui::search::SearchSuggest,
-    /// Back / forward navigation history (title bar arrows).
-    pub nav_back: Vec<NavEntry>,
-    pub nav_forward: Vec<NavEntry>,
-    pub nav_current: Option<NavEntry>,
+    /// Channel tabs; each keeps its own back / forward history.
+    pub tabs: crate::tabs::Tabs,
+    pub tab_ui: crate::ui::tab_bar::TabUi,
     /// Recent mentions popout (title bar inbox): anchor + result.
     pub inbox: Option<crate::ui::inbox::Inbox>,
     pub inbox_opened_frame: u64,
@@ -1408,9 +1399,8 @@ impl RustCord {
             search_filters: None,
             search_at: None,
             searches_left: Vec::new(),
-            nav_back: Vec::new(),
-            nav_forward: Vec::new(),
-            nav_current: None,
+            tabs: Default::default(),
+            tab_ui: Default::default(),
             inbox: None,
             inbox_opened_frame: 0,
             saved: Default::default(),
@@ -1856,6 +1846,7 @@ impl RustCord {
         self.collapsed_synced = self.collapsed.clone();
         self.fold_save_at = None;
         self.restore_nav = nav.as_ref().map(|n| (n.guild, n.channel));
+        self.tabs = nav.map(|n| n.tabs.restored()).unwrap_or_default();
     }
 
     /// Whether the title bar's X can hide the window in the notification
@@ -2160,7 +2151,9 @@ impl RustCord {
         let last_channel = std::mem::take(&mut self.last_channel);
         let channel_scroll = std::mem::take(&mut self.channel_scroll);
         let drafts = std::mem::take(&mut self.drafts);
+        let tabs = std::mem::take(&mut self.tabs);
         self.reset_session();
+        self.tabs = tabs;
         self.last_channel = last_channel;
         self.channel_scroll = channel_scroll;
         self.drafts = drafts;
@@ -2436,6 +2429,8 @@ impl RustCord {
         self.conn = ConnState::Offline;
         self.current_guild = None;
         self.current_channel = None;
+        self.tabs = Default::default();
+        self.tab_ui = Default::default();
         self.last_channel.clear();
         self.channel_scroll.clear();
         self.channel_scroll_restored.clear();
@@ -3151,6 +3146,7 @@ impl RustCord {
                 if let Some(guild) = self.voice.as_ref().and_then(|v| v.guild) {
                     self.backend.send(Command::SubscribeGuild(guild));
                 }
+                self.subscribe_beside();
                 self.dev_view_after_ready();
                 self.follow_left_link();
                 self.warm_up();
@@ -3234,6 +3230,7 @@ impl RustCord {
                         if self.current_guild == Some(id) {
                             self.select_guild(None);
                         }
+                        self.tabs.forget(|p| p.guild == Some(id));
                     }
                 } else if let Some(id) = Id::from_value(&d["id"]) {
                     self.store.unavailable_guilds.insert(id);
@@ -3761,6 +3758,7 @@ impl RustCord {
             search_history: self.search_history.clone(),
             // (Like Discord, an empty message box keeps no draft.)
             drafts: self.drafts.iter().filter(|(_, d)| !d.trim().is_empty()).map(|(&c, d)| (c, d.clone())).collect(),
+            tabs: self.tabs.clone(),
         };
         crate::features::save_nav(crate::features::nav_file(self.account).as_deref(), &nav);
     }
@@ -3851,6 +3849,7 @@ impl RustCord {
         if self.drafts.remove(&id).is_some() {
             self.nav_dirty.set(Some(Instant::now()));
         }
+        self.tabs.forget(|p| p.channel == Some(id));
         self.uploads.remove(&id);
         self.unread_marker.remove(&id);
         self.calls.remove(&id);
@@ -3922,47 +3921,6 @@ impl RustCord {
                 self.store_page = None;
             }
         }
-    }
-
-    fn nav_here(&self) -> NavEntry {
-        NavEntry { guild: self.current_guild, channel: self.current_channel, friends: self.friends_open }
-    }
-
-    /// Record where you are for back / forward; call once per frame.
-    pub fn track_navigation(&mut self) {
-        let here = self.nav_here();
-        if self.nav_current == Some(here) {
-            return;
-        }
-        if let Some(prev) = self.nav_current {
-            self.nav_back.push(prev);
-            if self.nav_back.len() > 100 {
-                self.nav_back.remove(0);
-            }
-            self.nav_forward.clear();
-        }
-        self.nav_current = Some(here);
-    }
-
-    /// Title bar arrows: go back (`forward == false`) or forward in history.
-    pub fn navigate_history(&mut self, forward: bool) {
-        let (from, to) = if forward { (&mut self.nav_forward, &mut self.nav_back) } else { (&mut self.nav_back, &mut self.nav_forward) };
-        // Skip places that no longer exist (left server, closed DM).
-        let target = loop {
-            let Some(e) = from.pop() else { return };
-            let exists = e.guild.map_or(true, |g| g == FAVORITES || self.store.guilds.contains_key(&g))
-                && e.channel.map_or(true, |c| self.store.channels.contains_key(&c));
-            if exists {
-                break e;
-            }
-        };
-        if let Some(cur) = self.nav_current {
-            to.push(cur);
-        }
-        self.current_guild = target.guild;
-        self.select_channel(target.channel);
-        self.friends_open = target.friends;
-        self.nav_current = Some(self.nav_here());
     }
 
     /// Developer aid for screenshots: RUSTCORD_DEV_VIEW=dm | dm-game |
@@ -5059,7 +5017,7 @@ impl RustCord {
     fn facing(&self, ch: Id) -> bool {
         // (Not while onboarding or a page of the server hides the chat.)
         self.screen == Screen::Main
-            && (self.current_channel == Some(ch) || self.split_thread() == Some(ch))
+            && self.chat_shown(ch)
             && self.ctx.input(|i| i.focused)
             && !self.onboarding_covers_chat()
             && !self.guild_page_active()
@@ -5099,7 +5057,7 @@ impl RustCord {
     }
 
     fn tell_read(&mut self, ch: Id, mark: crate::store::ReadMark, at_once: bool) {
-        let open = self.current_channel == Some(ch) || self.split_thread() == Some(ch);
+        let open = self.chat_shown(ch);
         let viewed = match mark.viewed {
             0 if open => Some(discord::http::viewed_day(now_ms())),
             0 => None,

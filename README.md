@@ -541,6 +541,8 @@ Still stuck? [Report it](https://github.com/VRonGitHub/RustCord/issues/new?templ
 - Search with Discord's Filters window, sort, history and DM search, kept for each server and DM
   while you look elsewhere; keyboard navigation of messages (Tab in the message box) and Discord's
   shortcuts (Ctrl + / lists them)
+- Channel tabs, each with its own history (Ctrl + T, or a middle click on a channel), and a second
+  chat beside the open one ("Open in Split View")
 - Forum channels, with how many of their posts are new, threads and the Threads list. A forum's
   open posts fold away under it
 - Slash commands as in Discord: each app's commands as you type `/`, options as pills with member,

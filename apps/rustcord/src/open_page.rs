@@ -63,7 +63,7 @@ impl RustCord {
             };
             OpenPage::Server(server, page)
         } else {
-            match (self.current_guild, self.current_channel, self.split_thread()) {
+            match (self.current_guild, self.current_channel, self.split_thread().filter(|th| self.is_thread(*th))) {
                 (Some(server), Some(channel), Some(thread)) if server != FAVORITES => {
                     OpenPage::Thread(server, channel, thread)
                 }

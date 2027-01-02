@@ -92,7 +92,7 @@ fn rights(c: &Channel, me: Option<Id>, perms: u64) -> (bool, bool) {
 }
 
 impl RustCord {
-    pub(super) fn is_thread(&self, id: Id) -> bool {
+    pub(crate) fn is_thread(&self, id: Id) -> bool {
         self.store.channels.get(&id).is_some_and(|c| channel_kind::is_thread(c.kind))
     }
 

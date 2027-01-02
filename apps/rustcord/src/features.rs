@@ -837,6 +837,8 @@ pub struct LocalPrefs {
     /// None until chosen: shown, unless a tiling window manager arranges the
     /// window (see window_buttons.rs).
     pub window_buttons: Option<bool>,
+    /// The tab bar shows with a single tab too.
+    pub channel_tabs_always: bool,
     /// Capture method and graphics driver last seen drawing the frameless
     /// window in place. A change to either triggers a new check.
     pub frame_checked: String,
@@ -1128,6 +1130,7 @@ impl Default for LocalPrefs {
             windows_title_bar: None,
             opengl: false,
             window_buttons: None,
+            channel_tabs_always: false,
             frame_checked: String::new(),
             start_minimized: false,
             desktop_font: false,
@@ -1380,6 +1383,8 @@ pub struct NavState {
     /// What was typed in each channel's message box and not sent (Discord
     /// web's DraftStore, kept per account across restarts too).
     pub drafts: Vec<(Id, String)>,
+    /// Channel tabs (Discord's ChannelTabsStore, per account).
+    pub tabs: crate::tabs::Tabs,
 }
 
 /// The file an account's place is kept in: `nav.json` in its config folder,

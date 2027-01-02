@@ -2594,9 +2594,15 @@ impl RustCord {
         }
     }
 
-    /// The thread open beside the open channel, if any.
+    /// The chat open beside the open channel, if any: a thread of it, or
+    /// the split view's channel.
     pub(crate) fn split_thread(&self) -> Option<Id> {
-        self.thread_panel.filter(|th| self.store.channels.get(th).is_some_and(|c| c.parent_id.is_some() && c.parent_id == self.current_channel))
+        self.thread_panel.filter(|th| self.store.channels.get(th).is_some_and(|c| c.parent_id.is_some() && c.parent_id == self.current_channel)).or_else(|| self.beside_channel())
+    }
+
+    /// Whether `channel`'s chat is on screen: the open one or the one beside it.
+    pub(crate) fn chat_shown(&self, channel: Id) -> bool {
+        self.current_channel == Some(channel) || self.split_thread() == Some(channel)
     }
 
     /// The chat of a voice channel beside its call (Discord's chat bubble), or
@@ -7322,7 +7328,10 @@ impl RustCord {
                         Some(pieces) => {
                             let r = link_chip(ui, t, &pieces, size).on_hover_text(url);
                             whole(ui, r.rect, url.to_string());
-                            if r.clicked() {
+                            // (To a channel, not to a message in it.)
+                            let plain = message.is_none() && self.store.channels.contains_key(channel);
+                            let in_tab = plain && super::tab_bar::tab_click(&r, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(*channel));
+                            if r.clicked() && !in_tab {
                                 super::leaving::open_message_link(ui.ctx(), url, Some(m.id).filter(|id| id.0 != 0));
                             }
                         }
@@ -7344,7 +7353,8 @@ impl RustCord {
                         let copied = format!("#{name}");
                         let chip = mention_chip_with(ui, t, Some(glyph), name, size, None, known.is_some());
                         whole(ui, chip.rect, copied);
-                        if chip.clicked() {
+                        let in_tab = known.is_some() && super::tab_bar::tab_click(&chip, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(*channel));
+                        if chip.clicked() && !in_tab {
                             actions.push(UiAction::SelectChannel(*channel));
                         }
                     }
@@ -7478,10 +7488,9 @@ impl RustCord {
         if self.over_chat() {
             return;
         }
-        if !news && self.split_thread().is_some() {
-            self.thread_panel = None;
-        } else {
-            self.scroll_to_present(ch);
+        match self.split_thread().filter(|_| !news) {
+            Some(beside) => self.close_beside(beside),
+            None => self.scroll_to_present(ch),
         }
     }
 

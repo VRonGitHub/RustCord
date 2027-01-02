@@ -21,6 +21,8 @@ const DM_GALLERY: u16 = 18;
 const DM_LOOK: u16 = 19;
 const DM_MUTE_FOR: u16 = 20;
 const DM_CLEAR_LOG: u16 = 29;
+const DM_NEW_TAB: u16 = 32;
+const DM_SPLIT: u16 = 33;
 const DM_COPY_USER: u16 = 30;
 const DM_RING: u16 = 31;
 /// The DM menu's Favorites rows (after the mute lengths).
@@ -1307,7 +1309,8 @@ impl RustCord {
                         event: false,
                     },
                 );
-                if rail_tip(home, &t, crate::i18n::tr("Direct Messages")).clicked() {
+                let home = rail_tip(home, &t, crate::i18n::tr("Direct Messages"));
+                if !super::tab_bar::tab_click(&home, &self.tab_ui.wanted, super::tab_bar::Wanted::Server(None)) && home.clicked() {
                     clicked = Some(None);
                 }
                 // Rencord's ServerListIndicators, under Home (beside it, along the top).
@@ -1346,7 +1349,7 @@ impl RustCord {
                         },
                     );
                     let r = rail_tip(r, &t, &name);
-                    if r.clicked() {
+                    if !super::tab_bar::tab_click(&r, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(id)) && r.clicked() {
                         open_dm = Some(id);
                     }
                     if r.secondary_clicked() {
@@ -1372,7 +1375,7 @@ impl RustCord {
                         },
                     );
                     let fav = rail_tip(fav, &t, crate::i18n::tr("Favourites"));
-                    if fav.clicked() {
+                    if !super::tab_bar::tab_click(&fav, &self.tab_ui.wanted, super::tab_bar::Wanted::Server(Some(crate::app::FAVORITES))) && fav.clicked() {
                         clicked = Some(Some(crate::app::FAVORITES));
                     }
                     if fav.secondary_clicked() {
@@ -1469,7 +1472,7 @@ impl RustCord {
                             let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
                             let details = if r.hovered() && tip_details { server_details(&self.store, *g) } else { Vec::new() };
                             let r = if dragging || !shown { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
-                            if r.clicked() {
+                            if !super::tab_bar::tab_click(&r, &self.tab_ui.wanted, super::tab_bar::Wanted::Server(Some(*g))) && r.clicked() {
                                 clicked = Some(Some(*g));
                             }
                             if r.secondary_clicked() {
@@ -1538,7 +1541,7 @@ impl RustCord {
                             let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
                             let details = if r.hovered() && tip_details { server_details(&self.store, *g) } else { Vec::new() };
                             let r = if dragging || !shown { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
-                            if r.clicked() {
+                            if !super::tab_bar::tab_click(&r, &self.tab_ui.wanted, super::tab_bar::Wanted::Server(Some(*g))) && r.clicked() {
                                 clicked = Some(Some(*g));
                             }
                             if r.secondary_clicked() {
@@ -1786,7 +1789,7 @@ impl RustCord {
                         let counts = if r.hovered() && tip_counts { guild_counts_for_tip(&self.store, *g) } else { None };
                         let details = if r.hovered() && tip_details { server_details(&self.store, *g) } else { Vec::new() };
                         let r = if dragging { r } else { rail_tip_rows(r, &t, &gname, &rows, counts, &details) };
-                        if r.clicked() {
+                        if !super::tab_bar::tab_click(&r, &self.tab_ui.wanted, super::tab_bar::Wanted::Server(Some(*g))) && r.clicked() {
                             clicked = Some(Some(*g));
                         }
                         if r.secondary_clicked() {
@@ -2818,7 +2821,7 @@ impl RustCord {
                     if resp.secondary_clicked() {
                         channel_menu = resp.interact_pointer_pos().map(|p| (*id, p));
                     }
-                    if resp.clicked() {
+                    if !super::tab_bar::tab_click(&resp, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(*id)) && resp.clicked() {
                         select = Some(*id);
                     }
                 }
@@ -2869,7 +2872,10 @@ impl RustCord {
                     if out.resp.secondary_clicked() {
                         channel_menu = out.resp.interact_pointer_pos().map(|p| (*id, p));
                     }
-                    if out.fold {
+                    let in_tab = !(out.fold || out.invite || out.edit || out.chat) && super::tab_bar::tab_click(&out.resp, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(*id));
+                    if in_tab {
+                        // (Opened in a tab of its own: nothing else happens.)
+                    } else if out.fold {
                         fold_threads = Some(*id);
                     } else if out.invite {
                         invite = Some(*id);
@@ -3502,7 +3508,7 @@ impl RustCord {
             if resp.hovered() && !selected {
                 hovered_dm = Some(id);
             }
-            if resp.clicked() {
+            if !super::tab_bar::tab_click(&resp, &self.tab_ui.wanted, super::tab_bar::Wanted::Channel(id)) && resp.clicked() {
                 select = Some(id);
             }
             if resp.secondary_clicked() {
@@ -3716,6 +3722,9 @@ impl RustCord {
             rows.push(row(Some(icon::ID), "Copy User ID", false, true, DM_COPY_USER));
         }
         rows.push(row(Some(icon::ID), "Copy Channel ID", false, true, 5));
+        let mut tabs = self.tab_rows(id, DM_NEW_TAB, DM_SPLIT);
+        tabs.push(Row::Sep);
+        rows.splice(0..0, tabs);
         let mut pick: Option<u16> = None;
         let mut rects = Vec::new();
         draw_menu(ctx, &t, egui::Id::new("dm_menu"), at, &rows, 0, &mut pick, &mut rects);
@@ -3800,6 +3809,8 @@ impl RustCord {
                 let was_open = self.current_channel == Some(id) && !self.friends_open;
                 self.close_dm_channel(id, was_open);
             }
+            Some(DM_NEW_TAB) => self.open_in_new_tab(super::tab_bar::Wanted::Channel(id)),
+            Some(DM_SPLIT) => self.open_beside(id),
             Some(DM_EXPORT) => self.open_chat_export(id),
             Some(DM_GALLERY) => self.show_gallery(id),
             Some(DM_COPY_USER) => {

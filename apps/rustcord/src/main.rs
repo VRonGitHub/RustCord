@@ -91,6 +91,7 @@ mod streamer;
 mod style;
 mod svg;
 mod system_fonts;
+mod tabs;
 mod team_message;
 mod theme_files;
 mod time_query;

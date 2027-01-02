@@ -118,6 +118,19 @@ const GROUPS: &[(&str, &[Shortcut])] = &[
         ],
     ),
     (
+        "Tabs",
+        &[
+            edit(all("Open a new tab", &[&[K::Mod, K::Text("T")]]), &["new_tab"]),
+            edit(all("Close tab", &[&[K::Mod, K::Text("W")]]), &["close_tab"]),
+            edit(all("Reopen closed tab", &[&[K::Mod, K::Shift, K::Text("T")]]), &["reopen_tab"]),
+            edit(not_mac("Navigate between tabs", &[&[K::Mod, K::Shift, K::Tab], &[K::Mod, K::Tab]]), &["previous_tab", "next_tab"]),
+            edit(
+                all("Go to tab 1–9", &[&[K::Mod, K::Shift, K::Text("1")], &[K::Mod, K::Shift, K::Text("9")]]),
+                &["tab_1", "tab_2", "tab_3", "tab_4", "tab_5", "tab_6", "tab_7", "tab_8", "tab_9"],
+            ),
+        ],
+    ),
+    (
         "Voice and Video",
         &[
             edit(all("Toggle mute", &[&[K::Mod, K::Shift, K::Text("M")]]), &["mute"]),
@@ -238,6 +251,16 @@ pub(crate) enum Action {
     QuickSwitcher,
     /// Ctrl + Shift + P: the command palette (`palette.rs`).
     Commands,
+    /// Ctrl + T: the quick switcher, its pick in a new tab.
+    NewTab,
+    /// Ctrl + W: the tab in front, while there's more than one.
+    CloseTab,
+    /// Ctrl + Shift + T.
+    ReopenTab,
+    /// Ctrl + Shift + 1–9: that tab (9: the last one).
+    Tab(u8),
+    /// Ctrl + Tab, Ctrl + Shift + Tab: the tab after / before (`true`: after).
+    CycleTab(bool),
     Settings,
     Combos,
     Search,
@@ -366,6 +389,21 @@ const SPECS: &[KeybindSpec] = &[
     KeybindSpec { id: "reload", action: Action::Reload, defaults: &[Def::modified(Key::R, false, false).any_shift()] },
     KeybindSpec { id: "quick_switcher", action: Action::QuickSwitcher, defaults: &[Def::modified(Key::K, false, false)] },
     KeybindSpec { id: "commands", action: Action::Commands, defaults: &[Def::modified(Key::P, false, true)] },
+    KeybindSpec { id: "new_tab", action: Action::NewTab, defaults: &[Def::modified(Key::T, false, false)] },
+    // (Before `close_window`, which shares its keys on macOS.)
+    KeybindSpec { id: "close_tab", action: Action::CloseTab, defaults: &[Def::modified(Key::W, false, false)] },
+    KeybindSpec { id: "reopen_tab", action: Action::ReopenTab, defaults: &[Def::modified(Key::T, false, true)] },
+    KeybindSpec { id: "previous_tab", action: Action::CycleTab(false), defaults: &[Def::modified(Key::Tab, false, true).on(Platforms::NotMac)] },
+    KeybindSpec { id: "next_tab", action: Action::CycleTab(true), defaults: &[Def::modified(Key::Tab, false, false).on(Platforms::NotMac)] },
+    KeybindSpec { id: "tab_1", action: Action::Tab(1), defaults: &[Def::modified(Key::Num1, false, true)] },
+    KeybindSpec { id: "tab_2", action: Action::Tab(2), defaults: &[Def::modified(Key::Num2, false, true)] },
+    KeybindSpec { id: "tab_3", action: Action::Tab(3), defaults: &[Def::modified(Key::Num3, false, true)] },
+    KeybindSpec { id: "tab_4", action: Action::Tab(4), defaults: &[Def::modified(Key::Num4, false, true)] },
+    KeybindSpec { id: "tab_5", action: Action::Tab(5), defaults: &[Def::modified(Key::Num5, false, true)] },
+    KeybindSpec { id: "tab_6", action: Action::Tab(6), defaults: &[Def::modified(Key::Num6, false, true)] },
+    KeybindSpec { id: "tab_7", action: Action::Tab(7), defaults: &[Def::modified(Key::Num7, false, true)] },
+    KeybindSpec { id: "tab_8", action: Action::Tab(8), defaults: &[Def::modified(Key::Num8, false, true)] },
+    KeybindSpec { id: "tab_9", action: Action::Tab(9), defaults: &[Def::modified(Key::Num9, false, true)] },
     KeybindSpec { id: "settings", action: Action::Settings, defaults: &[Def::modified(Key::Comma, false, false)] },
     KeybindSpec {
         id: "combos",
@@ -567,6 +605,16 @@ pub(crate) fn action_with(key: Key, m: Modifiers, mac: bool, overrides: &crate::
 #[cfg(test)]
 pub(crate) fn action(key: Key, m: Modifiers, mac: bool) -> Option<Action> {
     action_with(key, m, mac, &crate::keybinds::KeybindOverrides::new())
+}
+
+/// What a tab key means with nothing for it to do: Ctrl + W with one tab is
+/// the window's (macOS) or the text box's.
+fn tab_fallback(act: Action, tabs: usize, mac: bool) -> Option<Action> {
+    match act {
+        Action::CloseTab if tabs <= 1 => mac.then_some(Action::CloseWindow),
+        Action::CycleTab(_) if tabs <= 1 => None,
+        _ => Some(act),
+    }
 }
 
 /// The next of Discord's zoom levels up or down from `current` (the sign of
@@ -866,7 +914,7 @@ impl RustCord {
             self.nav_to(None, dm);
             return;
         }
-        let last = self.nav_back.iter().rev().filter_map(|e| e.guild).find(|g| *g != FAVORITES && self.store.guilds.contains_key(g));
+        let last = self.tabs.past().filter_map(|e| e.guild).find(|g| *g != FAVORITES && self.store.guilds.contains_key(g));
         if let Some(g) = last {
             let channel = self.last_channel.get(&Some(g)).copied().filter(|c| self.store.channels.contains_key(c));
             self.nav_to(Some(g), channel);
@@ -920,17 +968,21 @@ impl RustCord {
             && !ctx.memory(|m| m.any_popup_open())
             && !other_dialog_up(ctx);
         let mut close_combos = false;
+        let tab_count = self.tabs.len();
         let mut actions = Vec::new();
         ctx.input_mut(|i| {
             i.events.retain(|e| {
-                let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else {
+                let egui::Event::Key { key, physical_key, pressed, repeat, modifiers } = e else {
                     return true;
                 };
+                // (Shift turns a digit into its symbol: the key itself counts.)
+                let digit = physical_key.filter(|k| modifiers.command && modifiers.shift && (Key::Num1..=Key::Num9).contains(k));
                 if combos && (*key == Key::Escape || (ARROW_KEYS.contains(key) && modifiers.is_none())) {
                     close_combos |= *pressed && *key == Key::Escape;
                     return false;
                 }
-                let Some(act) = action_with(*key, *modifiers, MAC, keybinds)
+                let Some(act) = action_with(digit.unwrap_or(*key), *modifiers, MAC, keybinds)
+                    .and_then(|a| tab_fallback(a, tab_count, MAC))
                     .filter(|_| !global(*key, *modifiers))
                     .filter(|a| (signed_in || !a.signed_in_only()) && (chat_free || !a.chat_only()) && (*a != Action::AnswerCall || (ringing && !(writing && *key == Key::Enter))))
                 else {
@@ -982,6 +1034,24 @@ impl RustCord {
                 } else if !other_dialog_up(ctx) {
                     self.shortcuts_open = false;
                     self.open_commands(ctx);
+                }
+            }
+            Action::NewTab => {
+                if self.switcher.is_some() {
+                    self.close_switcher(ctx);
+                } else if !other_dialog_up(ctx) {
+                    self.shortcuts_open = false;
+                    self.open_new_tab_picker(ctx);
+                }
+            }
+            Action::CloseTab | Action::ReopenTab | Action::Tab(_) | Action::CycleTab(_) => {
+                if !self.shortcuts_open && self.switcher.is_none() && !other_dialog_up(ctx) {
+                    match act {
+                        Action::CloseTab => self.close_tab(self.tabs.active_id()),
+                        Action::CycleTab(next) => self.tabs.beside(next).into_iter().for_each(|id| self.switch_tab(id)),
+                        Action::Tab(n) => self.tabs.nth(n).into_iter().for_each(|id| self.switch_tab(id)),
+                        _ => self.reopen_tab(),
+                    }
                 }
             }
             Action::Settings => {
@@ -1449,6 +1519,20 @@ mod tests {
     }
 
     #[test]
+    fn tab_keys_leave_the_window_and_the_text_box_alone_with_one_tab() {
+        let ctrl = Modifiers { command: true, ..Default::default() };
+        let ctrl_shift = Modifiers { shift: true, ..ctrl };
+        assert_eq!(action(Key::T, ctrl, false), Some(Action::NewTab));
+        assert_eq!(action(Key::W, ctrl, false), Some(Action::CloseTab));
+        assert_eq!(action(Key::T, ctrl_shift, false), Some(Action::ReopenTab));
+        assert_eq!(action(Key::Num3, ctrl_shift, false), Some(Action::Tab(3)));
+        assert_eq!(tab_fallback(Action::CloseTab, 1, true), Some(Action::CloseWindow));
+        assert_eq!(tab_fallback(Action::CloseTab, 1, false), None);
+        assert_eq!(tab_fallback(Action::CycleTab(true), 1, false), None);
+        assert_eq!(tab_fallback(Action::CloseTab, 2, true), Some(Action::CloseTab));
+    }
+
+    #[test]
     fn side_mouse_buttons_navigate_history() {
         use egui::PointerButton::{Extra1, Extra2, Primary, Secondary};
         assert_eq!(mouse_history_action(Extra1, |_| false), Some(Action::Back));
@@ -1580,9 +1664,10 @@ mod tests {
         assert_eq!(action(Key::ArrowLeft, alt, true), None);
         assert_eq!(action(Key::OpenBracket, cmd_mac, true), Some(Action::Back));
         assert_eq!(action(Key::OpenBracket, ctrl_win, false), None);
-        // ⌘W closes the window on macOS only.
-        assert_eq!(action(Key::W, cmd_mac, true), Some(Action::CloseWindow));
-        assert_eq!(action(Key::W, ctrl_win, false), None);
+        // ⌘W closes a tab, and with one tab the window, on macOS only (see
+        // `tab_fallback`).
+        assert_eq!(action(Key::W, cmd_mac, true).and_then(|a| tab_fallback(a, 1, true)), Some(Action::CloseWindow));
+        assert_eq!(action(Key::W, ctrl_win, false).and_then(|a| tab_fallback(a, 1, false)), None);
         // macOS's Ctrl text-editing keys and AltGr (Ctrl + Alt) never count.
         let ctrl_mac = Modifiers { ctrl: true, ..Default::default() };
         let altgr = Modifiers { command: true, ctrl: true, alt: true, ..Default::default() };

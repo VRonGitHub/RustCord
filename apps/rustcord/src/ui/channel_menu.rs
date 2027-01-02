@@ -34,6 +34,8 @@ pub enum ChannelAct {
     ClearLog,
     Invite,
     CopyLink,
+    NewTab,
+    Split,
     OpenChat,
     /// Mute for this many seconds (-1: until unmuted).
     Mute(i64),
@@ -192,7 +194,7 @@ impl RustCord {
             }
         }
 
-        let mut actions = Vec::new();
+        let mut actions = self.tab_rows(ch, ChannelAct::NewTab, ChannelAct::Split);
         if has(permissions::CREATE_INSTANT_INVITE) {
             actions.push(item(None, if voice { "Invite to Voice" } else { "Invite to Channel" }, ChannelAct::Invite));
         }
@@ -244,7 +246,8 @@ impl RustCord {
             let mut nav = vec![item(None, "Go to Server", ChannelAct::GoToServer)];
             nav.extend(self.favorite_move_row(ch, ChannelAct::FavoriteMoveTo, ChannelAct::FavoritePlace));
             nav.push(item(None, "Change Nickname", ChannelAct::Nickname));
-            let link = vec![item(None, "Copy Link", ChannelAct::CopyLink)];
+            let mut link = self.tab_rows(ch, ChannelAct::NewTab, ChannelAct::Split);
+            link.push(item(None, "Copy Link", ChannelAct::CopyLink));
             return Some(join_groups([read, nav, link, voice_rows, notify, unfavorite, copy]));
         }
 
@@ -455,6 +458,8 @@ impl RustCord {
                 // (Copied without a toast, as on Discord; the same for IDs.)
                 self.ctx.copy_text(format!("https://discord.com/channels/{g}/{ch}"));
             }
+            ChannelAct::NewTab => self.open_in_new_tab(super::tab_bar::Wanted::Channel(ch)),
+            ChannelAct::Split => self.open_beside(ch),
             ChannelAct::OpenChat => self.open_voice_chat(ch),
             ChannelAct::Mute(secs) => {
                 // Discord folds a category as it mutes it.
