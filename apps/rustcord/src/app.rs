@@ -5990,6 +5990,7 @@ impl RustCord {
             self.rencord.save();
         }
         match outcome {
+            rencord::ActionOutcome::SaveState => self.rencord.save(),
             rencord::ActionOutcome::RemoveMessage => self.store.remove_message(channel, msg),
             rencord::ActionOutcome::OpenUrl(url) if url.starts_with("https://") => self.ctx.open_url(egui::OpenUrl::new_tab(url)),
             rencord::ActionOutcome::CopyText(text) => self.ctx.copy_text(text),

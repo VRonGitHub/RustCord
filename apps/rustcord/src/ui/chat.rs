@@ -6633,12 +6633,16 @@ impl RustCord {
                             if let (0, (_, Some(keys))) = (i, self.invites.of(m)) {
                                 self.invite_cards(ui, m, &keys, actions);
                             }
-                            self.attachments_ui(ui, &s.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                            for sticker in &s.sticker_items {
-                                self.sticker_ui(ui, s, sticker, false, actions);
+                            if self.media_hidden(m.id) && rencord::plugins::hide_media::has_media(s) {
+                                self.media_hidden_ui(ui, !s.content.is_empty() && !link_only_media(s));
+                            } else {
+                                self.attachments_ui(ui, &s.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions);
+                                for sticker in &s.sticker_items {
+                                    self.sticker_ui(ui, s, sticker, false, actions);
+                                }
+                                self.embeds_ui(ui, s, actions);
+                                self.components_ui(ui, s, &s.components, actions);
                             }
-                            self.embeds_ui(ui, s, actions);
-                            self.components_ui(ui, s, &s.components, actions);
                             // Discord's: the time today, "Yesterday at …", a weekday within the week.
                             let when = crate::dates::cached_iso(&s.timestamp, Shown::Relative(Relative::Recent));
                             super::forward_source::show(ui, t, &self.store, m.message_reference.as_ref(), self.guild_of(m), &when);
@@ -6695,55 +6699,69 @@ impl RustCord {
         }
         // (FakeNitro draws GIF uploads that are stickers as stickers.)
         let sticker_files = fake.as_ref().map(|f| &f.sticker_files).filter(|s| !s.is_empty());
-        if editing.as_ref().is_some_and(|e| e.msg == m.id && e.channel == m.channel_id) && Some(m.author.id) == self.store.me_id() {
-            let busy = self.compose.removing.iter().any(|(_, _, msg, _)| *msg == m.id);
-            for a in m.attachments.iter().filter(|a| !sticker_files.is_some_and(|s| s.contains(&a.id))) {
-                ui.push_id(("edit_attachment", a.id), |ui| {
-                    ui.horizontal_top(|ui| {
-                        let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), if busy { Sense::hover() } else { Sense::click() });
-                        let hovered = !busy && r.hovered();
-                        ui.painter().rect_filled(rect, 6.0, if hovered { t.danger } else { t.bg_secondary });
-                        super::paint_icon(ui.painter(), rect.shrink(7.0), icon::CLOSE, if hovered { Color32::WHITE } else { t.interactive_normal });
-                        if !busy {
-                            super::a11y(&r, egui::WidgetType::Button, crate::i18n::trf("Remove Attachment {name}", &[("name", &a.filename)]));
-                            if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove Attachment")).clicked() {
-                                actions.push(UiAction::RemoveAttachment(m.channel_id, m.id, a.id));
-                            }
-                        }
-                        ui.vertical(|ui| self.attachments_ui(ui, std::slice::from_ref(a), self.sensitive_mask(m), (m.channel_id, m.id), actions));
-                    });
-                });
-            }
-        } else {
-            match sticker_files {
-                Some(s) => {
-                    let files: Vec<Attachment> = m.attachments.iter().filter(|a| !s.contains(&a.id)).cloned().collect();
-                    self.attachments_ui(ui, &files, self.sensitive_mask(m), (m.channel_id, m.id), actions);
-                }
-                None => self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions),
-            }
-        }
-
-        // Stickers (and FakeNitro's, after them).
         let fake_stickers = fake.as_ref().map_or(&[][..], |f| f.stickers.as_slice());
-        for (s, faked) in m.sticker_items.iter().map(|s| (s, false)).chain(fake_stickers.iter().map(|s| (s, true))) {
-            self.sticker_ui(ui, m, s, faked, actions);
+        let hide_media = self.media_hidden(m.id);
+        let is_editing = editing.as_ref().is_some_and(|e| e.msg == m.id && e.channel == m.channel_id) && Some(m.author.id) == self.store.me_id();
+        let has_main_media = rencord::plugins::hide_media::has_media(m) || !fake_stickers.is_empty();
+        if hide_media && !is_editing && has_main_media {
+            self.media_hidden_ui(ui, !m.content.is_empty() && !link_only_media(m));
+            // Poll.
+            if let Some(poll) = &m.poll {
+                ui.add_space(4.0);
+                self.poll_ui(ui, m, poll, actions);
+            }
+            // A game or Spotify invite.
+            self.activity_invite_ui(ui, m, actions);
+        } else {
+            if is_editing {
+                let busy = self.compose.removing.iter().any(|(_, _, msg, _)| *msg == m.id);
+                for a in m.attachments.iter().filter(|a| !sticker_files.is_some_and(|s| s.contains(&a.id))) {
+                    ui.push_id(("edit_attachment", a.id), |ui| {
+                        ui.horizontal_top(|ui| {
+                            let (rect, r) = ui.allocate_exact_size(vec2(28.0, 28.0), if busy { Sense::hover() } else { Sense::click() });
+                            let hovered = !busy && r.hovered();
+                            ui.painter().rect_filled(rect, 6.0, if hovered { t.danger } else { t.bg_secondary });
+                            super::paint_icon(ui.painter(), rect.shrink(7.0), icon::CLOSE, if hovered { Color32::WHITE } else { t.interactive_normal });
+                            if !busy {
+                                super::a11y(&r, egui::WidgetType::Button, crate::i18n::trf("Remove Attachment {name}", &[("name", &a.filename)]));
+                                if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::i18n::tr("Remove Attachment")).clicked() {
+                                    actions.push(UiAction::RemoveAttachment(m.channel_id, m.id, a.id));
+                                }
+                            }
+                            ui.vertical(|ui| self.attachments_ui(ui, std::slice::from_ref(a), self.sensitive_mask(m), (m.channel_id, m.id), actions));
+                        });
+                    });
+                }
+            } else {
+                match sticker_files {
+                    Some(s) => {
+                        let files: Vec<Attachment> = m.attachments.iter().filter(|a| !s.contains(&a.id)).cloned().collect();
+                        self.attachments_ui(ui, &files, self.sensitive_mask(m), (m.channel_id, m.id), actions);
+                    }
+                    None => self.attachments_ui(ui, &m.attachments, self.sensitive_mask(m), (m.channel_id, m.id), actions),
+                }
+            }
+
+            // Stickers (and FakeNitro's, after them).
+            for (s, faked) in m.sticker_items.iter().map(|s| (s, false)).chain(fake_stickers.iter().map(|s| (s, true))) {
+                self.sticker_ui(ui, m, s, faked, actions);
+            }
+
+            // Poll.
+            if let Some(poll) = &m.poll {
+                ui.add_space(4.0);
+                self.poll_ui(ui, m, poll, actions);
+            }
+
+            // Embeds (a poll result's data embed is drawn as its card instead).
+            self.embeds_ui(ui, m, actions);
+
+            // A game or Spotify invite.
+            self.activity_invite_ui(ui, m, actions);
+
+            // Buttons, select menus and Components V2 layout.
+            self.components_ui(ui, m, &m.components, actions);
         }
-
-        // Poll.
-        if let Some(poll) = &m.poll {
-            ui.add_space(4.0);
-            self.poll_ui(ui, m, poll, actions);
-        }
-
-        // Embeds (a poll result's data embed is drawn as its card instead).
-        self.embeds_ui(ui, m, actions);
-
-        // A game or Spotify invite.
-        self.activity_invite_ui(ui, m, actions);
-
-        // Buttons, select menus and Components V2 layout.
-        self.components_ui(ui, m, &m.components, actions);
 
         // Reactions (a new one pops in: see message_motion).
         let reactions_shown = self.discord_setting("render_reactions", true);
@@ -9603,7 +9621,29 @@ fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
         Some(rencord::ActionIcon::Translate) => icon::LANGUAGE,
         Some(rencord::ActionIcon::Mention) => icon::USER,
         Some(rencord::ActionIcon::Raw) => icon::CODE,
+        Some(rencord::ActionIcon::HideMedia) => icon::EYE_SLASH,
+        Some(rencord::ActionIcon::ShowMedia) => icon::EYE,
         None => icon::PLUGIN,
+    }
+}
+
+impl RustCord {
+    fn media_hidden(&self, id: Id) -> bool {
+        self.rencord
+            .plugin::<rencord::plugins::hide_media::HideMedia>(rencord::plugins::hide_media::ID)
+            .is_some_and(|p| p.is_hidden(id))
+    }
+
+    fn media_hidden_ui(&self, ui: &mut Ui, has_content: bool) {
+        if has_content {
+            ui.add_space(4.0);
+        }
+        ui.label(
+            RichText::new(crate::i18n::tr("Media Hidden"))
+                .family(crate::style::markup_family(false, true))
+                .size(text_px())
+                .color(self.theme.text_muted),
+        );
     }
 }
 

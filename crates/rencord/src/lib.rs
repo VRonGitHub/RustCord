@@ -104,11 +104,15 @@ pub enum ActionIcon {
     Mention,
     /// "<>": the message as Discord sent it.
     Raw,
+    HideMedia,
+    ShowMedia,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActionOutcome {
     Nothing,
+    /// Persist the plugin's saved state to disk.
+    SaveState,
     RemoveMessage,
     /// Open this address in the browser (the client opens https ones only).
     OpenUrl(String),
@@ -505,6 +509,13 @@ impl Rencord {
         e.settings.set(key, value.clone());
         e.guarded(self.me, (), |p, cx| p.setting_changed(cx, key, &value));
         self.unsaved.set(Some(Instant::now()));
+    }
+
+    /// The enabled plugin with this id, if it's of type `T`.
+    pub fn plugin<T: Plugin + 'static>(&self, id: &str) -> Option<&T> {
+        let e = self.entries.iter().find(|e| e.enabled && e.meta.id == id)?;
+        let any: &dyn Any = &*e.plugin;
+        any.downcast_ref::<T>()
     }
 
     /// The enabled plugin with this id, if it's of type `T`.
