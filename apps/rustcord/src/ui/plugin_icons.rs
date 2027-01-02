@@ -48,6 +48,7 @@ fn own(id: &str) -> Option<&'static str> {
         "CustomRPC" => icon::GAME_CONTROLLER,
         "DoNotTrack" => icon::SHIELD,
         "Dock" => icon::APPS,
+        "DontRoundMyTimestamps" => icon::HOURGLASS,
         "FakeMessage" => icon::CHAT,
         "FakeNitro" => icon::NITRO,
         "FakeProfileThemes" => icon::USER_CIRCLE_FILLED,
