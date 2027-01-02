@@ -1,6 +1,7 @@
 //! Built-in Rencord plugins. To add one: implement [`crate::Plugin`] in a new
 //! module and register it in [`builtin`].
 
+pub mod account_panel_server_profile;
 mod always_trust;
 mod anonymise_file_names;
 pub mod auto_claim_gifts;
@@ -163,6 +164,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(StaffTag),
         Box::new(ServerDetails),
         Box::new(ViewProfilePicture),
+        Box::new(account_panel_server_profile::AccountPanelServerProfile),
         Box::new(Usrbg),
         Box::new(CharacterCounter),
         Box::new(CopyFileContents),

@@ -3957,8 +3957,19 @@ impl RustCord {
         if let Some(me) = self.store.me_id().filter(|_| resp.hovered()) {
             self.profiles_wanted.borrow_mut().push((me, None, discord::http::ProfilePlace::Account));
         }
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        // Rencord's AccountPanelServerProfile (Vencord's): the other button
+        // shows your profile in the open server.
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let server_first = self.rencord.enabled(rencord::plugins::account_panel_server_profile::ID).map(|p| p.settings.bool(rencord::plugins::account_panel_server_profile::SERVER_FIRST));
+        let here = self.current_guild.filter(|g| *g != crate::app::FAVORITES);
+        let (mut account, mut server) = (resp.clicked(), server_first.is_some() && resp.secondary_clicked());
+        if server_first == Some(true) && here.is_some() {
+            std::mem::swap(&mut account, &mut server);
+        }
+        if account {
             open_menu = Some(area.left_top());
+        } else if let Some((me, guild)) = me.clone().zip(here).filter(|_| server) {
+            self.open_profile(me, Some(guild), area.left_top());
         }
 
         // Mic and headphones, each a split button like Discord's: the icon

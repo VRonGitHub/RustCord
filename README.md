@@ -734,6 +734,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | NewGuildSettings | NewGuildSettings | Applies selected server notification and channel settings once after a successful join in RustCord. |
 | UserHistory | (none) | Earlier names and cached avatars of friends and DM contacts. Local, opt-in and clearable. |
 | FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
+| AccountPanelServerProfile | AccountPanelServerProfile | A right-click on your account panel opens your profile for the server you're in. |
 | ImageZoom | ImageZoom | Hold the left mouse button in the image viewer for a magnifier. Scroll to zoom, Shift + scroll to resize. |
 | ImageFilename | ImageFilename | A picture's file name (or its whole address) when you hover over it. |
 | RelationshipNotifier | RelationshipNotifier | A notice when a friend, a friend request, a group or a server is gone, also for what went while RustCord was closed. The list it compares with stays on your PC, beside RustCord's other cached account data. |
