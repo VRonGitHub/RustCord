@@ -114,6 +114,7 @@ pub mod repeat_counter;
 pub mod copy_message_timestamp;
 pub mod copy_message_quote;
 pub mod copy_attachment_links;
+pub mod who_reacted;
 pub mod auto_dnd_while_playing;
 pub mod music_rich_presence;
 pub mod one_ping_per_dm;
@@ -198,6 +199,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(copy_message_timestamp::CopyMessageTimestamp),
         Box::new(copy_message_quote::CopyMessageQuote),
         Box::new(copy_attachment_links::CopyAttachmentLinks),
+        Box::new(who_reacted::WhoReacted),
         Box::new(auto_dnd_while_playing::AutoDNDWhilePlaying),
         Box::new(music_rich_presence::MusicRichPresence),
         Box::new(one_ping_per_dm::OnePingPerDM),

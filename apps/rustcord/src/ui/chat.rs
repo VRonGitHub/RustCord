@@ -3069,8 +3069,13 @@ impl RustCord {
                     return;
                 }
                 let tag = reactors_tag(msg, &emoji, count, burst);
-                if !self.api_busy(&tag) && self.api_result(&tag).is_none() {
-                    self.api(&tag, reqwest::Method::GET, format!("/channels/{channel}/messages/{msg}/reactions/{}?limit=3&type={}", emoji.api_path(), u8::from(burst)), None);
+                let stale = match self.api_result(&tag) {
+                    None | Some(Err(_)) => true,
+                    Some(Ok(v)) => count > 0 && v.as_array().is_some_and(Vec::is_empty),
+                };
+                if !self.api_busy(&tag) && stale {
+                    let limit = if self.rencord.enabled(rencord::plugins::who_reacted::ID).is_some() { 6 } else { 3 };
+                    self.api(&tag, reqwest::Method::GET, format!("/channels/{channel}/messages/{msg}/reactions/{}?limit={limit}&type={}", emoji.api_path(), u8::from(burst)), None);
                 }
             }
             UiAction::GuildPage(guild, page) => self.open_guild_page(guild, page),
@@ -5386,7 +5391,19 @@ impl RustCord {
     /// shows, then its emoji, then its count as it widens for it).
     /// One reaction chip: the plain reactions, or (`burst`) the Super
     /// Reactions in the emoji's colours with Discord's glow.
-    fn reaction_chip(&self, ui: &mut Ui, r: &Reaction, burst: bool, pop: Option<super::message_motion::Pop>) -> Response {
+    fn reaction_chip(
+        &self,
+        ui: &mut Ui,
+        m_id: Id,
+        r: &Reaction,
+        burst: bool,
+        pop: Option<super::message_motion::Pop>,
+        who: Option<ChipReactors<'_>>,
+    ) -> Response {
+        const MAX_AVATARS: usize = 5;
+        const AVATAR_SIZE: f32 = 18.0;
+        const AVATAR_STEP: f32 = 20.0;
+
         let font = bold_font(14.0);
         let (count, me) = if burst { (r.count_details.burst, r.me_burst) } else { (r.normal_count(), r.me) };
         let galley = ui.painter().layout_no_wrap(count.to_string(), font, Color32::PLACEHOLDER);
@@ -5394,14 +5411,36 @@ impl RustCord {
         if pop.is_some() {
             ui.ctx().request_repaint();
         }
-        let size = vec2(1.0 + 6.0 + 20.0 + 6.0 + ((galley.size().x + 6.0) * p.count).round() + 1.0, 30.0);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let base_w = 1.0 + 6.0 + 20.0 + 6.0 + ((galley.size().x + 6.0) * p.count).round() + 1.0;
+
+        let shown_count = who.as_ref().map_or(0, |w| w.users.len().min(MAX_AVATARS));
+        let overflow = if shown_count > 0 { (count as usize).saturating_sub(shown_count) } else { 0 };
+        let extra_galley = (overflow > 0).then(|| ui.painter().layout_no_wrap(format!("+{overflow}"), bold_font(11.0), Color32::PLACEHOLDER));
+        let avatars_w = if shown_count > 0 {
+            let av_span = AVATAR_SIZE + AVATAR_STEP * (shown_count.saturating_sub(1)) as f32;
+            let ov_w = extra_galley.as_ref().map_or(0.0, |g| 4.0 + g.size().x);
+            2.0 + av_span + ov_w + 5.0
+        } else {
+            0.0
+        };
+
+        let size = vec2(base_w + avatars_w, 30.0);
+        let clickable_avatars = who.as_ref().is_some_and(|w| w.clickable) && shown_count > 0;
+        let (rect, outer) = ui.allocate_exact_size(size, if clickable_avatars { Sense::hover() } else { Sense::click() });
+        let outer_hovered = outer.hovered();
+        let chip_id = ui.id().with(("rx_chip", m_id.0, r.emoji.id.map_or(0, |i| i.0), r.emoji.name.as_deref().unwrap_or(""), burst));
+        let resp = if clickable_avatars {
+            let toggle_rect = Rect::from_min_max(rect.min, pos2(rect.left() + base_w, rect.max.y));
+            ui.interact(toggle_rect, chip_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand)
+        } else {
+            outer.on_hover_cursor(CursorIcon::PointingHand)
+        };
+        let hovered = resp.hovered() || outer_hovered;
         let grey = |a: u8| crate::style::rgba(151, 151, 159, a);
         let (mut fill, mut border, mut text_color) = if me {
             let t = &self.theme;
             (t.accent_alpha(61), t.accent, t.brand_shade(Color32::from_rgb(185, 200, 255)))
-        } else if resp.hovered() {
+        } else if hovered {
             (grey(41), grey(10), Color32::from_rgb(251, 251, 251))
         } else {
             (grey(31), Color32::TRANSPARENT, Color32::from_rgb(171, 172, 178))
@@ -5426,7 +5465,34 @@ impl RustCord {
         let text_pos = pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0);
         // (Cut to the pill while it widens for the count.)
         ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley_with_override_text_color(text_pos, galley, text_color.gamma_multiply(p.count));
-        resp.on_hover_cursor(CursorIcon::PointingHand)
+
+        if let Some(w) = who {
+            if shown_count > 0 {
+                let mut x = rect.left() + base_w + 2.0;
+                for user in w.users.iter().take(MAX_AVATARS) {
+                    let av_rect = Rect::from_center_size(pos2(x + AVATAR_SIZE / 2.0, rect.center().y), vec2(AVATAR_SIZE, AVATAR_SIZE));
+                    paint_avatar(ui, av_rect, Some(user.avatar_or_default(32)), user.display_name());
+                    if w.clickable {
+                        let av_id = chip_id.with(("who_av", user.id.0));
+                        let av_resp = ui.interact(av_rect, av_id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                        let label = self.store.nick_in(w.guild, None, user.id).unwrap_or_else(|| user.display_name().to_string());
+                        if av_resp.on_hover_text(label).clicked() {
+                            w.actions.push(UiAction::OpenProfile {
+                                user: Box::new(user.clone()),
+                                guild: w.guild,
+                                pos: av_rect.right_top() + vec2(8.0, 0.0),
+                            });
+                        }
+                    }
+                    x += AVATAR_STEP;
+                }
+                if let Some(ov) = extra_galley {
+                    let ov_pos = pos2(x + 2.0, rect.center().y - ov.size().y / 2.0);
+                    ui.painter().galley_with_override_text_color(ov_pos, ov, text_color.gamma_multiply(0.85));
+                }
+            }
+        }
+        resp
     }
 
     /// Discord's reaction tooltip: the emoji, big, and who reacted with it
@@ -5456,6 +5522,7 @@ impl RustCord {
             Some(Ok(v)) => v.as_array().map(|users| {
                 users
                     .iter()
+                    .take(3)
                     .filter_map(|u| {
                         let id = u["id"].as_str().and_then(|s| s.parse::<u64>().ok()).map(Id);
                         let nick = id.and_then(|id| self.store.nick_in(guild, None, id));
@@ -6762,10 +6829,54 @@ impl RustCord {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 // As Discord: a reaction's Super Reactions get their own
                 // chip, before the plain ones.
+                let who_cfg = self.who_reacted_config(m);
+                let guild = self.guild_of(m);
                 let chips = m.reactions.iter().flat_map(|r| [(r, true), (r, false)]).filter(|(r, burst)| if *burst { r.count_details.burst > 0 } else { r.normal_count() > 0 });
                 for (r, burst) in chips {
+                    let count = if burst { r.count_details.burst } else { r.normal_count() };
+                    let who_users = who_cfg.as_ref().and_then(|cfg| {
+                        if cfg.reactor_limit != 0 && count > cfg.reactor_limit {
+                            return None;
+                        }
+                        match self.who_reacted_users(m, r, count, burst) {
+                            Some(users) => Some((users, cfg.clickable_avatars)),
+                            None => {
+                                let gate_id = egui::Id::new("who_reacted_next_fetch");
+                                let next: f64 = ui.ctx().data(|d| d.get_temp(gate_id)).unwrap_or(0.0);
+                                let tag = reactors_tag(m.id, &r.emoji, count, burst);
+                                let retry_id = egui::Id::new(("who_reacted_retry", &tag));
+                                let retry_at: f64 = ui.ctx().data(|d| d.get_temp(retry_id)).unwrap_or(0.0);
+                                let ready_at = next.max(retry_at);
+                                if now >= ready_at && !self.api_busy(&tag) {
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(gate_id, now + 0.25);
+                                        // If this tag already returned stale/error once, wait longer before retrying again.
+                                        if self.api_result(&tag).is_some() {
+                                            d.insert_temp(retry_id, now + 2.0);
+                                        }
+                                    });
+                                    actions.push(UiAction::FetchReactors { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), count, burst });
+                                } else if now < ready_at {
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((ready_at - now).max(0.02)));
+                                }
+                                None
+                            }
+                        }
+                    });
                     let pop = popping.then(|| self.message_motion.borrow().pop(m.id, super::message_motion::emoji_key(&r.emoji), now)).flatten();
-                    let chip = self.reaction_chip(ui, r, burst, pop);
+                    let chip = self.reaction_chip(
+                        ui,
+                        m.id,
+                        r,
+                        burst,
+                        pop,
+                        who_users.as_ref().map(|(u, clickable)| ChipReactors {
+                            users: u.as_slice(),
+                            clickable: *clickable,
+                            guild,
+                            actions,
+                        }),
+                    );
                     if burst && popping {
                         let playing = self.message_motion.borrow_mut().bursting(m.id, super::message_motion::emoji_key(&r.emoji), chip.hovered(), now);
                         if let (Some(t), Some(picture)) = (playing, reaction_picture(&r.emoji, 48)) {
@@ -6780,7 +6891,6 @@ impl RustCord {
                     if chip.clicked() {
                         actions.push(UiAction::React { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), burst, location: crate::backend::react_from::INLINE });
                     }
-                    let count = if burst { r.count_details.burst } else { r.normal_count() };
                     if chip.hovered() {
                         actions.push(UiAction::FetchReactors { channel: m.channel_id, msg: m.id, emoji: r.emoji.clone(), count, burst });
                     }
@@ -6920,7 +7030,7 @@ impl RustCord {
                 let most = ((ui.available_width() - 280.0) / 58.0).floor().max(1.0) as usize;
                 let chips = m.reactions.iter().flat_map(|r| [(r, true), (r, false)]).filter(|(r, burst)| if *burst { r.count_details.burst > 0 } else { r.normal_count() > 0 });
                 for (r, burst) in chips.take(most) {
-                    let chip = self.reaction_chip(ui, r, burst, None);
+                    let chip = self.reaction_chip(ui, m.id, r, burst, None, None);
                     if chip.clicked() {
                         actions.push(UiAction::React { channel: ch, msg: m.id, emoji: r.emoji.clone(), burst, location: FORUM_TOOLBAR });
                     }
@@ -9597,6 +9707,13 @@ fn whole_date(time: Response, m: &Message) {
     });
 }
 
+struct ChipReactors<'a> {
+    users: &'a [User],
+    clickable: bool,
+    guild: Option<Id>,
+    actions: &'a mut Vec<UiAction>,
+}
+
 /// A plugin message action's icon (the Rencord puzzle piece if it has none).
 fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
     match icon {
@@ -9604,6 +9721,51 @@ fn plugin_icon(icon: Option<rencord::ActionIcon>) -> &'static str {
         Some(rencord::ActionIcon::Mention) => icon::USER,
         Some(rencord::ActionIcon::Raw) => icon::CODE,
         None => icon::PLUGIN,
+    }
+}
+
+impl RustCord {
+    fn who_reacted_config(&self, m: &Message) -> Option<rencord::plugins::who_reacted::Config> {
+        let entry = self.rencord.enabled(rencord::plugins::who_reacted::ID)?;
+        let cfg = rencord::plugins::who_reacted::config(&entry.settings);
+        if cfg.disable_read_only
+            && self.store.channels.get(&m.channel_id).is_some_and(|c| c.guild_id.is_some() && !self.store.can_send(c))
+        {
+            return None;
+        }
+        if m.reactions.len() > cfg.reaction_limit {
+            return None;
+        }
+        Some(cfg)
+    }
+
+    fn who_reacted_users(&self, m: &Message, r: &Reaction, count: u32, burst: bool) -> Option<Vec<User>> {
+        let me_reacted = if burst { r.me_burst } else { r.me };
+        if count == 1 && me_reacted {
+            if let Some(me) = &self.store.me {
+                return Some(vec![me.clone()]);
+            }
+        }
+        let res = self.api_result(&reactors_tag(m.id, &r.emoji, count, burst))?;
+        let Ok(val) = res else { return None };
+        let arr = val.as_array()?;
+        if arr.is_empty() && count > 0 {
+            return None;
+        }
+        let hide_blocked = self.rencord.enabled("NoBlockedMessages").is_some();
+        let mut users: Vec<User> = arr
+            .iter()
+            .filter_map(|u| serde_json::from_value::<User>(u.clone()).ok())
+            .filter(|u| !hide_blocked || !self.store.relationships.get(&u.id).is_some_and(|rel| rel.kind == 2))
+            .collect();
+        if me_reacted && count <= 6 {
+            if let Some(me) = &self.store.me {
+                if !users.iter().any(|u| u.id == me.id) {
+                    users.push(me.clone());
+                }
+            }
+        }
+        Some(users)
     }
 }
 

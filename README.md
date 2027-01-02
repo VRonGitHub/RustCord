@@ -805,6 +805,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | CustomRPC | CustomRPC | Named Rich Presence profiles you write yourself: type, application name and ID, lines and links, images, buttons, party size and timestamps, in a grouped settings form. |
 | McpServer | (none) | Lets AI apps on your PC, such as Claude and Codex, use RustCord for you through the Model Context Protocol: read and write messages, set up servers, join calls, and use the window. Each AI app has to be let in by you, and RustCord asks before one changes anything (or only lets it look, or doesn't ask at all). [How to connect one](docs/ai-apps.md). Discord doesn't allow automating an account, so using it is at your own risk. |
 | MusicRichPresence | MusicRichPresence | Shows what you are listening to from Last.fm, ListenBrainz or a self-hosted ListenBrainz-compatible server as your Discord status (Playing or Listening to), with cover art, links and an optional profile button. |
+| WhoReacted | WhoReacted | Renders the avatars of users who reacted to a message directly inside each reaction chip, with clickable profile popouts and configurable limits. |
 
 Plugins are switched on and configured in **⚙ → Rencord Plugins**. It shows the plugins that are on
 and a box for each kind (Messages, Appearance, Servers & Channels, Friends & Profiles, Voice &
