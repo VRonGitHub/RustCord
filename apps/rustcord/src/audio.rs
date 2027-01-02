@@ -589,7 +589,7 @@ impl AudioPlayer {
             old.sink.stop();
         }
 
-        let output = self.open_output().ok_or_else(|| crate::i18n::tr("No audio output device"))?;
+        let output = self.open_output();
 
         let source = open(bytes).map_err(|e| crate::i18n::trf("Can't play this file: {e}", &[("e", &e)]))?;
         let duration = source.total_duration();
@@ -624,7 +624,12 @@ impl AudioPlayer {
 
     /// Only hand over the video decoder once the speakers are ready.
     pub fn video_sink(&mut self) -> Option<Sink> {
-        let sink = Sink::connect_new(&self.open_output()?);
+        let output = self.output.get_or_insert_with(output::Output::default);
+        output.refresh();
+        if !output.available() {
+            return None;
+        }
+        let sink = Sink::connect_new(&output.mixer);
         sink.pause();
         Some(sink)
     }
@@ -755,7 +760,7 @@ impl AudioPlayer {
 
     /// Keep a soundboard sound's sender so muting them stops it immediately.
     pub fn play_user_effect(&mut self, bytes: Arc<[u8]>, volume: f32, user: Option<u64>) -> Option<Duration> {
-        let output = self.open_output()?;
+        let output = self.open_output();
         match open(bytes.clone()) {
             Ok(source) => {
                 let sink = Sink::connect_new(&output);
@@ -818,10 +823,13 @@ impl AudioPlayer {
         self.cue_sounds.insert(name, bytes);
     }
 
-    fn open_output(&mut self) -> Option<rodio::mixer::Mixer> {
+    /// The mixer sounds go through, opening the speakers in the background
+    /// if they aren't open yet. Never waits for the sound server: a cue that
+    /// arrives before the device is ready simply starts once it opens.
+    fn open_output(&mut self) -> rodio::mixer::Mixer {
         let output = self.output.get_or_insert_with(output::Output::default);
         output.refresh();
-        output.available().then(|| output.mixer.clone())
+        output.mixer.clone()
     }
 
     /// Play one of Discord's sounds on the system's default speakers. Independent of the
@@ -841,7 +849,7 @@ impl AudioPlayer {
             return;
         }
         let Some(decoder) = self.cue_sounds.get(name).cloned().and_then(|bytes| decode(bytes).ok()) else { return };
-        let Some(output) = self.open_output() else { return };
+        let output = self.open_output();
         let sink = Sink::connect_new(&output);
         sink.set_volume(volume);
         sink.append(decoder);
@@ -855,7 +863,7 @@ impl AudioPlayer {
             return;
         }
         let Ok(source) = open(bytes) else { return };
-        let Some(output) = self.open_output() else { return };
+        let output = self.open_output();
         let sink = Sink::connect_new(&output);
         sink.set_volume(volume);
         sink.append(source.take_duration(Duration::from_secs(10)));
@@ -877,7 +885,7 @@ impl AudioPlayer {
             }
             return;
         }
-        let Some(output) = self.open_output() else { return };
+        let output = self.open_output();
         let sink = Sink::connect_new(&output);
         sink.set_volume(volume);
         sink.append(source);
@@ -901,7 +909,7 @@ impl AudioPlayer {
         let Some(ring) = ring else { return };
         let Some(bytes) = ring.own.clone().or_else(|| self.cue_sounds.get(ring.cue.asset().0).cloned()) else { return };
         let Ok(now) = open(bytes.clone()) else { return };
-        let Some(output) = self.open_output() else { return };
+        let output = self.open_output();
         let sink = Sink::connect_new(&output);
         sink.set_volume(ring.cue.gain(volume));
         sink.append(Loop { bytes, now });
@@ -922,8 +930,11 @@ impl AudioPlayer {
     pub fn release_idle_output(&mut self, others: bool) -> Option<Duration> {
         self.effects.retain(|(_, s)| !s.empty());
         let playing = self.current.as_ref().is_some_and(|p| !p.sink.empty() && !p.sink.is_paused());
-        let busy = others || playing || self.ring.is_some() || !self.effects.is_empty() || self.waiting_for.is_some();
         let output = self.output.as_mut()?;
+        // A cue queued before the speakers opened only counts while they are
+        // open; otherwise it must not keep a soundless output alive for good.
+        let busy = others || playing || self.ring.is_some()
+            || (output.available() && !self.effects.is_empty()) || self.waiting_for.is_some();
         if busy {
             self.quiet_since = None;
             return Some(output.refresh());
@@ -937,6 +948,7 @@ impl AudioPlayer {
             let at = p.position();
             self.parked = Some((p.url, at, p.duration));
         }
+        self.effects.clear();
         self.output = None;
         self.quiet_since = None;
         log::info!("audio: quiet for {} s, speakers closed", OUTPUT_IDLE.as_secs());
