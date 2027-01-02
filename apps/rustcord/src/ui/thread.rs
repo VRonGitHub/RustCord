@@ -561,7 +561,7 @@ impl RustCord {
         if let Some((user, menu, at)) = clicked {
             if menu {
                 self.thread_member_menu(guild, id, user, at);
-            } else {
+            } else if !self.shift_click_mention(user.id) {
                 self.open_profile(user, Some(guild), self.beside_member_list(at));
             }
         }

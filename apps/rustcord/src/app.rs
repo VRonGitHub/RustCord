@@ -5996,14 +5996,7 @@ impl RustCord {
             rencord::ActionOutcome::ShowRaw { text, data } => self.show_raw_message(text, data),
             rencord::ActionOutcome::InsertMention(user) => {
                 if self.store.channels.get(&channel).is_some_and(|c| self.store.can_send(c)) {
-                    let draft = self.drafts.entry(channel).or_default();
-                    rencord::plugins::quick_mention::append(draft, user);
-                    let caret = draft.chars().count();
-                    let id = egui::Id::new(("composer", channel.0));
-                    let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
-                    state.store(&self.ctx, id);
-                    self.compose.focus_composer = true;
+                    self.insert_mention(channel, user);
                 }
             }
             rencord::ActionOutcome::Translate { from, to, below, online } => {
@@ -6015,6 +6008,34 @@ impl RustCord {
             }
             _ => {}
         }
+    }
+
+    /// Append `<@user> ` to `channel`'s draft and focus the composer at the end.
+    pub(crate) fn insert_mention(&mut self, channel: Id, user: Id) {
+        let draft = self.drafts.entry(channel).or_default();
+        rencord::plugins::quick_mention::append(draft, user);
+        let caret = draft.chars().count();
+        let id = egui::Id::new(("composer", channel.0));
+        let mut state = egui::TextEdit::load_state(&self.ctx, id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+        state.store(&self.ctx, id);
+        self.compose.focus_composer = true;
+    }
+
+    /// Shift+click on a user in chat or member lists inserts a mention instead
+    /// of opening their profile, when the active channel accepts messages.
+    pub(crate) fn shift_click_mention(&mut self, user: Id) -> bool {
+        if !self.ctx.input(|i| i.modifiers.shift) || user.0 == 0 {
+            return false;
+        }
+        let Some(channel) = self.viewport_channel() else {
+            return false;
+        };
+        if !self.store.channels.get(&channel).is_some_and(|c| self.store.can_send(c)) {
+            return false;
+        }
+        self.insert_mention(channel, user);
+        true
     }
 
     // ---- themes -------------------------------------------------------------

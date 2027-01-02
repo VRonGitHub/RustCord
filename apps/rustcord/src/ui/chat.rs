@@ -3115,6 +3115,9 @@ impl RustCord {
             UiAction::OpenPicker { channel, msg, pos } => self.open_emoji_picker(PickerTarget::React { channel, msg }, pos),
             UiAction::MemberMenu { guild, user, pos } => self.open_member_menu(guild, *user, pos),
             UiAction::OpenProfile { user, guild, pos } => {
+                if self.shift_click_mention(user.id) {
+                    return;
+                }
                 // Clicking the same person again closes it, like Discord.
                 if self.profile.as_ref().is_some_and(|p| p.user.id == user.id) {
                     self.profile = None;

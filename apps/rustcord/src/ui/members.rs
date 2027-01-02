@@ -262,7 +262,9 @@ impl RustCord {
             }
         }
         if let Some((user, at)) = open {
-            self.open_profile(user, Some(gid), self.beside_member_list(at));
+            if !self.shift_click_mention(user.id) {
+                self.open_profile(user, Some(gid), self.beside_member_list(at));
+            }
         }
         if let Some((user, at)) = menu {
             self.open_member_menu(gid, user, at);
