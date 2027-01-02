@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    epaint, pos2, text_selection, vec2, Align, Direction, FontSelection, Galley, Pos2, Response,
-    Sense, Stroke, TextWrapMode, Ui, Widget, WidgetInfo, WidgetText, WidgetType,
+    epaint, pos2, text_selection, text::TextDirection, vec2, Align, Direction, FontSelection, Galley,
+    Pos2, Response, Sense, Stroke, TextWrapMode, Ui, Widget, WidgetInfo, WidgetText, WidgetType,
 };
 
 use self::text_selection::LabelSelectionState;
@@ -30,6 +30,7 @@ pub struct Label {
     sense: Option<Sense>,
     selectable: Option<bool>,
     halign: Option<Align>,
+    direction: Option<TextDirection>,
 }
 
 impl Label {
@@ -40,6 +41,7 @@ impl Label {
             sense: None,
             selectable: None,
             halign: None,
+            direction: None,
         }
     }
 
@@ -85,6 +87,13 @@ impl Label {
     #[inline]
     pub fn halign(mut self, align: Align) -> Self {
         self.halign = Some(align);
+        self
+    }
+
+    /// RustCord: sets the base direction of the text (CSS `direction`).
+    #[inline]
+    pub fn direction(mut self, direction: TextDirection) -> Self {
+        self.direction = Some(direction);
         self
     }
 
@@ -166,6 +175,9 @@ impl Label {
         let mut layout_job = self
             .text
             .into_layout_job(ui.style(), FontSelection::Default, valign);
+        if let Some(direction) = self.direction {
+            layout_job.direction = direction;
+        }
 
         let available_width = ui.available_width();
 

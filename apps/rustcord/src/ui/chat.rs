@@ -15,6 +15,7 @@ use crate::store::Store;
 use crate::style::{bold, bold_font, icon, icon_font};
 use discord::http::ProfilePlace;
 use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, Message, Reaction, ReactionEmoji, StickerItem, User};
+use eframe::egui::epaint::text::{auto_direction, first_strong_direction, has_right_to_left, picture_bidi, PictureBidi, TextDirection};
 use std::collections::HashMap;
 use eframe::egui::{
     self, pos2, vec2, Align, Align2, CentralPanel, Color32, CursorIcon, FontId, Frame, Key, Label, Layout,
@@ -590,6 +591,50 @@ fn paint_rtl_selection(ui: &Ui, slot: egui::layers::ShapeIdx, out: &egui::text_e
     }
 }
 
+/// Where a text box's rows start: left for left-to-right text, right for
+/// right-to-left text (Discord's `text-align: start` with `dir="auto"`).
+fn text_halign(direction: TextDirection) -> Align {
+    if direction == TextDirection::Rtl { Align::RIGHT } else { Align::LEFT }
+}
+
+/// The base direction of the message box's text: its first strong character,
+/// skipping emoji and mention pills (pictures and isolated mentions count as
+/// neutral). In the legacy input emoji are typed as text, so their characters
+/// count.
+fn composer_direction(text: &str, picked: &[crate::features::PickedMention]) -> TextDirection {
+    if super::LEGACY_INPUT.load(std::sync::atomic::Ordering::Relaxed) {
+        return auto_direction(text);
+    }
+    // Plain text without emoji or pills (the common case) needs no scan for
+    // spans.
+    if picked.is_empty() && !text.bytes().any(|b| b >= 0xE2) && !text.contains("<:") && !text.contains("<a:") {
+        return auto_direction(text);
+    }
+    let emoji = composer_emoji_spans(text);
+    let pills = composer_pills(text, picked, &emoji);
+    composer_direction_with(text, &emoji, &pills)
+}
+
+/// [`composer_direction`] with the emoji and mention pill spans already found.
+fn composer_direction_with(text: &str, emoji: &[(usize, usize, String)], pills: &[(usize, usize, u32)]) -> TextDirection {
+    if emoji.is_empty() && pills.is_empty() {
+        return auto_direction(text);
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    for &(start, len, _) in emoji {
+        for c in chars.iter_mut().skip(start).take(len) {
+            *c = '\u{FFFC}';
+        }
+    }
+    for &(start, len, _) in pills {
+        for c in chars.iter_mut().skip(start).take(len) {
+            *c = '\u{FFFC}';
+        }
+    }
+    let masked: String = chars.into_iter().collect();
+    auto_direction(&masked)
+}
+
 /// The message box gives up buttons before its text gets narrower than this.
 const COMPOSER_TEXT_MIN: f32 = 120.0;
 
@@ -868,6 +913,349 @@ fn subtext_only_at_line_starts_outside_code() {
     assert_eq!(subtext_runs("é -# x\n-# 🎵\na\n```\n-# b\n```\n-# "), [7..12, 27..30]);
 }
 
+#[test]
+fn composer_text_follows_its_first_strong_character() {
+    use eframe::egui::{self, text::TextDirection};
+    let ctx = egui::Context::default();
+    let t = crate::style::Theme::default();
+    let mut jobs = Vec::new();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            for text in ["مرحبا world!", "hello مرحبا!", "🌻 مرحبا", "<:wave:123> مرحبا", "<:wave:123> hello"] {
+                let job = composer_layout(ui, &t, text, &[], FontId::proportional(16.0), Color32::WHITE, 300.0);
+                jobs.push((text, job));
+            }
+        });
+    });
+    let expected = [
+        ("مرحبا world!", Align::RIGHT),
+        ("hello مرحبا!", Align::LEFT),
+        ("🌻 مرحبا", Align::RIGHT),
+        ("<:wave:123> مرحبا", Align::RIGHT),
+        ("<:wave:123> hello", Align::LEFT),
+    ];
+    assert_eq!(jobs.len(), expected.len());
+    for ((text, job), (_, align)) in jobs.iter().zip(expected) {
+        assert_eq!(job.direction, TextDirection::Auto, "{text}");
+        assert_eq!(job.halign, align, "{text}");
+    }
+}
+
+#[test]
+fn right_to_left_composer_text_sits_at_the_right_edge() {
+    use eframe::egui::{self, Margin};
+    let ctx = egui::Context::default();
+    let t = crate::style::Theme::default();
+    let mut measured = Vec::new();
+    for (text, rtl) in [("مرحبا world!", true), ("hello مرحبا!", false), ("<:wave:123> مرحبا", true)] {
+        let mut draft = text.to_string();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let id = egui::Id::new(("bidi_composer_test", text));
+                let mut layouter = |ui: &Ui, text: &str, wrap: f32| {
+                    let job = composer_layout(ui, &t, text, &[], FontId::proportional(16.0), Color32::WHITE, wrap);
+                    ui.fonts(|f| f.layout_job(job))
+                };
+                let align = if rtl { Align::RIGHT } else { Align::LEFT };
+                let out = TextEdit::multiline(&mut draft)
+                    .id(id)
+                    .frame(false)
+                    .margin(Margin::ZERO)
+                    .desired_rows(1)
+                    .desired_width(240.0)
+                    .font(FontId::proportional(16.0))
+                    .layouter(&mut layouter)
+                    .horizontal_align(align)
+                    .show(ui);
+                let row = &out.galley.rows[0];
+                // The glyphs on the row, not the galley's logical box.
+                let left = row.glyphs.iter().map(|g| out.galley_pos.x + g.pos.x).fold(f32::INFINITY, f32::min);
+                let right = row.glyphs.iter().map(|g| out.galley_pos.x + g.max_x()).fold(f32::NEG_INFINITY, f32::max);
+                measured.push((text, rtl, left, right, out.response.rect.left(), out.response.rect.right()));
+            });
+        });
+    }
+    for (text, rtl, left, right, box_left, box_right) in measured {
+        if rtl {
+            assert!((right - box_right).abs() < 1.0, "{text}: right {right} of box right {box_right}");
+            assert!(left > box_left, "{text}: left {left} within box left {box_left}");
+        } else {
+            assert!((left - box_left).abs() < 1.0, "{text}: left {left} of box left {box_left}");
+            assert!(right < box_right, "{text}: right {right} within box right {box_right}");
+        }
+    }
+}
+
+#[test]
+fn composer_pills_do_not_pick_the_direction() {
+    use crate::features::PickedMention;
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    crate::style::install_fonts(&ctx);
+    let t = crate::style::Theme::default();
+    let pill = |name: &str| PickedMention { sigil: '@', name: name.into(), user: None, color: 0 };
+    let cases = [
+        ("@Alice שלום", pill("Alice"), Align::RIGHT, true),
+        ("@مرحبا hello", pill("مرحبا"), Align::LEFT, false),
+    ];
+    let mut measured = Vec::new();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            for (text, pill, _, _) in &cases {
+                let picked = std::slice::from_ref(pill);
+                let job = composer_layout(ui, &t, text, picked, FontId::proportional(16.0), Color32::WHITE, 300.0);
+                let galley = ui.fonts(|f| f.layout_job(job.clone()));
+                measured.push((text, job.halign, galley.rows[0].paragraph_rtl, text_halign(composer_direction(text, picked))));
+            }
+        });
+    });
+    assert_eq!(measured.len(), cases.len());
+    for ((text, halign, rtl, align), (_, _, expected_align, expected_rtl)) in measured.into_iter().zip(cases.iter()) {
+        assert_eq!(halign, *expected_align, "{text}: box alignment");
+        assert_eq!(align, *expected_align, "{text}: composer direction");
+        assert_eq!(rtl, *expected_rtl, "{text}: paragraph direction");
+    }
+}
+
+/// Each line of an embed is a flow job carrying the whole embed's direction;
+/// `BidiMode::Start` must still let each line take its own direction, so an
+/// RTL first line doesn't drag an LTR second line right.
+#[test]
+fn embed_lines_take_their_own_direction() {
+    use eframe::egui;
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |_| {});
+    for (text, rtl) in [("مرحبا", true), ("Hello.", false)] {
+        let mut job = flow_job(300.0, TextDirection::Rtl, BidiMode::Start);
+        job.append(text, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), Color32::WHITE));
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        let row = &galley.rows[0];
+        assert_eq!(row.paragraph_rtl, rtl, "{text}");
+        if rtl {
+            assert!((row.rect.right() - 300.0).abs() <= 0.5, "{text}: {:?}", row.rect);
+        } else {
+            assert_eq!(row.rect.left(), 0.0, "{text}: {:?}", row.rect);
+        }
+    }
+}
+
+/// How a chip in a flow line is drawn over its room.
+enum FlowChipKind {
+    User(Id),
+    Channel(Id),
+    Role(Id),
+    Game(Id),
+    Everyone(&'static str),
+    Command(String),
+    Nav(&'static str),
+    ChannelLink { guild: Option<Id>, channel: Id, message: Option<Id>, url: String },
+}
+
+/// A chip in a flow line: its characters in the job's text as one neutral
+/// picture, and the chip drawn over that room.
+struct FlowChip {
+    start: usize,
+    end: usize,
+    kind: FlowChipKind,
+    width: f32,
+}
+
+/// Inline code in a flow line: its characters in the job's text, and the
+/// rounded chip drawn behind them.
+struct FlowCode {
+    start: usize,
+    end: usize,
+}
+
+/// A timestamp pill in a flow line: its text in the job, and the pill and
+/// tooltip drawn around it.
+struct FlowTimestamp {
+    start: usize,
+    end: usize,
+    unix: i64,
+    style: char,
+}
+
+/// A spoiler's characters in a flow line, hidden behind a box or open on
+/// its faint tint.
+struct FlowSpoiler {
+    spoiler: usize,
+    start: usize,
+    end: usize,
+    hidden: bool,
+}
+
+/// An emoji in a flow line, and where its characters start in the job's
+/// text (a picture: the first character is as wide as the picture, the
+/// others have no width).
+struct FlowEmoji {
+    start: usize,
+    url: String,
+    kind: FlowEmojiKind,
+    fake: bool,
+}
+
+enum FlowEmojiKind {
+    Unicode(String),
+    Custom { name: String, id: Id, animated: bool },
+}
+
+/// A link in a flow line: its characters in the job's text, and its address.
+struct FlowLink {
+    start: usize,
+    end: usize,
+    text: String,
+    url: String,
+}
+
+/// The layout job a [`RustCord::flow_row`] starts from: a message line follows
+/// the message's direction, while an embed (`BidiMode::Start`) lets each
+/// paragraph take its own first strong character, right-to-left ones starting
+/// at the right edge.
+fn flow_job(wrap: f32, direction: TextDirection, bidi: BidiMode) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_width = wrap;
+    if bidi == BidiMode::Start {
+        job.bidi = BidiMode::Start;
+    } else {
+        job.direction = direction;
+    }
+    job
+}
+
+/// What [`RustCord::flow_row`] builds while it adds a line's inlines to its
+/// one [`egui::text::LayoutJob`].
+struct FlowBuild {
+    job: egui::text::LayoutJob,
+    chars: usize,
+    /// The padding owed after the last atom, before the next section.
+    pending_pad: f32,
+    emojis: Vec<FlowEmoji>,
+    links: Vec<FlowLink>,
+    chips: Vec<FlowChip>,
+    codes: Vec<FlowCode>,
+    timestamps: Vec<FlowTimestamp>,
+    spoilers: Vec<FlowSpoiler>,
+}
+
+#[derive(Clone, Copy)]
+struct FlowLook {
+    size: f32,
+    emoji_size: f32,
+    lh: Option<f32>,
+    color: Color32,
+    forced: bool,
+    heading: bool,
+}
+
+/// Where each character's glyph is in a flow line's galley: (row, x,
+/// advance), indexed by character.
+type FlowFlat = Vec<(usize, f32, f32)>;
+
+/// The row segments `flat[start..end]` covers: (row, left x, right x).
+fn flow_segments(flat: &FlowFlat, start: usize, end: usize) -> Vec<(usize, f32, f32)> {
+    let mut segments: Vec<(usize, f32, f32)> = Vec::new();
+    for index in start..end {
+        let Some(&(row, x, advance)) = flat.get(index) else { continue };
+        push_flow_segment(&mut segments, row, x, x + advance);
+    }
+    segments
+}
+
+fn push_flow_segment(segments: &mut Vec<(usize, f32, f32)>, row: usize, lo: f32, hi: f32) {
+    match segments.last_mut() {
+        Some((r, l, h)) if *r == row => {
+            *l = l.min(lo);
+            *h = h.max(hi);
+        }
+        _ => segments.push((row, lo, hi)),
+    }
+}
+
+/// Adds a chip to a flow line as one neutral picture: its visible text is in
+/// the job (for selection), and the chip itself is drawn over its room.
+fn flow_push_chip(b: &mut FlowBuild, ui: &Ui, look: &FlowLook, text: &str, width: f32, kind: FlowChipKind) {
+    let lead = std::mem::take(&mut b.pending_pad);
+    let start = b.chars;
+    let format = egui::TextFormat {
+        font_id: FontId::proportional(look.size),
+        color: Color32::TRANSPARENT,
+        line_height: look.lh,
+        picture: width,
+        picture_bidi: picture_bidi(text),
+        valign: ui.text_valign(),
+        ..Default::default()
+    };
+    b.job.append(text, lead, format);
+    b.chars += text.chars().count();
+    b.chips.push(FlowChip { start, end: b.chars, kind, width });
+}
+
+#[test]
+fn channel_link_direction_follows_the_visible_names() {
+    let rtl = [LinkPiece::Channel(icon::HASH, "قناة-عامة".into(), false)];
+    assert_eq!(channel_link_direction(Some(&rtl), "https://discord.com/channels/1/2"), Some(TextDirection::Rtl));
+    let ltr = [LinkPiece::Server(None, "Rust Lounge".into())];
+    assert_eq!(channel_link_direction(Some(&ltr), "https://discord.com/channels/1/2"), Some(TextDirection::Ltr));
+    assert_eq!(channel_link_direction(None, "https://discord.com/channels/1/2"), Some(TextDirection::Ltr));
+}
+
+#[test]
+fn a_channel_chip_in_a_flow_line_copies_with_its_hash() {
+    use eframe::egui::{self, text::PictureBidi};
+    let ctx = egui::Context::default();
+    let _ = ctx.run(Default::default(), |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let look = FlowLook { size: 16.0, emoji_size: 22.0, lh: None, color: Color32::WHITE, forced: false, heading: false };
+            let build = |text: &str| {
+                let mut b = FlowBuild {
+                    job: egui::text::LayoutJob::default(),
+                    chars: 0,
+                    pending_pad: 0.0,
+                    emojis: Vec::new(),
+                    links: Vec::new(),
+                    chips: Vec::new(),
+                    codes: Vec::new(),
+                    timestamps: Vec::new(),
+                    spoilers: Vec::new(),
+                };
+                flow_push_chip(&mut b, ui, &look, text, 80.0, FlowChipKind::Channel(Id(1)));
+                b
+            };
+            let latin = build("#general");
+            assert_eq!(latin.job.text, "#general");
+            assert_eq!(latin.job.sections[0].format.picture, 80.0);
+            assert_eq!(latin.job.sections[0].format.picture_bidi, PictureBidi::Ltr);
+            let arabic = build("#قناة");
+            assert_eq!(arabic.job.text, "#قناة");
+            assert_eq!(arabic.job.sections[0].format.picture_bidi, PictureBidi::Rtl);
+        });
+    });
+}
+
+/// The picture bidi class for a text whose first strong character picked
+/// `direction` (a chip's text).
+fn picture_bidi_class(direction: Option<TextDirection>) -> PictureBidi {
+    match direction {
+        Some(TextDirection::Rtl) => PictureBidi::Rtl,
+        Some(_) => PictureBidi::Ltr,
+        None => PictureBidi::Neutral,
+    }
+}
+
+/// The first strong direction of a channel or message link's visible names
+/// (its server and channel), falling back to the address.
+fn channel_link_direction(pieces: Option<&[LinkPiece]>, url: &str) -> Option<TextDirection> {
+    pieces
+        .and_then(|pieces| {
+            pieces.iter().find_map(|p| match p {
+                LinkPiece::Server(_, name) | LinkPiece::Channel(_, name, _) => first_strong_direction(name),
+                LinkPiece::Message => None,
+            })
+        })
+        .or_else(|| first_strong_direction(url))
+}
+
 /// Message-box layout: normal text; each emoji as one character as wide as
 /// its picture (painted on top by [`paint_composer_emoji`]), so the caret and
 /// a selection go around it; and each mention pill in its colour, with room
@@ -877,13 +1265,19 @@ fn subtext_only_at_line_starts_outside_code() {
 fn composer_layout(ui: &Ui, t: &crate::style::Theme, text: &str, picked: &[crate::features::PickedMention], font: FontId, color: Color32, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
-    job.bidi = BidiMode::Start;
-    let normal = egui::TextFormat::simple(font.clone(), color);
-    let row_h = ui.fonts(|f| f.row_height(&font));
-    let picture = egui::TextFormat { line_height: Some(row_h), picture: COMPOSER_EMOJI, ..egui::TextFormat::simple(font.clone(), Color32::TRANSPARENT) };
+    // Discord's box follows the text's direction (HTML `dir="auto"`): its
+    // first strong character picks left-to-right or right-to-left, and a
+    // right-to-left box starts at the right edge. Each emoji is a picture,
+    // a neutral object to the bidi algorithm (see epaint's `picture`), and a
+    // mention pill is isolated, so neither picks the direction.
     let chars: Vec<char> = text.chars().collect();
     let emoji = composer_emoji_spans(text);
     let pills = composer_pills(text, picked, &emoji);
+    job.direction = TextDirection::Auto;
+    job.halign = text_halign(composer_direction_with(text, &emoji, &pills));
+    let normal = egui::TextFormat::simple(font.clone(), color);
+    let row_h = ui.fonts(|f| f.row_height(&font));
+    let picture = egui::TextFormat { line_height: Some(row_h), picture: COMPOSER_EMOJI, ..egui::TextFormat::simple(font.clone(), Color32::TRANSPARENT) };
     // Runs end at every emoji's and pill's edges.
     let mut cuts: Vec<usize> = emoji.iter().map(|&(s, n)| [s, s + n]).chain(pills.iter().map(|&(s, n, _)| [s, s + n])).flatten().collect();
     let small = subtext_runs(text);
@@ -6182,6 +6576,7 @@ impl RustCord {
                         ui.fonts(|f| f.layout_job(job))
                     };
                     let pills = ui.painter().add(Shape::Noop);
+                    let edit_align = text_halign(composer_direction(&es.text, picked));
                     let rtl_selection = ui.painter().add(Shape::Noop);
                     let mut out = TextEdit::multiline(&mut es.text)
                         .id(id)
@@ -6190,6 +6585,7 @@ impl RustCord {
                         .desired_width(f32::INFINITY)
                         .font(FontId::proportional(text_px()))
                         .layouter(&mut layouter)
+                        .horizontal_align(edit_align)
                         .show(ui);
                     super::slash::keep_keys(ui, id);
                     paint_composer_pills(ui, t, pills, &out, &es.text, picked);
@@ -6768,6 +7164,10 @@ impl RustCord {
             }
             None => std::borrow::Cow::Borrowed(cached.as_slice()),
         };
+        // RustCord: Discord's message text takes its base direction from its
+        // first strong character (HTML `dir="auto"`); every line follows it.
+        // Other widgets keep their usual left-to-right direction.
+        let direction = if bidi == BidiMode::LeftToRight { TextDirection::Ltr } else { self.blocks_direction(m, &blocks) };
         // Emoji-only messages are shown "jumbo", like Discord.
         let emoji_size = match emoji {
             Some(px) => px,
@@ -6792,7 +7192,7 @@ impl RustCord {
                 self.edited_suffix.set(true);
             }
             if !is_quote(Some(block)) {
-                self.render_block(t, ui, m, block, block_index, render_key, first_block, base, emoji_size, lh, color, forced, bidi, actions);
+                self.render_block(t, ui, m, block, block_index, render_key, first_block, base, emoji_size, lh, color, forced, direction, bidi, actions);
                 continue;
             }
             // Discord's quote: one 4 px bar (rgb 108,108,118, round ends) down
@@ -6811,7 +7211,7 @@ impl RustCord {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let (bar, _) = ui.allocate_exact_size(vec2(4.0, line), Sense::hover());
                 ui.add_space(12.0);
-                let mut draw = |ui: &mut Ui| self.render_block(t, ui, m, block, block_index, render_key, quote_first, base, emoji_size, lh, quote_color, forced, bidi, actions);
+                let mut draw = |ui: &mut Ui| self.render_block(t, ui, m, block, block_index, render_key, quote_first, base, emoji_size, lh, quote_color, forced, direction, bidi, actions);
                 if text && !blank {
                     draw(ui);
                 } else if !blank {
@@ -6834,10 +7234,55 @@ impl RustCord {
         self.fake_nitro_text.borrow_mut().take();
     }
 
+    /// The base direction Discord gives a message (`dir="auto"`): its first
+    /// strong character, emoji and other pictures counting as neutral.
+    fn blocks_direction(&self, m: &Message, blocks: &[Block]) -> TextDirection {
+        for block in blocks {
+            match block {
+                Block::Line { inlines, .. } => {
+                    for inline in inlines {
+                        if let Some(direction) = self.inline_strong_direction(m, inline) {
+                            return direction;
+                        }
+                    }
+                }
+                Block::Code { code, .. } => {
+                    if let Some(direction) = first_strong_direction(code) {
+                        return direction;
+                    }
+                }
+            }
+        }
+        TextDirection::Ltr
+    }
+
+    fn inline_strong_direction(&self, m: &Message, inline: &Inline) -> Option<TextDirection> {
+        match inline {
+            Inline::Text(text, _) | Inline::Link { text, .. } => first_strong_direction(text),
+            Inline::User(id) => first_strong_direction(&self.user_name(m, *id)),
+            Inline::Channel(id) => first_strong_direction(&self.store.channel_name(*id)),
+            Inline::Role(id) => {
+                let name = self.store.role_name(self.guild_of(m), *id).unwrap_or_else(|| "deleted-role".into());
+                first_strong_direction(&name)
+            }
+            Inline::Game(id) => first_strong_direction(&self.game_named(m, *id).0),
+            Inline::Everyone(word) => first_strong_direction(word),
+            Inline::Command(name) => first_strong_direction(name),
+            Inline::Nav(label) => first_strong_direction(crate::i18n::tr(label)),
+            Inline::Timestamp { unix, style } => first_strong_direction(&format_unix(*unix, *style)),
+            Inline::ChannelLink { guild, channel, message, url } => {
+                let pieces = self.link_pieces(m, *guild, *channel, *message);
+                channel_link_direction(pieces.as_deref(), url)
+            }
+            Inline::Emoji { .. } | Inline::Unicode { .. } => None,
+            Inline::Covered(_, inner) => self.inline_strong_direction(m, inner),
+        }
+    }
+
     /// One line or code block of a message (what's round a quote's is drawn
     /// by [`Self::render_blocks`]); `first`: the first of the message or quote.
     #[allow(clippy::too_many_arguments)]
-    fn render_block(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, block: &Block, block_index: usize, render_key: u64, first_block: bool, base: f32, emoji_size: f32, lh: Option<f32>, color: Color32, forced: bool, bidi: BidiMode, actions: &mut Vec<UiAction>) {
+    fn render_block(&self, t: &crate::style::Theme, ui: &mut Ui, m: &Message, block: &Block, block_index: usize, render_key: u64, first_block: bool, base: f32, emoji_size: f32, lh: Option<f32>, color: Color32, forced: bool, direction: TextDirection, bidi: BidiMode, actions: &mut Vec<UiAction>) {
         match block {
             Block::Code { code, lang, spoiler, .. } => {
                 // In a spoiler you haven't opened: covered, as large as it is.
@@ -6868,7 +7313,7 @@ impl RustCord {
                         ui.set_width(((ui.available_width() + 16.0) * 0.9).min(ui.ctx().screen_rect().width() * 0.5) - 16.0);
                         let job = code_job(t, lang, code, 18.0, Some(ui.available_width()));
                         let id = egui::Id::new(("message_code", render_key, block_index));
-                        super::selection::text_label(ui, job, id, m.id.0, None, true);
+                        super::selection::text_label(ui, job, id, m.id.0, None, true, None);
                     })
                     .response
                     .rect;
@@ -6947,12 +7392,12 @@ impl RustCord {
                                     ui.painter().rect_filled(Rect::from_center_size(mc, vec2(4.6, 4.6)), 0.0, color);
                                 }
                             }
-                            self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, bidi, actions);
+                            self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, direction, bidi, actions);
                         });
                         // Discord: 22 px lines, 26 px apart.
                         ui.add_space(if lh.is_some() { 4.0 } else { 1.0 });
                     }
-                    _ => self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, bidi, actions),
+                    _ => self.inline_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, direction, bidi, actions),
                 }
                 if heading {
                     ui.add_space(6.0);
@@ -7080,9 +7525,24 @@ impl RustCord {
         color: Color32,
         forced: bool,
         heading: bool,
+        direction: TextDirection,
         bidi: BidiMode,
         actions: &mut Vec<UiAction>,
     ) {
+        // RustCord: a line with right-to-left text takes one bidi paragraph
+        // (HTML's direction), so punctuation, mixed runs, chips and emoji
+        // between right-to-left words sit as Discord shows them.
+        let right_to_left = bidi != BidiMode::LeftToRight
+            && (direction == TextDirection::Rtl
+                || inlines.iter().any(|inline| match inline {
+                    Inline::Text(text, _) | Inline::Link { text, .. } => has_right_to_left(text),
+                    Inline::Covered(_, inner) => self.inline_strong_direction(m, inner) == Some(TextDirection::Rtl),
+                    _ => false,
+                }));
+        if right_to_left {
+            self.flow_row(t, ui, m, block_index, render_key, inlines, size, emoji_size, lh, color, forced, heading, direction, bidi, actions);
+            return;
+        }
         let row = ui.horizontal_wrapped(|ui| {
             // Lines 22 px apart at Discord's 16 px (its 1.375 line height).
             ui.spacing_mut().item_spacing = vec2(0.0, if lh.is_some() { 0.0 } else if size >= text_px() { 3.0 } else { 2.0 });
@@ -7121,74 +7581,9 @@ impl RustCord {
                 }
                 rt
             };
-            // A browser wraps the paragraph before putting each row in visual
-            // order. Let epaint do both, with one neutral gap per widget. Keep
-            // registering the pieces in reading order for selection and copy.
-            let mixed = bidi != BidiMode::LeftToRight && inlines.iter().any(|inline| match inline {
-                Inline::Text(s, _) | Inline::Link { text: s, .. } => egui::epaint::text::has_right_to_left(s),
-                _ => false,
-            });
-            let mut pieces = Vec::new();
-            if mixed {
-                let mut job = egui::text::LayoutJob::default();
-                job.wrap.max_width = ui.available_width();
-                job.bidi = bidi;
-                let gap = |width: f32| egui::TextFormat {
-                    picture: width, line_height: Some(row_height(ui)), ..egui::TextFormat::simple(FontId::proportional(size), Color32::TRANSPARENT)
-                };
-                for inline in inlines {
-                    let rt = match inline {
-                        Inline::Text(s, st) if st.code && st.spoiler.is_none() => {
-                            RichText::new(s).font(FontId::monospace((size * 0.85).round())).line_height(Some(row_height(ui))).color(color)
-                        }
-                        Inline::Text(s, st) => text_style(s, st),
-                        Inline::Link { text, style, .. } => link_style(text, style),
-                        _ => {
-                            job.append("\u{FFFC}", 0.0, gap(self.inline_width(ui, m, inline, size, emoji_size, heading)));
-                            continue;
-                        }
-                    };
-                    rt.append_to(&mut job, ui.style(), egui::FontSelection::Default, Align::Center);
-                }
-                if self.edited_suffix.take() {
-                    let w = ui.painter().layout_no_wrap("(edited)".into(), FontId::proportional(10.5), t.text_muted).size().x;
-                    job.append("\u{FFFC}", 0.0, gap(w + 4.0));
-                }
-                let galley = ui.painter().layout_job(job);
-                let spacing = ui.spacing().item_spacing.y;
-                let height = galley.size().y + spacing * galley.rows.len().saturating_sub(1) as f32;
-                let (area, _) = ui.allocate_exact_size(vec2(galley.size().x, height), Sense::hover());
-                for (n, row) in galley.rows.iter().enumerate() {
-                    let y = area.top() + row.min_y() + n as f32 * spacing;
-                    for run in row.glyphs.chunk_by(|a, b| a.section_index == b.section_index && a.bidi_level == b.bidi_level) {
-                        let g = &run[0];
-                        let index = g.section_index as usize;
-                        let (x, width, piece) = if galley.job.sections[index].format.picture > 0.0 {
-                            (g.pos.x, g.advance_width, None)
-                        } else {
-                            let (x, part) = galley.inline_piece(run);
-                            (x, part.size().x, Some(part))
-                        };
-                        let rect = Rect::from_min_size(pos2(area.left() + x, y), vec2(width, row.height()));
-                        pieces.push((index, rect, piece));
-                    }
-                }
-            }
             let mut covers = Covers::default();
-            for inline_index in 0..if mixed { pieces.len() } else { inlines.len() } {
+            for (inline_index, inline) in inlines.iter().enumerate() {
                 let id = egui::Id::new(("message_inline", render_key, block_index, inline_index));
-                let mut child;
-                let (ui, inline, piece) = if let Some((index, rect, piece)) = pieces.get(inline_index) {
-                    child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(*rect).layout(Layout::left_to_right(Align::Center)));
-                    let Some(inline) = inlines.get(*index) else {
-                        child.add_space(2.0);
-                        self.edited_label(&mut child, m);
-                        continue;
-                    };
-                    (&mut child, inline, piece.clone())
-                } else {
-                    (&mut *ui, &inlines[inline_index], None)
-                };
                 // A mention, an emoji or a time in a spoiler: covered like its
                 // text, or on the same faint tint once that is open.
                 let mut open = None;
@@ -7217,13 +7612,6 @@ impl RustCord {
                     Inline::Text(text, st) => {
                         let c = if (st.bold || heading) && !forced { t.header_primary } else { color };
                         if st.code && st.spoiler.is_none() {
-                            if let Some(galley) = piece {
-                                let (r, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
-                                ui.painter().rect(r.expand(1.0), 4.0, code_fill(), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
-                                super::selection::drawn_text(ui, r.min, &galley, false, id, m.id.0, line);
-                                ui.painter().galley(r.min, galley, c);
-                                continue;
-                            }
                             // Discord's inline code: a rounded chip, 85% size,
                             // broken at spaces onto the next line like Discord's
                             // (each piece one measured widget, so rows wrap).
@@ -7266,13 +7654,13 @@ impl RustCord {
                             }
                             continue;
                         }
-                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| text_style(text, st).into());
+                        let rt: egui::WidgetText = text_style(text, st).into();
                         if let Some(k) = st.spoiler {
                             // Discord's spoiler: a 4 px rounded box per line
                             // (solid while hidden, a faint tint once revealed).
                             covers.before(ui);
                             let hidden = !self.spoiler_shown((m.id, k));
-                            let (pos, galley, r) = Label::new(rt).selectable(false).sense(if hidden { Sense::click() } else { Sense::hover() }).layout_in_ui(ui);
+                            let (pos, galley, r) = Label::new(rt).selectable(false).sense(if hidden { Sense::click() } else { Sense::hover() }).direction(direction).layout_in_ui(ui);
                             covers.add_rows(k, pos, &galley, hidden);
                             if hidden {
                                 covers.cover(r, m.id, k, actions);
@@ -7282,22 +7670,22 @@ impl RustCord {
                             }
                             continue;
                         }
-                        super::selection::text_label(ui, rt, id, m.id.0, Some(line), false);
+                        super::selection::text_label(ui, rt, id, m.id.0, Some(line), false, Some(direction));
                     }
                     // A link inside a hidden spoiler is hidden with it.
                     Inline::Link { text, style: Style { spoiler: Some(k), .. }, .. } if !self.spoiler_shown((m.id, *k)) => {
                         covers.before(ui);
-                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| RichText::new(text).size(size).line_height(lh).into());
-                        let (pos, galley, r) = Label::new(rt).selectable(false).sense(Sense::click()).layout_in_ui(ui);
+                        let rt = RichText::new(text).size(size).line_height(lh);
+                        let (pos, galley, r) = Label::new(rt).selectable(false).sense(Sense::click()).direction(direction).layout_in_ui(ui);
                         covers.add_rows(*k, pos, &galley, true);
                         covers.cover(r, m.id, *k, actions);
                     }
                     Inline::Link { text, url, style } => {
-                        let rt = piece.map(egui::WidgetText::Galley).unwrap_or_else(|| link_style(text, style).into());
+                        let rt: egui::WidgetText = link_style(text, style).into();
                         if style.spoiler.is_some() {
                             covers.before(ui);
                         }
-                        let (pos, galley, r) = super::selection::link_drawn(ui, rt, id, m.id.0, line);
+                        let (pos, galley, r) = super::selection::link_drawn(ui, rt, id, m.id.0, line, Some(direction));
                         if let Some(k) = style.spoiler {
                             covers.add_rows(k, pos, &galley, false);
                         }
@@ -7327,7 +7715,7 @@ impl RustCord {
                             }
                         }
                         None => {
-                            let r = super::selection::link(ui, RichText::new(url).size(size).color(t.text_link).line_height(lh), id, m.id.0, line).on_hover_text(url);
+                            let r = super::selection::link(ui, RichText::new(url).size(size).color(t.text_link).line_height(lh), id, m.id.0, line, Some(direction)).on_hover_text(url);
                             super::note_link(ui, &r, url);
                             if super::leaving::link_clicked(&r, url) {
                                 super::leaving::open_message_link(ui.ctx(), url, Some(m.id).filter(|id| id.0 != 0));
@@ -7447,6 +7835,627 @@ impl RustCord {
         // More than one row: the text wrapped (an embed then takes its full width).
         if row.response.rect.height() > lh.unwrap_or(size * 1.375) * 1.5 {
             self.markup_wrapped.set(true);
+        }
+    }
+
+    /// A line with right-to-left text, laid out as one bidi paragraph in
+    /// `direction`: text, links, chips, code, spoilers, timestamps and emoji
+    /// share one [`egui::text::LayoutJob`], so ordering, wrapping and
+    /// punctuation follow HTML's direction. Chips and emoji are drawn over
+    /// the room their characters leave, as the composer draws them.
+    #[allow(clippy::too_many_arguments)]
+    fn flow_row(
+        &self,
+        t: &crate::style::Theme,
+        ui: &mut Ui,
+        m: &Message,
+        block_index: usize,
+        render_key: u64,
+        inlines: &[Inline],
+        size: f32,
+        emoji_size: f32,
+        lh: Option<f32>,
+        color: Color32,
+        forced: bool,
+        heading: bool,
+        direction: TextDirection,
+        bidi: BidiMode,
+        actions: &mut Vec<UiAction>,
+    ) {
+        let id = egui::Id::new(("message_flow", render_key, block_index));
+        let line = egui::Id::new((render_key, block_index)).value();
+        let mut b = FlowBuild {
+            job: flow_job(ui.available_width(), direction, bidi),
+            chars: 0,
+            pending_pad: 0.0,
+            emojis: Vec::new(),
+            links: Vec::new(),
+            chips: Vec::new(),
+            codes: Vec::new(),
+            timestamps: Vec::new(),
+            spoilers: Vec::new(),
+        };
+        let look = FlowLook { size, emoji_size, lh, color, forced, heading };
+        for inline in inlines {
+            self.push_flow_inline(ui, &mut b, t, m, &look, inline);
+        }
+        // Discord's "(edited)": after the message's last line of text.
+        let mut edited = None;
+        if self.edited_suffix.take() {
+            let start = b.chars;
+            let format = egui::TextFormat {
+                font_id: FontId::proportional(10.5),
+                color: t.text_muted,
+                valign: ui.text_valign(),
+                ..Default::default()
+            };
+            let lead = b.pending_pad + 4.0;
+            b.job.append("(edited)", lead, format);
+            b.chars += "(edited)".chars().count();
+            edited = Some(start..b.chars);
+        }
+        let galley = ui.fonts(|f| f.layout_job(b.job));
+        let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
+        let pos = rect.left_top();
+        // Hidden spoilers and "(edited)" keep their room, but are not copied;
+        // the selection slot goes before every shape so it paints behind them.
+        let mut masked: Vec<std::ops::Range<usize>> = b.spoilers.iter().filter(|s| s.hidden).map(|s| s.start..s.end).collect();
+        if let Some(range) = &edited {
+            masked.push(range.clone());
+        }
+        super::selection::drawn_text_hidden(ui, pos, &galley, false, id, m.id.0, line, masked);
+        let ctx = ui.ctx().clone();
+        let need_flat = !b.emojis.is_empty()
+            || !b.links.is_empty()
+            || !b.chips.is_empty()
+            || !b.codes.is_empty()
+            || !b.timestamps.is_empty()
+            || !b.spoilers.is_empty()
+            || edited.is_some();
+        let mut flat: FlowFlat = Vec::new();
+        if need_flat {
+            for (row_index, row) in galley.rows.iter().enumerate() {
+                for glyph in &row.glyphs {
+                    flat.push((row_index, glyph.pos.x, glyph.advance_width));
+                }
+                if row.ends_with_newline {
+                    flat.push((row_index, row.rect.right(), 0.0));
+                }
+            }
+        }
+        // Spoiler boxes: one per row of each spoiler, in the text's order.
+        let mut boxes: Vec<(usize, Rect, bool)> = Vec::new();
+        for spoiler in &b.spoilers {
+            let mut segments: Vec<(usize, f32, f32)> = Vec::new();
+            let mut index = spoiler.start;
+            while index < spoiler.end {
+                if let Some(chip) = b.chips.iter().find(|c| c.start == index && c.end <= spoiler.end) {
+                    if let Some(&(row, x, _)) = flat.get(chip.start) {
+                        push_flow_segment(&mut segments, row, x, x + chip.width);
+                    }
+                    index = chip.end.max(index + 1);
+                    continue;
+                }
+                if let Some(ts) = b.timestamps.iter().find(|t| t.start == index && t.end <= spoiler.end) {
+                    for (row, lo, hi) in flow_segments(&flat, ts.start, ts.end) {
+                        push_flow_segment(&mut segments, row, lo, hi);
+                    }
+                    index = ts.end.max(index + 1);
+                    continue;
+                }
+                if let Some(&(row, x, advance)) = flat.get(index) {
+                    push_flow_segment(&mut segments, row, x, x + advance);
+                }
+                index += 1;
+            }
+            for (row_index, lo, hi) in segments {
+                let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+                let seg = Rect::from_min_max(pos2(pos.x + lo, row.top()), pos2(pos.x + hi, row.bottom())).expand2(vec2(0.0, 1.0));
+                if seg.width() <= 0.5 {
+                    continue;
+                }
+                match boxes.last_mut() {
+                    Some((last, there, _)) if *last == spoiler.spoiler && (there.center().y - seg.center().y).abs() < seg.height() / 3.0 => *there = there.union(seg),
+                    _ => boxes.push((spoiler.spoiler, seg, spoiler.hidden)),
+                }
+            }
+        }
+        let mut pointed: Option<usize> = None;
+        let mut revealed = false;
+        for (n, (spoiler, seg, hidden)) in boxes.iter().enumerate() {
+            if *hidden {
+                let r = ui.interact(*seg, id.with(("flow_spoiler", n, *spoiler)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                if r.hovered() {
+                    pointed = Some(*spoiler);
+                }
+                if r.clicked() && !revealed {
+                    revealed = true;
+                    actions.push(UiAction::Reveal(m.id, *spoiler));
+                }
+            }
+        }
+        // Spoiler boxes, code chips and timestamp pills behind the text.
+        let (hidden_fill, pointed_fill, open_fill) = spoiler_colors(t);
+        for (spoiler, seg, covered) in &boxes {
+            let fill = match covered {
+                true if pointed == Some(*spoiler) => pointed_fill,
+                true => hidden_fill,
+                false => open_fill,
+            };
+            ui.painter().rect_filled(*seg, 4.0, fill);
+        }
+        let mono = FontId::monospace((size * 0.85).round());
+        let mono_row = ui.fonts(|f| f.row_height(&mono));
+        for code in &b.codes {
+            for (row_index, lo, hi) in flow_segments(&flat, code.start, code.end) {
+                let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+                // (A wrapped row starts at the line's left edge: its chip
+                // has no room for the left padding there.)
+                let left = (pos.x + lo - 3.0).max(row.left());
+                let right = pos.x + hi + 3.0;
+                let r = Rect::from_center_size(pos2((left + right) / 2.0, row.center().y), vec2(right - left, mono_row + 2.0));
+                ui.painter().rect(r, 4.0, code_fill(), Stroke::new(1.0_f32, crate::style::overlay(0.2)));
+            }
+        }
+        let text_row = ui.fonts(|f| f.row_height(&FontId::proportional(size)));
+        for ts in &b.timestamps {
+            let Some(&(row_index, x, advance)) = flat.get(ts.start) else { continue };
+            let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+            let width = if advance > 0.0 { advance } else { text_row };
+            let h = text_row.min(row.height());
+            let seg = Rect::from_center_size(pos2(pos.x + x + width / 2.0, row.center().y), vec2(width, h));
+            ui.painter().rect_filled(seg, 3.0, crate::style::rgba(151, 151, 159, 31));
+            let text = format_unix(ts.unix, ts.style);
+            ui.painter().text(pos2(seg.left() + 2.0, seg.center().y), Align2::LEFT_CENTER, text.as_ref(), FontId::proportional(size), color);
+            if crate::dates::local(ts.unix).is_some() {
+                let r = ui.interact(seg, id.with(("flow_time", ts.start)), Sense::hover());
+                r.on_hover_ui(|ui| {
+                    ui.label(&*crate::dates::cached(ts.unix, Shown::Format(Format::FullDateTime)));
+                });
+            }
+        }
+        ui.painter().galley(pos, galley.clone(), color);
+        // Emoji pictures over their room.
+        for (n, emoji) in b.emojis.iter().enumerate() {
+            let Some(&(row_index, x, advance)) = flat.get(emoji.start) else { continue };
+            let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+            let width = if advance > 0.0 { advance } else { emoji_size };
+            let r = Rect::from_center_size(pos2(pos.x + x + width / 2.0, row.center().y), vec2(emoji_size, emoji_size));
+            super::paint_contained(ui, r, egui::Image::new(emoji.url.clone()));
+            let resp = ui.interact(r, id.with(("flow_emoji", n)), Sense::click());
+            match &emoji.kind {
+                FlowEmojiKind::Custom { name, id: emoji_id, animated } => {
+                    let tip = if emoji.fake {
+                        format!(":{name}:\n{}", crate::i18n::tr(super::fake_nitro::EMOJI_NOTICE))
+                    } else {
+                        format!(":{name}:")
+                    };
+                    let clicked = super::emoji_popout::Clicked::Custom { id: *emoji_id, name: name.clone(), animated: *animated };
+                    self.emoji_clickable(&resp.on_hover_text(tip), clicked, m.id, actions);
+                }
+                FlowEmojiKind::Unicode(seq) => {
+                    self.emoji_clickable(&resp, super::emoji_popout::Clicked::Unicode(seq.clone()), m.id, actions);
+                }
+            }
+        }
+        // Chips over the text they stand for.
+        for (n, chip) in b.chips.iter().enumerate() {
+            let Some(&(row_index, x, _)) = flat.get(chip.start) else { continue };
+            let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+            let chip_rect = Rect::from_min_size(pos2(pos.x + x, row.top()), vec2(chip.width, row.height()));
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(chip_rect)
+                    .layout(Layout::left_to_right(Align::Center))
+                    .id_salt(("flow_chip", n)),
+            );
+            match &chip.kind {
+                FlowChipKind::User(user_id) => {
+                    let name = format!("@{}", self.user_name(m, *user_id));
+                    let role = self.role_color_in(self.guild_of(m), *user_id, "chatMentions");
+                    let r = mention_chip(&mut child, t, name, size, role);
+                    let user = m.mentions.iter().find(|u| u.id == *user_id).or_else(|| self.store.users.get(user_id));
+                    if let (true, Some(user)) = (r.clicked(), user) {
+                        actions.push(UiAction::OpenProfile { user: Box::new(user.clone()), guild: self.guild_of(m), pos: r.rect.right_top() + vec2(8.0, 0.0) });
+                    }
+                }
+                FlowChipKind::Channel(channel) => {
+                    let known = self.store.channels.get(channel);
+                    let glyph = known.map_or(icon::HASH, |c| super::channel_icon(c.kind));
+                    let name = self.store.channel_name(*channel);
+                    let r = mention_chip_with(&mut child, t, Some(glyph), name, size, None, known.is_some());
+                    if r.clicked() {
+                        actions.push(UiAction::SelectChannel(*channel));
+                    }
+                }
+                FlowChipKind::Role(role) => {
+                    let guild = self.guild_of(m);
+                    let known = self.store.role_name(guild, *role);
+                    let clickable = known.is_some();
+                    let name = known.unwrap_or_else(|| "deleted-role".into());
+                    let rc = self.store.role_color(guild, &[*role]).filter(|c| *c != 0).map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8));
+                    let gradient = self.store.role_gradient(guild, &[*role]).and_then(|c| super::role_style::RoleGradient::new(c, t.light));
+                    let r = role_chip(&mut child, t, None, format!("@{name}"), size, rc, gradient, clickable);
+                    if let Some(guild) = guild.filter(|_| clickable && r.clicked()) {
+                        actions.push(UiAction::OpenRole { guild, role: Some(*role), anchor: r.rect });
+                    }
+                }
+                FlowChipKind::Game(game) => {
+                    let (name, icon) = self.game_named(m, *game);
+                    game_chip(&mut child, t, &name, icon, size);
+                }
+                FlowChipKind::Everyone(word) => {
+                    let guild = self.guild_of(m).filter(|_| *word == "@everyone");
+                    let r = mention_chip_with(&mut child, t, None, word.to_string(), size, None, guild.is_some());
+                    if let Some(guild) = guild.filter(|_| r.clicked()) {
+                        actions.push(UiAction::OpenRole { guild, role: None, anchor: r.rect });
+                    }
+                }
+                FlowChipKind::Command(name) => {
+                    let r = mention_chip(&mut child, t, format!("/{name}"), size, None);
+                    if r.clicked() {
+                        actions.push(UiAction::UseCommand(name.clone()));
+                    }
+                }
+                FlowChipKind::Nav(label) => {
+                    let target = self.guild_of(m).and_then(|g| super::onboarding::mention(&self.store, g, label).map(|p| (g, p)));
+                    let r = mention_chip_with(&mut child, t, None, crate::i18n::tr(label).to_string(), size, None, target.is_some());
+                    if let (true, Some((g, page))) = (r.clicked(), target) {
+                        actions.push(UiAction::GuildPage(g, page));
+                    }
+                }
+                FlowChipKind::ChannelLink { guild, channel, message, url } => {
+                    if let Some(pieces) = self.link_pieces(m, *guild, *channel, *message) {
+                        let r = link_chip(&mut child, t, &pieces, size).on_hover_text(url);
+                        if r.clicked() {
+                            // (Bios are drawn as a message without an ID.)
+                            super::leaving::open_message_link(&ctx, url, Some(m.id).filter(|id| id.0 != 0));
+                        }
+                    }
+                }
+            }
+        }
+        // Links over their text.
+        for (n, link) in b.links.iter().enumerate() {
+            let mut responses = Vec::new();
+            for (row_index, lo, hi) in flow_segments(&flat, link.start, link.end) {
+                let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+                let seg = Rect::from_min_max(pos2(pos.x + lo, row.top()), pos2(pos.x + hi, row.bottom()));
+                let r = ui
+                    .interact(seg, id.with(("flow_link", n, row_index)), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(link.url.as_str());
+                super::a11y(&r, egui::WidgetType::Link, &link.text);
+                responses.push((r, row_index, lo, hi));
+            }
+            if responses.iter().any(|(r, ..)| r.hovered() || r.has_focus()) {
+                let color = ui.visuals().hyperlink_color;
+                for &(_, row_index, lo, hi) in &responses {
+                    let row = &galley.rows[row_index];
+                    let y = row.glyphs.first().map_or(pos.y + row.rect.bottom() - 1.0, |g| pos.y + g.pos.y + (g.font_height * 0.07).max(1.0));
+                    ui.painter().line_segment([pos2(pos.x + lo, y), pos2(pos.x + hi, y)], Stroke::new(1.0_f32, color));
+                }
+            }
+            for (r, _, _, _) in responses {
+                super::note_link(ui, &r, &link.url);
+                if super::leaving::link_clicked(&r, &link.url) {
+                    // (Bios are drawn as a message without an ID.)
+                    super::leaving::open_message_link(&ctx, &link.url, Some(m.id).filter(|id| id.0 != 0));
+                }
+            }
+        }
+        if let Some(range) = edited.filter(|_| !m.meta.edits_inline && !m.meta.edit_history.is_empty()) {
+            let mut bounds: Option<Rect> = None;
+            for index in range {
+                let Some(&(row_index, x, advance)) = flat.get(index) else { continue };
+                let row = galley.rows[row_index].rect.translate(pos.to_vec2());
+                let r = Rect::from_min_max(pos2(pos.x + x, row.top()), pos2(pos.x + x + advance, row.bottom()));
+                bounds = Some(bounds.map_or(r, |b| b.union(r)));
+            }
+            if let Some(bounds) = bounds {
+                ui.interact(bounds, id.with("flow_edited"), Sense::hover()).on_hover_ui(|ui| {
+                    ui.label(RichText::new(crate::i18n::tr("Previous versions (MessageLogger)")).strong());
+                    for past in &m.meta.edit_history {
+                        ui.label(&past.content);
+                    }
+                });
+            }
+        }
+        // More than one row: the text wrapped (an embed then takes its full width).
+        if galley.size().y > lh.unwrap_or(size * 1.375) * 1.5 {
+            self.markup_wrapped.set(true);
+        }
+    }
+
+    /// Adds `inline` to a flow line's [`FlowBuild`]: text, links, emoji and
+    /// every chip or spoiler, with its characters in the job's text so the
+    /// whole line is ordered by the bidi algorithm at once.
+    #[allow(clippy::too_many_arguments)]
+    fn push_flow_inline(&self, ui: &Ui, b: &mut FlowBuild, t: &crate::style::Theme, m: &Message, look: &FlowLook, inline: &Inline) {
+        let emoji_line_height = if look.emoji_size > look.size * 1.5 { Some(look.emoji_size) } else { look.lh };
+        match inline {
+            Inline::Text(text, st) => {
+                let strong = st.bold || look.heading;
+                let c = if strong && !look.forced { t.header_primary } else { look.color };
+                // Discord: bold and headings in gg sans 700, italics in the italic face.
+                let family = if strong && !st.italic && self.markup_semibold.get() {
+                    egui::FontFamily::Name(crate::style::BOLD.into())
+                } else {
+                    crate::style::markup_family(strong, st.italic)
+                };
+                // (A text-style selector left on its own has no glyph.)
+                let shown: std::borrow::Cow<str> = if text.contains(['\u{FE0E}', '\u{FE0F}']) { text.replace(['\u{FE0E}', '\u{FE0F}'], "").into() } else { text.as_str().into() };
+                if st.code && st.spoiler.is_none() {
+                    let mono = FontId::monospace((look.size * 0.85).round());
+                    let format = egui::TextFormat {
+                        font_id: mono,
+                        color: c,
+                        line_height: look.lh,
+                        valign: ui.text_valign(),
+                        ..Default::default()
+                    };
+                    let lead = std::mem::take(&mut b.pending_pad) + 3.0;
+                    let start = b.chars;
+                    b.job.append(text, lead, format);
+                    b.chars += text.chars().count();
+                    b.codes.push(FlowCode { start, end: b.chars });
+                    b.pending_pad = 3.0;
+                    return;
+                }
+                let hidden = st.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k)));
+                let mut format = egui::TextFormat {
+                    font_id: FontId::new(look.size, family),
+                    color: if hidden { Color32::TRANSPARENT } else { c },
+                    line_height: look.lh,
+                    valign: ui.text_valign(),
+                    ..Default::default()
+                };
+                if !hidden {
+                    if st.underline {
+                        format.underline = Stroke::new(1.0_f32, c);
+                    }
+                    if st.strike {
+                        format.strikethrough = Stroke::new(1.0_f32, c);
+                    }
+                }
+                let lead = std::mem::take(&mut b.pending_pad);
+                let start = b.chars;
+                b.job.append(&shown, lead, format);
+                b.chars += shown.chars().count();
+                if let Some(k) = st.spoiler {
+                    b.spoilers.push(FlowSpoiler { spoiler: k, start, end: b.chars, hidden });
+                }
+            }
+            Inline::Link { text, url, style } => {
+                let lead = std::mem::take(&mut b.pending_pad);
+                let start = b.chars;
+                let hidden = style.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k)));
+                if hidden {
+                    let format = egui::TextFormat {
+                        font_id: FontId::proportional(look.size),
+                        color: Color32::TRANSPARENT,
+                        line_height: look.lh,
+                        valign: ui.text_valign(),
+                        ..Default::default()
+                    };
+                    b.job.append(text, lead, format);
+                    b.chars += text.chars().count();
+                    if let Some(k) = style.spoiler {
+                        b.spoilers.push(FlowSpoiler { spoiler: k, start, end: b.chars, hidden: true });
+                    }
+                    return;
+                }
+                let mut format = egui::TextFormat {
+                    font_id: FontId::new(look.size, crate::style::markup_family(style.bold, style.italic)),
+                    color: t.text_link,
+                    line_height: look.lh,
+                    valign: ui.text_valign(),
+                    ..Default::default()
+                };
+                if style.underline || super::UNDERLINE_LINKS.load(std::sync::atomic::Ordering::Relaxed) {
+                    format.underline = Stroke::new(1.0_f32, t.text_link);
+                }
+                b.job.append(text, lead, format);
+                b.chars += text.chars().count();
+                b.links.push(FlowLink { start, end: b.chars, text: text.clone(), url: url.clone() });
+                if let Some(k) = style.spoiler {
+                    b.spoilers.push(FlowSpoiler { spoiler: k, start, end: b.chars, hidden: false });
+                }
+            }
+            Inline::Unicode { seq, style } => {
+                let lead = std::mem::take(&mut b.pending_pad);
+                let start = b.chars;
+                let hidden = style.spoiler.is_some_and(|k| !self.spoiler_shown((m.id, k)));
+                let format = egui::TextFormat {
+                    font_id: FontId::proportional(look.size),
+                    color: Color32::TRANSPARENT,
+                    line_height: emoji_line_height,
+                    picture: look.emoji_size,
+                    valign: ui.text_valign(),
+                    ..Default::default()
+                };
+                b.job.append(seq, lead, format);
+                b.chars += seq.chars().count();
+                if let Some(k) = style.spoiler {
+                    b.spoilers.push(FlowSpoiler { spoiler: k, start, end: b.chars, hidden });
+                }
+                if !hidden {
+                    b.emojis.push(FlowEmoji {
+                        start,
+                        url: twemoji_url(seq),
+                        kind: FlowEmojiKind::Unicode(seq.clone()),
+                        fake: false,
+                    });
+                }
+            }
+            Inline::Emoji { name, id: emoji, animated } => {
+                let url = super::emoji_img(*emoji, *animated, 96);
+                let fake = self.fake_nitro_text.borrow().as_ref().is_some_and(|f| f.faked.contains(emoji));
+                let shown = format!(":{name}:");
+                let start = b.chars;
+                let lead = std::mem::take(&mut b.pending_pad);
+                let format = egui::TextFormat {
+                    font_id: FontId::proportional(look.size),
+                    color: Color32::TRANSPARENT,
+                    line_height: emoji_line_height,
+                    picture: look.emoji_size,
+                    valign: ui.text_valign(),
+                    ..Default::default()
+                };
+                b.job.append(&shown, lead, format);
+                b.chars += shown.chars().count();
+                b.emojis.push(FlowEmoji {
+                    start,
+                    url,
+                    kind: FlowEmojiKind::Custom { name: name.clone(), id: *emoji, animated: *animated },
+                    fake,
+                });
+            }
+            Inline::User(user_id) => {
+                let text = format!("@{}", self.user_name(m, *user_id));
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, &text, natural + 4.0, FlowChipKind::User(*user_id));
+            }
+            Inline::Channel(channel) => {
+                let name = self.store.channel_name(*channel);
+                let font = crate::style::medium(look.size);
+                let text_w = super::paint_text_emoji(ui, &ui.painter().with_clip_rect(Rect::NOTHING), Pos2::ZERO, &name, font.clone(), Color32::WHITE).width();
+                let icon_w = look.size + 2.0;
+                let width = icon_w + text_w + 4.0;
+                // (Copied as "#name", as before; the chip's width is from its name.)
+                flow_push_chip(b, ui, look, &format!("#{name}"), width, FlowChipKind::Channel(*channel));
+            }
+            Inline::Role(role) => {
+                let guild = self.guild_of(m);
+                let name = self.store.role_name(guild, *role).unwrap_or_else(|| "deleted-role".into());
+                let text = format!("@{name}");
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, &text, natural + 4.0, FlowChipKind::Role(*role));
+            }
+            Inline::Game(game) => {
+                let (name, _) = self.game_named(m, *game);
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(name.clone(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, &name, look.size + 7.0 + natural, FlowChipKind::Game(*game));
+            }
+            Inline::Everyone(word) => {
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(word.to_string(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, word, natural + 4.0, FlowChipKind::Everyone(word));
+            }
+            Inline::Command(name) => {
+                let text = format!("/{name}");
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, &text, natural + 4.0, FlowChipKind::Command(name.clone()));
+            }
+            Inline::Nav(label) => {
+                let text = crate::i18n::tr(label).to_string();
+                let font = crate::style::medium(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x);
+                flow_push_chip(b, ui, look, &text, natural + 4.0, FlowChipKind::Nav(label));
+            }
+            Inline::Timestamp { unix, style } => {
+                let text = format_unix(*unix, *style).to_string();
+                let font = FontId::proportional(look.size);
+                let natural = ui.fonts(|f| f.layout_no_wrap(text.clone(), font, look.color).size().x);
+                let lead = std::mem::take(&mut b.pending_pad);
+                let start = b.chars;
+                let format = egui::TextFormat {
+                    font_id: FontId::proportional(look.size),
+                    color: Color32::TRANSPARENT,
+                    line_height: look.lh,
+                    picture: natural + 4.0,
+                    picture_bidi: picture_bidi(&text),
+                    valign: ui.text_valign(),
+                    ..Default::default()
+                };
+                b.job.append(&text, lead, format);
+                b.chars += text.chars().count();
+                b.timestamps.push(FlowTimestamp { start, end: b.chars, unix: *unix, style: *style });
+            }
+            Inline::ChannelLink { guild, channel, message, url } => match self.link_pieces(m, *guild, *channel, *message) {
+                Some(pieces) => {
+                    let font = crate::style::medium(look.size);
+                    let italic = FontId::new(look.size, crate::style::markup_family(false, true));
+                    let measure = |s: &str, f: &FontId| super::paint_text_emoji(ui, &ui.painter().with_clip_rect(Rect::NOTHING), Pos2::ZERO, s, f.clone(), Color32::WHITE).width();
+                    let icon_w = look.size + 2.0;
+                    let widths: Vec<f32> = pieces
+                        .iter()
+                        .map(|p| match p {
+                            LinkPiece::Server(_, name) => icon_w + measure(name, &font),
+                            LinkPiece::Channel(_, name, it) => icon_w + measure(name, if *it { &italic } else { &font }),
+                            LinkPiece::Message => look.size,
+                        })
+                        .collect();
+                    let sep = look.size * 0.9;
+                    let width = widths.iter().sum::<f32>() + sep * pieces.len().saturating_sub(1) as f32 + 4.0;
+                    let lead = std::mem::take(&mut b.pending_pad);
+                    let start = b.chars;
+                    let picture_bidi = picture_bidi_class(channel_link_direction(Some(&pieces), url));
+                    let format = egui::TextFormat {
+                        font_id: FontId::proportional(look.size),
+                        color: Color32::TRANSPARENT,
+                        line_height: look.lh,
+                        picture: width,
+                        picture_bidi,
+                        valign: ui.text_valign(),
+                        ..Default::default()
+                    };
+                    b.job.append(url, lead, format);
+                    b.chars += url.chars().count();
+                    b.chips.push(FlowChip {
+                        start,
+                        end: b.chars,
+                        kind: FlowChipKind::ChannelLink { guild: *guild, channel: *channel, message: *message, url: url.clone() },
+                        width,
+                    });
+                }
+                None => {
+                    let lead = std::mem::take(&mut b.pending_pad);
+                    let start = b.chars;
+                    let format = egui::TextFormat {
+                        font_id: FontId::proportional(look.size),
+                        color: t.text_link,
+                        line_height: look.lh,
+                        valign: ui.text_valign(),
+                        ..Default::default()
+                    };
+                    b.job.append(url, lead, format);
+                    b.chars += url.chars().count();
+                    b.links.push(FlowLink { start, end: b.chars, text: url.clone(), url: url.clone() });
+                }
+            },
+            Inline::Covered(k, inner) => {
+                if !self.spoiler_shown((m.id, *k)) {
+                    let width = self.inline_width(ui, m, inner, look.size, look.emoji_size, look.heading);
+                    let lead = std::mem::take(&mut b.pending_pad);
+                    let start = b.chars;
+                    let picture_bidi = picture_bidi_class(self.inline_strong_direction(m, inner));
+                    let format = egui::TextFormat {
+                        font_id: FontId::proportional(look.size),
+                        color: Color32::TRANSPARENT,
+                        line_height: emoji_line_height,
+                        picture: width,
+                        picture_bidi,
+                        valign: ui.text_valign(),
+                        ..Default::default()
+                    };
+                    // (U+FFFC: not whitespace, so rule L1 leaves it at its run's level.)
+                    b.job.append("\u{FFFC}", lead, format);
+                    b.chars += 1;
+                    b.spoilers.push(FlowSpoiler { spoiler: *k, start, end: b.chars, hidden: true });
+                } else {
+                    let start = b.chars;
+                    self.push_flow_inline(ui, b, t, m, look, inner);
+                    let end = b.chars;
+                    if end > start {
+                        b.spoilers.push(FlowSpoiler { spoiler: *k, start, end, hidden: false });
+                    }
+                }
+            }
         }
     }
 
@@ -7808,6 +8817,7 @@ impl RustCord {
                     // (The bottom panel is as tall as the box was, so the box asks
                     // for its room, or it would never grow; top down, or the row
                     // would centre the text in all of it.)
+                    let draft_align = text_halign(composer_direction(&draft, &self.compose.picked));
                     let scrolled = ui.vertical(|ui| crate::ui::scroll::vertical().id_salt(("composer_scroll", ch.0)).max_height(cap).min_scrolled_height(cap).auto_shrink([true, true]).show(ui, |ui| {
                         TextEdit::multiline(&mut draft)
                             .id(id)
@@ -7818,6 +8828,7 @@ impl RustCord {
                             .text_color(t.text_normal)
                             .margin(vec2(4.0, 17.0))
                             .layouter(&mut layouter)
+                            .horizontal_align(draft_align)
                             .lock_focus(true)
                             .show(ui)
                     })).inner;
