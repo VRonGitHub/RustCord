@@ -15,11 +15,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+mod gradient;
 mod palette;
 mod rules;
 mod surfaces;
 mod wallpaper;
 
+pub use gradient::Gradient;
 use rules::{declarations, declarations_flagged, each_rule, Rule};
 
 pub type Rgba = [u8; 4];
@@ -61,6 +63,9 @@ pub const SLOTS: &[(&str, &str, &[&str])] = &[
     ("danger", "Danger", &["--status-danger", "--text-danger", "--red-400", "--danger-color"]),
 ];
 
+/// The slots RustCord can paint as a gradient: its panels.
+const PANELS: [&str; 5] = ["bg_tertiary", "bg_secondary", "bg_primary", "bg_secondary_alt", "input_bg"];
+
 #[derive(Clone, Debug, Default)]
 pub struct Palette(pub BTreeMap<&'static str, Rgba>);
 
@@ -81,6 +86,9 @@ pub struct Mapped {
 #[derive(Clone, Debug, Default)]
 pub struct Translation {
     pub palette: Palette,
+    /// The panels (by slot) the theme paints with a gradient. The palette has
+    /// its average colour.
+    pub gradients: BTreeMap<&'static str, Gradient>,
     pub mapped: Vec<Mapped>,
     pub variables_found: usize,
     pub warnings: Vec<String>,
@@ -220,17 +228,27 @@ pub fn translate_for(css: &str, base: &str) -> Translation {
     let mut t = Translation { variables_found, fonts: collect_fonts(&rules, &vars), wallpaper: wallpaper::named(&vars), ..Default::default() };
 
     for (slot, label, candidates) in SLOTS {
+        let (mut plain, mut gradient) = (None, None);
         for var in *candidates {
             let Some(raw) = vars.get(*var) else { continue };
             let resolved = resolve(raw, &vars, 0);
-            match parse_color(&resolved) {
-                Some(color) => {
-                    t.palette.0.insert(slot, color);
-                    t.mapped.push(Mapped { slot, label, variable: var.to_string(), color });
-                    break;
-                }
+            if let Some(color) = parse_color(&resolved) {
+                plain = Some((var, color.into()));
+                break;
+            }
+            match gradient::read(&resolved) {
+                Some(paint) => gradient = gradient.or(Some((var, paint))),
                 None => t.warnings.push(format!("{var}: couldn't read \"{}\" as a color", raw.trim())),
             }
+        }
+        // (Discord reads the newer variables as plain colours: where a theme
+        // sets one of them too, that is what shows.)
+        if let Some((var, gradient::Paint { color, gradient })) = plain.or(gradient) {
+            t.palette.0.insert(slot, color);
+            if let Some(gradient) = gradient.filter(|_| PANELS.contains(slot)) {
+                t.gradients.insert(slot, gradient);
+            }
+            t.mapped.push(Mapped { slot, label, variable: var.to_string(), color });
         }
     }
     surfaces::translate(&rules, class, &vars, &mut t);

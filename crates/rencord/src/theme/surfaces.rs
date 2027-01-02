@@ -9,12 +9,14 @@
 //! before it must be the page itself (`html`, `body`, `.theme-dark`,
 //! `.mouse-mode` …): `.sidebar_pog62O` and `.theme-dark .sidebar_pog62O`
 //! colour the channel list, `.container_xTP3zy .chat_z_gUBg` (the chat of
-//! one particular page) doesn't. Later rules win, `!important` ones over the
+//! one particular page) doesn't. (`.chat_z_gUBg .content_z_gUBg`, all of the
+//! chat under its header, counts as the chat's.) Later rules win, `!important` ones over the
 //! rest, as in a browser (specificity aside).
 
+use super::gradient::{self, Paint};
 use super::rules::split_top;
 use super::wallpaper::picture_url;
-use super::{declarations, declarations_flagged, each_rule, matching_paren, parse_color, resolve, Backdrop, Mapped, Rgba, Rule, Translation, SLOTS};
+use super::{declarations, declarations_flagged, each_rule, matching_paren, parse_color, resolve, Backdrop, Mapped, Rgba, Rule, Translation, PANELS, SLOTS};
 use std::collections::{HashMap, HashSet};
 
 const CLEAR: Rgba = [0, 0, 0, 0];
@@ -64,6 +66,10 @@ impl Class {
 /// A message, at rest or under the pointer.
 const MESSAGE: &[&[Class]] = &[&[beside("message", &["messageListItem", "groupStart", "cozyMessage"]), class("cozyMessage"), beside("wrapper", &["cozy", "compact"])]];
 
+/// The chat's `content`, a name many of Discord's elements have: it counts
+/// only inside the chat (see [`chat_content`]).
+const CHAT_CONTENT: &[Class] = &[];
+
 /// RustCord's surfaces (palette slots), the elements Discord draws each one
 /// with, outermost first (the chat's content lies on the chat), and whether
 /// it's their colour under the pointer (`:hover`).
@@ -71,7 +77,7 @@ const SURFACES: &[(&str, &[&[Class]], bool)] = &[
     ("bg_tertiary", &[&[class("guilds"), beside("wrapper", &["guilds", "unreadMentionsIndicatorTop", "unreadMentionsIndicatorBottom"])]], false),
     // (Settings has a `sidebar` of its own, and other pages a `chat`.)
     ("bg_secondary", &[&[preferring("sidebar", &["sidebarList", "panels", "activityPanel"])]], false),
-    ("bg_primary", &[&[preferring("chat", &["chatContent", "channelBottomBarArea", "threadSidebarOpen"])], &[class("chatContent")]], false),
+    ("bg_primary", &[&[preferring("chat", &["chatContent", "channelBottomBarArea", "threadSidebarOpen"])], CHAT_CONTENT, &[class("chatContent")]], false),
     ("bg_secondary_alt", &[&[class("panels")]], false),
     ("input_bg", &[&[class("channelTextArea")]], false),
     ("bg_floating", &[&[class("menu"), Class { base: "user-profile-popout", companions: &[], preferred: false, hashed: false }]], false),
@@ -153,7 +159,7 @@ pub(super) fn translate(css: &[Rule], theme: &str, vars: &HashMap<String, String
     let modules = modules(css);
     let mut roots: Vec<Root> = Vec::new();
     // Each surface's layers: their own colour and their `::before`'s.
-    let mut surfaces: Vec<Vec<[Option<Decided<Rgba>>; 2]>> = SURFACES.iter().map(|(_, layers, _)| layers.iter().map(|_| [None, None]).collect()).collect();
+    let mut surfaces: Vec<Vec<[Option<Decided<Paint>>; 2]>> = SURFACES.iter().map(|(_, layers, _)| layers.iter().map(|_| [None, None]).collect()).collect();
     let mut filters: Vec<(&str, Option<Decided<Backdrop>>)> = Vec::new();
     let warnings = &mut t.warnings;
     each_rule(css, |selector, body| {
@@ -212,8 +218,15 @@ pub(super) fn translate(css: &[Rule], theme: &str, vars: &HashMap<String, String
                             }
                         }
                         Target::Surface(i, layer, before) => {
+                            let slot = &mut surfaces[i][layer][usize::from(before)];
                             if let Some(Some(c)) = paint {
-                                decide(&mut surfaces[i][layer][usize::from(before)], c, important, alt);
+                                decide(slot, if picture { with_gradients(&resolved, c) } else { c.into() }, important, alt);
+                            } else if prop == "background-image" {
+                                let under = slot.as_ref().map_or(CLEAR, |d| d.value.color);
+                                let paint = with_gradients(&resolved, under);
+                                if paint.color != under {
+                                    decide(slot, paint, important, alt);
+                                }
                             }
                         }
                         Target::Backdrop(token) if prop == "backdrop-filter" => {
@@ -271,31 +284,31 @@ pub(super) fn translate(css: &[Rule], theme: &str, vars: &HashMap<String, String
     for (i, (slot, _, _)) in SURFACES.iter().enumerate() {
         // Each layer's colour, laid over the one before. A clear element
         // shows its `::before` (Translucence's menus are clear under one).
-        let mut own: Option<(Rgba, String)> = None;
+        let mut own: Option<(Paint, String)> = None;
         for [layer, before] in &surfaces[i] {
             let layer = match (layer, before) {
-                (Some(l), Some(b)) if l.value[3] == 0 => Some(b),
+                (Some(l), Some(b)) if l.value.color[3] == 0 => Some(b),
                 (None, b) => b.as_ref(),
                 (l, _) => l.as_ref(),
             };
             if let Some(d) = layer {
-                let under = own.map_or(CLEAR, |(c, _)| c);
-                own = Some((over(under, d.value), d.selector.clone()));
+                let under = own.map_or(CLEAR.into(), |(p, _)| p);
+                own = Some((d.value.over(&under), d.selector.clone()));
             }
         }
-        let (color, from) = match own {
+        let (paint, from) = match own {
             // Over the wallpaper a surface the theme leaves alone is clear:
             // in Discord the picture only shows where the theme clears
             // Discord's own colours.
             own if t.see_through && ON_PAGE.contains(slot) => {
-                let (c, from) = own.map_or((CLEAR, None), |(c, from)| (c, Some(from)));
-                (over(veil.0, c), from.or_else(|| veil.1.clone()))
+                let (p, from) = own.map_or((CLEAR.into(), None), |(p, from)| (p, Some(from)));
+                (p.over(&veil.0.into()), from.or_else(|| veil.1.clone()))
             }
-            own if t.see_through && *slot == "bg_secondary_alt" => own.map_or((CLEAR, None), |(c, from)| (c, Some(from))),
-            Some((c, from)) => (c, Some(from)),
+            own if t.see_through && *slot == "bg_secondary_alt" => own.map_or((CLEAR.into(), None), |(p, from)| (p, Some(from))),
+            Some((p, from)) => (p, Some(from)),
             None => continue,
         };
-        set(t, slot, color, from);
+        set(t, slot, paint, from);
     }
     // Panels that cover the picture whole: in Discord it shows in the gaps
     // midnight and its like leave between them, which RustCord's layout
@@ -322,11 +335,16 @@ fn is_small(body: &str) -> bool {
     })
 }
 
-/// Put `color` in `slot`, set by the rule `from` (None: by nothing in
+/// Put `paint` in `slot`, set by the rule `from` (None: by nothing in
 /// particular, so it isn't listed as translated).
-fn set(t: &mut Translation, slot: &str, color: Rgba, from: Option<String>) {
+fn set(t: &mut Translation, slot: &str, paint: Paint, from: Option<String>) {
     let Some((slot, label, _)) = SLOTS.iter().find(|(s, _, _)| *s == slot) else { return };
+    let Paint { color, gradient } = paint;
     t.palette.0.insert(slot, color);
+    match gradient.filter(|_| PANELS.contains(slot)) {
+        Some(gradient) => t.gradients.insert(slot, gradient),
+        None => t.gradients.remove(slot),
+    };
     let at = t.mapped.iter().position(|m| m.slot == *slot);
     match (from, at) {
         (Some(variable), Some(at)) => t.mapped[at] = Mapped { slot, label, variable, color },
@@ -339,7 +357,7 @@ fn set(t: &mut Translation, slot: &str, color: Rgba, from: Option<String>) {
 }
 
 /// `top` laid over `under` (straight alpha, as CSS writes colours).
-fn over(under: Rgba, top: Rgba) -> Rgba {
+pub(super) fn over(under: Rgba, top: Rgba) -> Rgba {
     let (ta, ua) = (top[3] as f32 / 255.0, under[3] as f32 / 255.0);
     let a = ta + ua * (1.0 - ta);
     if a <= 0.0 {
@@ -369,6 +387,10 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
     }
     let Some(parts) = compounds(selector) else { return out };
     let Some((last, outer)) = parts.split_last() else { return out };
+    if let Some(target) = chat_content(last, outer, modules) {
+        out.push(target);
+        return out;
+    }
     if !outer.iter().all(|p| is_page(&compound(p))) {
         return out;
     }
@@ -389,6 +411,22 @@ fn targets<'a>(selector: &'a str, theme: &str, modules: &Modules) -> Vec<Target<
         }
     }
     out
+}
+
+/// The chat's `content` inside the chat itself, both of one CSS module:
+/// everything under the chat's header.
+fn chat_content(last: &str, outer: &[&str], modules: &Modules) -> Option<Target<'static>> {
+    let (chat, page) = outer.split_last()?;
+    let (content, chat) = (compound(last), compound(chat));
+    let ([token], [parent]) = (content.classes.as_slice(), chat.classes.as_slice()) else { return None };
+    let plain = |c: &Compound| c.name.is_none() && c.id.is_none() && !c.hover && !c.after && !c.other;
+    let ((base, hash), (_, parent_hash)) = (split_hash(token), split_hash(parent));
+    if base != "content" || hash.is_none() || hash != parent_hash || !plain(&content) || !plain(&chat) || chat.before || !page.iter().all(|p| is_page(&compound(p))) {
+        return None;
+    }
+    let (i, (_, layers, _)) = SURFACES.iter().enumerate().find(|(_, (slot, _, _))| *slot == "bg_primary")?;
+    let layer = layers.iter().position(|l| l.is_empty())?;
+    layers[0].iter().any(|k| k.is(parent, modules)).then_some(Target::Surface(i, layer, content.before))
 }
 
 /// Whether a selector is for the base theme whose class is `class`: the
@@ -674,6 +712,28 @@ fn shorthand_color(value: &str) -> Option<Rgba> {
     Some(CLEAR)
 }
 
+/// A `background`'s or `background-image`'s gradients laid over `colour`.
+/// Only those that fill the element: one with a size or a place of its own
+/// decorates a part of it. With a picture among them it is `colour`.
+fn with_gradients(value: &str, colour: Rgba) -> Paint {
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("url(") || lower.contains("image-set(") {
+        return colour.into();
+    }
+    split_top(value, |c| c == ',').into_iter().rev().fold(colour.into(), |under: Paint, layer| {
+        let mut rest = split_top(layer, char::is_whitespace);
+        rest.retain(|t| !t.is_empty());
+        match rest.iter().position(|t| t.to_ascii_lowercase().contains("gradient(")) {
+            Some(at) => {
+                let fill = gradient::read(rest.remove(at));
+                let whole = rest.iter().all(|t| t.eq_ignore_ascii_case("fixed") || t.eq_ignore_ascii_case("no-repeat") || parse_color(t).is_some());
+                fill.filter(|_| whole).map_or(under.clone(), |fill| fill.over(&under))
+            }
+            None => under,
+        }
+    })
+}
+
 /// A `filter`'s or `backdrop-filter`'s blur, saturation and brightness
 /// (anything else in it is left out; `none` is none of them).
 fn backdrop(value: &str) -> Backdrop {
@@ -726,7 +786,7 @@ mod tests {
         let t = |s: &'static str| targets(s, "theme-darker", &modules);
         assert_eq!(t(".sidebar_pog62O"), [Target::Surface(1, 0, false), Target::Backdrop("sidebar_pog62O")]);
         assert_eq!(t(".theme-dark .visual-refresh .sidebar_pog62O:not(.x_abc123)").len(), 2);
-        assert_eq!(t(".chatContent_z_gUBg"), [Target::Surface(2, 1, false)]);
+        assert_eq!(t(".chatContent_z_gUBg"), [Target::Surface(2, 2, false)]);
         assert_eq!(t(".menu_M3qk4j::before"), [Target::Surface(5, 0, true)]);
         assert_eq!(t(".mouse-mode.full-motion .wrapper_2i8Bfm:hover"), [Target::Surface(7, 0, false)]);
         assert_eq!(t(".wrapper_2i8Bfm"), [Target::Surface(6, 0, false)]);

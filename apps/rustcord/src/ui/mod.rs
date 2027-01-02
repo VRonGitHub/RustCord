@@ -1422,10 +1422,111 @@ pub fn paint_wallpaper(ctx: &egui::Context, picture: &egui::TextureHandle) {
 
 /// [`paint_theme_surface`]'s shapes (for a slot reserved under a frame).
 pub fn theme_surface_shapes(ctx: &egui::Context, rect: Rect, rounding: f32, surface: Surface, t: &crate::style::Theme) -> Option<Vec<egui::Shape>> {
-    if t.gradient.is_none() && t.glass {
-        return Some(vec![egui::Shape::rect_filled(rect, rounding, glass_color(t, surface))]);
+    if t.gradient.is_none() && (t.glass || t.fades.is_some()) {
+        let plain = plain_surface(t, surface);
+        let shape = match fade_of(t, surface) {
+            Some(g) => fade_shape_over(ctx, rect, fade_area(ctx, surface, rect), rounding, surface, g, plain.a()),
+            None => egui::Shape::rect_filled(rect, rounding, plain),
+        };
+        return Some(vec![shape]);
     }
     theme_overlay_shapes(ctx, rect, rounding, overlay_color(t, surface), t)
+}
+
+/// A surface's plain colour outside a client theme.
+fn plain_surface(t: &crate::style::Theme, s: Surface) -> Color32 {
+    if t.glass {
+        return glass_color(t, s);
+    }
+    match s {
+        Surface::Frame => t.bg_tertiary,
+        Surface::Sidebar => t.bg_secondary,
+        Surface::Chat => t.bg_primary,
+        Surface::Panel => t.bg_secondary_alt,
+        Surface::Input => t.input_bg,
+    }
+}
+
+/// The gradient a CSS theme paints `s` with, if it does.
+fn fade_of(t: &crate::style::Theme, s: Surface) -> Option<&crate::style::Gradient> {
+    let fades = t.fades.as_deref()?;
+    match s {
+        Surface::Frame => &fades.frame,
+        Surface::Sidebar => &fades.sidebar,
+        Surface::Chat => &fades.chat,
+        Surface::Panel => &fades.panel,
+        Surface::Input => &fades.input,
+    }
+    .as_ref()
+}
+
+/// The panel a CSS theme's gradient runs across where `rect` is painted:
+/// the one painted earlier in this pass that `rect` is a part of (the bar
+/// over a server's banner, a thread beside its channel), else `rect`.
+fn fade_area(ctx: &egui::Context, surface: Surface, rect: Rect) -> Rect {
+    // (Both before the data: asking the context inside would lock it twice.)
+    let (now, id) = (ctx.cumulative_pass_nr(), fade_areas_id(ctx, surface));
+    ctx.data_mut(|d| {
+        let areas: &mut Vec<(u64, Rect)> = d.get_temp_mut_or_default(id);
+        // (Last pass's stay, for what is asked before this pass paints it.)
+        areas.retain(|(pass, _)| pass + 1 >= now);
+        match areas.iter().find(|(pass, area)| *pass == now && area.expand(0.5).contains_rect(rect)) {
+            Some((_, area)) => *area,
+            None => {
+                areas.push((now, rect));
+                rect
+            }
+        }
+    })
+}
+
+fn fade_areas_id(ctx: &egui::Context, surface: Surface) -> egui::Id {
+    egui::Id::new(("theme_fade_areas", ctx.viewport_id(), surface as u8))
+}
+
+/// `g`, which runs across `area`, under `rect`. The gradient is a strip of
+/// its colours laid along its line, so any shape shows it exactly.
+fn fade_shape_over(ctx: &egui::Context, rect: Rect, area: Rect, rounding: f32, surface: Surface, g: &crate::style::Gradient, alpha: u8) -> egui::Shape {
+    let (dir, len) = g.axis(area);
+    let half_texel = 0.5 / FADE_TEXELS as f32;
+    let tint = Color32::WHITE.gamma_multiply(f32::from(alpha) / 255.0);
+    let vertex = |p: egui::Pos2| {
+        let along = 0.5 + (p - area.center()).dot(dir) / len;
+        egui::epaint::Vertex::new(p, pos2(egui::lerp(half_texel..=1.0 - half_texel, along), 0.5), tint)
+    };
+    let mut mesh = egui::Mesh::with_texture(fade_texture(ctx, surface, g));
+    if rounding <= 0.0 {
+        mesh.vertices.extend([rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].map(vertex));
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+    } else {
+        let mut outline = Vec::new();
+        egui::epaint::tessellator::path::rounded_rectangle(&mut outline, rect, egui::Rounding::same(rounding));
+        mesh.vertices.push(vertex(rect.center()));
+        mesh.vertices.extend(outline.iter().copied().map(vertex));
+        let n = outline.len() as u32;
+        for i in 0..n {
+            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+        }
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// How long a CSS theme's gradient is drawn, in pixels.
+const FADE_TEXELS: usize = 512;
+
+/// `surface`'s gradient as a strip one pixel high, made again only when the
+/// theme's gradient changes.
+fn fade_texture(ctx: &egui::Context, surface: Surface, g: &crate::style::Gradient) -> egui::TextureId {
+    let id = egui::Id::new(("theme_fade_texture", surface as u8));
+    if let Some((_, tex)) = ctx.data(|d| d.get_temp::<(crate::style::Gradient, egui::TextureHandle)>(id)).filter(|(of, _)| of == g) {
+        return tex.id();
+    }
+    let pixels = (0..FADE_TEXELS).map(|x| g.color_along(x as f32 / (FADE_TEXELS - 1) as f32)).collect();
+    let tex = ctx.load_texture("theme-fade", egui::ColorImage { size: [FADE_TEXELS, 1], pixels }, egui::TextureOptions::LINEAR);
+    let shown = tex.id();
+    ctx.data_mut(|d| d.insert_temp(id, (g.clone(), tex)));
+    shown
 }
 
 /// A surface over the see-through window: its colour, letting part of the
@@ -1466,10 +1567,11 @@ fn box_bar(t: &crate::style::Theme, plain: Color32) -> Color32 {
 }
 
 /// The member list's / DM profile's background: the chat's surface again,
-/// except over the see-through window, where the chat's own already lies
-/// under it (a second coat would make this part nearly solid).
+/// except over the see-through window and under a CSS theme's gradients,
+/// where the chat's own already lies under it (a second coat would make this
+/// part nearly solid, or start the gradient again).
 fn side_surface(ctx: &egui::Context, ui: &Ui, t: &crate::style::Theme) {
-    if !t.glass {
+    if !t.glass && t.fades.is_none() {
         paint_theme_surface(ctx, ui.painter(), ui.max_rect(), 0.0, surface::CHAT, t);
     }
 }
@@ -2586,6 +2688,11 @@ pub fn nameplate_shapes(ui: &Ui, rect: Rect, rounding: f32, user: &discord::mode
 /// own surface where the dot sits (Discord cuts the ring out of the avatar).
 pub fn theme_surface_color(ctx: &egui::Context, at: egui::Pos2, surface: Surface, t: &crate::style::Theme, plain: Color32) -> Color32 {
     let Some(g) = t.gradient.as_ref().filter(|g| !g.stops.is_empty()) else {
+        if let Some(g) = fade_of(t, surface).filter(|_| !t.glass) {
+            let id = fade_areas_id(ctx, surface);
+            let areas: Vec<(u64, Rect)> = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
+            return areas.iter().rev().find(|(_, area)| area.contains(at)).map_or(plain, |(_, area)| g.color_at(at, *area));
+        }
         // (Over the see-through window what is behind isn't known: the
         // surface's own translucent colour.)
         return if t.glass { glass_color(t, surface) } else { plain };
@@ -3553,6 +3660,66 @@ mod acronym_tests {
         assert_eq!(acronym("my-cool_server"), "m-c");
         assert_eq!(acronym("A B C D E F G"), "ABCDEFG");
         assert_eq!(acronym("   "), "?");
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+    use crate::style::{Gradient, Theme};
+
+    fn faded() -> Theme {
+        let palette = rencord::theme::translate(":root { --background-primary: linear-gradient(180deg, #000000, #ffffff); --background-secondary: #102030 }");
+        Theme::from_palette("dark", &palette.palette).with_fades("dark", &palette.gradients)
+    }
+
+    /// Draws `paint` in a window of its own.
+    fn draw(paint: impl Fn(&egui::Context)) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 300.0))), ..Default::default() };
+        let _ = egui::Context::default().run(input, |ctx| paint(ctx));
+    }
+
+    #[test]
+    fn a_css_themes_gradient_runs_across_its_panel() {
+        let t = faded();
+        let (chat, header) = (Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 200.0)), Rect::from_min_max(pos2(100.0, 100.0), pos2(300.0, 120.0)));
+        let ends = |shapes: Option<Vec<egui::Shape>>| match shapes.as_deref() {
+            Some([egui::Shape::Mesh(m)]) => m.vertices.iter().map(|v| v.uv.x).fold((f32::MAX, f32::MIN), |(a, b), x| (a.min(x), b.max(x))),
+            other => panic!("{other:?}"),
+        };
+        draw(|ctx| {
+            let (top, bottom) = ends(theme_surface_shapes(ctx, chat, 0.0, surface::CHAT, &t));
+            assert!(top < 0.01 && bottom > 0.99, "{top} {bottom}");
+            // A part of it, painted again, shows the same part of the gradient.
+            let (top, bottom) = ends(theme_surface_shapes(ctx, header, 8.0, surface::CHAT, &t));
+            assert!(top < 0.01 && (bottom - 0.2).abs() < 0.01, "{top} {bottom}");
+            let ring = theme_surface_color(ctx, pos2(200.0, 150.0), surface::CHAT, &t, Color32::RED);
+            assert!((126..=129).contains(&ring.r()), "{ring:?}");
+            // The panels beside it are plain, and painted all the same: nothing else fills them.
+            match theme_surface_shapes(ctx, header, 0.0, surface::SIDEBAR, &t).as_deref() {
+                Some([egui::Shape::Rect(r)]) => assert_eq!(r.fill, Color32::from_rgb(0x10, 0x20, 0x30)),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(theme_surface_color(ctx, pos2(200.0, 110.0), surface::SIDEBAR, &t, Color32::RED), Color32::RED);
+            assert_eq!(t.page(t.bg_primary), Color32::TRANSPARENT);
+        });
+    }
+
+    #[test]
+    fn a_theme_without_gradients_is_painted_as_before() {
+        let palette = rencord::theme::translate(":root { --background-primary: #102030 }");
+        let t = Theme::from_palette("dark", &palette.palette).with_fades("dark", &palette.gradients);
+        assert_eq!((t.fades.is_none(), t.page(t.bg_primary)), (true, t.bg_primary));
+        draw(|ctx| assert!(theme_surface_shapes(ctx, ctx.screen_rect(), 0.0, surface::CHAT, &t).is_none()));
+    }
+
+    #[test]
+    fn a_colour_of_your_own_replaces_the_gradient() {
+        let mut t = faded();
+        let chat = |t: &Theme| t.fades.as_ref().and_then(|f| f.chat.clone());
+        assert_eq!(chat(&t), Some(Gradient { angle: 180.0, stops: vec![(Color32::BLACK, 0.0), (Color32::WHITE, 1.0)] }));
+        theme_builder::paint_over(&mut t, &[("chat".to_string(), [1, 2, 3])].into());
+        assert_eq!((chat(&t), t.bg_primary), (None, Color32::from_rgb(1, 2, 3)));
     }
 }
 
