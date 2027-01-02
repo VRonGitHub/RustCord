@@ -8796,6 +8796,15 @@ impl RustCord {
             .map(|(_, _, emoji)| emoji);
         let can_thread = self.can_create_thread(&m);
         let plugin_actions = self.rencord.message_actions(&m);
+        // What was selected in it when the menu opened: pressing a row lets go of it.
+        let selected_id = egui::Id::new("message_menu_selected");
+        let selected = ctx
+            .data(|d| d.get_temp::<(u64, Option<String>)>(selected_id))
+            .filter(|(opened, _)| *opened == cm.opened_frame)
+            .map_or_else(|| super::selection::selected_in(ctx, cm.msg.0), |(_, text)| text);
+        ctx.data_mut(|d| d.insert_temp(selected_id, (cm.opened_frame, selected.clone())));
+        use rencord::plugins::replace_google_search as search;
+        let engine = self.rencord.enabled(search::ID).map_or(&search::GOOGLE, |e| search::engine(&e.settings.text(search::ENGINE)));
         let speaking = self.is_speaking_message(cm.msg);
         let quick = self.quick_reactions(cm.channel, QuickPlace::Menu);
         // Bookmarks and reminders, as Discord web offers them: not in a
@@ -8832,6 +8841,7 @@ impl RustCord {
             Forward,
             CreateThread,
             CopyText,
+            Search,
             CopyPicked,
             DeletePicked,
             Reactions,
@@ -8918,6 +8928,9 @@ impl RustCord {
                         }
                     } else if m.text_to_copy().is_some() && menu_row(ui, &t, icon::COPY, "Copy Text", false, false).clicked() {
                         choice = Some(Choice::CopyText);
+                    }
+                    if selected.is_some() && menu_row(ui, &t, icon::SEARCH, &crate::i18n::trf("Search with {engine}", &[("engine", &engine.name)]), false, false).clicked() {
+                        choice = Some(Choice::Search);
                     }
                     if !m.reactions.is_empty() && menu_row(ui, &t, icon::EMOJI, "View Reactions", false, false).clicked() {
                         choice = Some(Choice::Reactions);
@@ -9164,6 +9177,13 @@ impl RustCord {
                 Choice::Forward => self.start_forward(c, id),
                 Choice::CreateThread => self.start_thread_from(&m, "Message"),
                 Choice::CopyText => ctx.copy_text(m.text_to_copy().unwrap_or_default()),
+                Choice::Search => {
+                    if let Some(text) = &selected {
+                        let url = engine.search(text);
+                        // Your own search, not a link somebody sent: no "Leaving RustCord".
+                        self.follow_link(&url, false);
+                    }
+                }
                 Choice::CopyPicked => self.copy_picked(c),
                 Choice::DeletePicked => self.ask_delete_picked(c, id),
                 Choice::Reactions => self.open_reactions(c, id, clicked_emoji.as_ref()),

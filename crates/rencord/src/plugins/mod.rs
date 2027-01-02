@@ -33,6 +33,7 @@ mod no_reply_mention;
 pub mod open_in_app;
 pub mod pin_dms;
 mod platform_indicators;
+pub mod replace_google_search;
 mod reverse_image_search;
 mod send_timestamps;
 pub mod server_details;
@@ -73,6 +74,7 @@ pub use no_pending_count::NoPendingCount;
 pub use no_reply_mention::NoReplyMention;
 pub use open_in_app::OpenInApp;
 pub use platform_indicators::PlatformIndicators;
+pub use replace_google_search::ReplaceGoogleSearch;
 pub use reverse_image_search::ReverseImageSearch;
 pub use send_timestamps::SendTimestamps;
 pub use server_details::ServerDetails;
@@ -138,6 +140,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(AnonymiseFileNames),
         Box::new(Unindent),
         Box::new(ReverseImageSearch),
+        Box::new(ReplaceGoogleSearch),
         Box::new(Translate),
         Box::new(SilentMessageToggle),
         Box::new(ReadAllNotificationsButton),

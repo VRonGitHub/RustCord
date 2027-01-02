@@ -245,7 +245,7 @@ impl RustCord {
     }
 
     /// Open a link that may: in the app it belongs to (OpenInApp), or in the browser.
-    fn follow_link(&self, url: &str, middle: bool) {
+    pub(super) fn follow_link(&self, url: &str, middle: bool) {
         // Dev aid: a test window logs the link instead of starting the browser
         // of the person at the computer.
         if crate::diagnostics::dev_var_os("RUSTCORD_DEV_NO_BROWSER").is_some() {
