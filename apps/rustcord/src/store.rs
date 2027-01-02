@@ -4986,10 +4986,16 @@ mod tests {
         store.lurking.insert(gid);
         assert!(store.can_view(&open) && !store.can_view(&hidden));
         assert!(!store.can_send(&open) && !store.can_add_reactions(&open));
-        // Joined: your roles count again, and nothing is masked.
+        // Joined: your roles count again, and nothing is masked. What
+        // @everyone may not do, you may not either.
+        let announcements: Channel = serde_json::from_value(json!({ "id": "22", "guild_id": "500", "type": 5, "permission_overwrites": [
+            { "id": "500", "type": 0, "allow": "0", "deny": send.to_string() },
+        ] }))
+        .unwrap();
         store.lurking.remove(&gid);
-        store.my_roles.insert(gid, vec![]);
+        store.member_update(&json!({ "guild_id": "500", "user": { "id": "7" }, "roles": [], "joined_at": "2027-01-01T00:00:00+00:00" }));
         assert!(store.can_send(&open));
+        assert!(!store.can_send(&announcements) && !store.can_view(&hidden));
     }
 
     /// Discord's crown rule: the owner has it unless a role with
