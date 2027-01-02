@@ -292,19 +292,21 @@ async function loadDonations(offline, config) {
   return built && publicParts({ ...built, goal, paypal }, config);
 }
 
-// The RustCord team's message: the one the Website workflow was started with (TEAM_MESSAGE),
-// or the one that is up already, until it ends. The build fails for one that isn't genuine.
+// The RustCord team's message, as the part of latest.json it makes: the one the Website workflow
+// was started with (TEAM_MESSAGE), or the one that is up already, until it ends. The build fails
+// for one that isn't genuine.
 async function teamMessage(offline) {
   const now = Math.floor(Date.now() / 1000);
   const given = process.env.TEAM_MESSAGE ? JSON.parse(process.env.TEAM_MESSAGE) : null;
   if (given && !newestMessage([given], now)) throw new Error("TEAM_MESSAGE isn't signed with RustCord's message key, or has ended");
   const previous = join(DIST, "latest.json");
-  if (offline) return newestMessage([given, existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")).message : null], now);
+  const newestWith = (up) => newestMessage([given, up.message, up.invitation], now);
+  if (offline) return newestWith(existsSync(previous) ? JSON.parse(readFileSync(previous, "utf8")) : {});
   for (let attempt = 1; ; attempt++) {
     try {
       const response = await fetch(`${SITE}/latest.json`, { signal: AbortSignal.timeout(10_000) });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return newestMessage([given, (await response.json()).message], now);
+      return newestWith(await response.json());
     } catch (error) {
       if (attempt < 3) continue;
       // (An hourly build can wait for the next one; a release's can't.)
@@ -529,7 +531,7 @@ async function main() {
   // Every running RustCord reads this one every few minutes (apps/rustcord/src/updater.rs),
   // so it is a static file, not a Function, and holds nothing but the version numbers and the
   // team's message, if there is one. (RustCord reads 4 KB at most.)
-  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version, ...(message && { message }) };
+  const newest = { stable: data.releases.stable.version, beta: data.releases.beta.version, ...message };
   writeFileSync(join(DIST, "latest.json"), `${JSON.stringify(newest)}\n`);
   mkdirSync(join(DIST, "download"), { recursive: true });
   for (const os of ["windows", "macos", "linux", "windows-arm64", "linux-arm64"]) {

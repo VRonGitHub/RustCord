@@ -47,12 +47,13 @@ message. A running RustCord that looks for updates reads it every 5 minutes, so 
 file (those don't count towards the Functions' daily limit), keep its two keys, `stable` and
 `beta`, and keep it under 4 KB, which is all RustCord reads.
 
-A message, the invite its "Join Server" button opens, if it has one, and the server it asks
-about, if it's a question, are written, signed and sent from the maintainer's RustCord, which
-starts the Website workflow with them. The build
-publishes it only if the signatures are right (`lib/team-message.js`; `node
-lib/team-message.test.mjs` tests that), keeps it in later builds by reading it back from the live
-site, and drops it once it has ended.
+A message is written, signed and sent from the maintainer's RustCord, which starts the Website
+workflow with it. One for everyone stands in the file as `message`. One that leaves out the people
+who are in a server already, or have said no to it (a question whether they want to join, say),
+stands there as `invitation`: versions of RustCord before 0.4.68 only read `message`, and would
+show it to all of them. The build publishes either only if the signatures are right and it knows
+everything in it (`lib/team-message.js`; `node lib/team-message.test.mjs` tests that), keeps it in
+later builds by reading it back from the live site, and drops it once it has ended.
 
 The home page's changelog shows the newest four releases (a beta drops out once its full
 release is out): a sentence from each one's notes and the headings of its lists of changes.
