@@ -578,6 +578,9 @@ pub struct Store {
     /// through thousands of channels to find out, is kept until then.
     /// (Something changed during a frame shows from the next one.)
     pub version: u64,
+    /// A message from outside its chat (a search result, a pin) whose menu was
+    /// opened last: what the menu does looks it up like any other.
+    pub loose: Option<Message>,
     dm_memo: Memo<Rc<[Id]>>,
     mentions_memo: Memo<Rc<HashMap<Id, u32>>>,
     requests_memo: Memo<usize>,
@@ -3925,9 +3928,10 @@ impl Store {
         }
     }
 
+    /// (Or [`Store::loose`], with a menu open on it.)
     pub fn message(&self, channel: Id, id: Id) -> Option<&Message> {
-        let list = &self.messages.get(&channel)?.list;
-        list.binary_search_by_key(&id, |m| m.id).ok().map(|i| &list[i])
+        let loaded = self.messages.get(&channel).and_then(|h| h.list.binary_search_by_key(&id, |m| m.id).ok().map(|i| &h.list[i]));
+        loaded.or_else(|| self.loose.as_ref().filter(|m| m.id == id && m.channel_id == channel))
     }
 
     pub fn message_mut(&mut self, channel: Id, id: Id) -> Option<&mut Message> {
@@ -3940,6 +3944,9 @@ impl Store {
     }
 
     pub fn remove_message(&mut self, channel: Id, id: Id) {
+        if self.loose.as_ref().is_some_and(|m| m.id == id) {
+            self.loose = None;
+        }
         if let Some(cm) = self.messages.get_mut(&channel) {
             for list in [&mut cm.list, &mut cm.present, &mut cm.passed] {
                 list.retain(|m| m.id != id);
@@ -6557,5 +6564,16 @@ mod tests {
         assert_eq!(store.mentions_by_guild().get(&Id(500)), None);
         store.mark_unread_from(Id(10), Id(5));
         assert!(store.guild_unread(Id(500)));
+    }
+
+    #[test]
+    fn a_search_results_menu_finds_its_message() {
+        let mut store = Store::default();
+        let found = Message { id: Id(5), channel_id: Id(2), content: "old".into(), ..Default::default() };
+        store.loose = Some(found);
+        assert_eq!(store.message(Id(2), Id(5)).map(|m| m.content.as_str()), Some("old"), "its chat isn't loaded");
+        assert!(store.message(Id(3), Id(5)).is_none(), "another channel's");
+        store.remove_message(Id(2), Id(5));
+        assert!(store.message(Id(2), Id(5)).is_none(), "deleted from its menu");
     }
 }

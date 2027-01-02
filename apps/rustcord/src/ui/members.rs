@@ -861,6 +861,14 @@ pub(super) fn open_result_menu(ctx: &egui::Context, m: &Message, at: egui::Pos2)
 }
 
 impl RustCord {
+    /// Before replying to or editing a message whose menu was opened outside
+    /// its chat: go there, or neither would show.
+    pub(super) fn show_menu_message(&mut self, channel: Id, msg: Id) {
+        if self.store.loose.as_ref().is_some_and(|m| m.id == msg) {
+            self.jump_to(channel, msg);
+        }
+    }
+
     /// Discord's menu on a search result or pinned message (called every
     /// frame): pin, Mark Unread, the link, delete, and with Developer Mode
     /// the message's and its author's IDs.
@@ -868,6 +876,14 @@ impl RustCord {
         use super::guild_menu::{draw_menu, item, Row};
         let id = result_menu_id();
         let Some((m, at, opened)) = ctx.data(|d| d.get_temp::<(Message, egui::Pos2, u64)>(id)) else { return };
+        // Rencord's FullSearchContext (Vencord's): the menu messages have in chat.
+        if self.rencord.enabled(rencord::plugins::full_search_context::ID).is_some() {
+            ctx.data_mut(|d| d.remove::<(Message, egui::Pos2, u64)>(id));
+            super::claim_menu_media(ctx);
+            self.context_menu = Some(crate::app::ContextMenu { channel: m.channel_id, msg: m.id, pos: at, opened_frame: opened });
+            self.store.loose = Some(m);
+            return;
+        }
         let channel = self.store.channels.get(&m.channel_id);
         let guild = channel.and_then(|c| c.guild_id);
         // (MANAGE_MESSAGES: deleting others' messages.)

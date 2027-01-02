@@ -13,6 +13,7 @@ mod compress_to_fit;
 pub mod do_not_track;
 pub mod fake_nitro;
 pub mod fake_message;
+pub mod full_search_context;
 mod game_activity_toggle;
 mod member_count;
 mod image_zoom;
@@ -125,6 +126,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(message_filter::MessageFilter::default()),
         Box::new(ClearUrls),
         Box::new(MessageSelect),
+        Box::new(full_search_context::FullSearchContext),
         Box::new(SilentTyping),
         Box::new(NoReplyMention),
         Box::new(TextReplace),

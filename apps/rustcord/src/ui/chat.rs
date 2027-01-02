@@ -8763,8 +8763,14 @@ impl RustCord {
                     self.add_reaction(c, id, e, crate::backend::react_from::CONTEXT_MENU, false);
                 }
                 Choice::AddReaction(at) => self.open_emoji_picker(PickerTarget::React { channel: c, msg: id }, at + vec2(8.0, 0.0)),
-                Choice::Edit => self.start_edit(c, id),
-                Choice::Reply => self.start_reply(c, id),
+                Choice::Edit => {
+                    self.show_menu_message(c, id);
+                    self.start_edit(c, id);
+                }
+                Choice::Reply => {
+                    self.show_menu_message(c, id);
+                    self.start_reply(c, id);
+                }
                 Choice::Forward => self.start_forward(c, id),
                 Choice::CreateThread => self.start_thread_from(&m, "Message"),
                 Choice::CopyText => ctx.copy_text(m.text_to_copy().unwrap_or_default()),
