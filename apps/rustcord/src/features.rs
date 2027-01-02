@@ -717,6 +717,8 @@ pub struct LocalPrefs {
     pub login_warning_hidden: bool,
     /// Call window's outer position and inner size in egui points.
     pub call_window: Option<[f32; 4]>,
+    /// Where Rencord's Picture in Picture window was last: x, y, width, height.
+    pub pip_window: Option<[f32; 4]>,
     /// UI zoom (1.0 = 100%).
     pub zoom: f32,
     pub reduced_motion: bool,
@@ -1100,7 +1102,7 @@ impl LocalPrefs {
 
 impl Default for LocalPrefs {
     fn default() -> Self {
-        Self { login_warning_hidden: false, call_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
+        Self { login_warning_hidden: false, call_window: None, pip_window: None, zoom: 1.0, reduced_motion: false, high_performance: false, battery_saver: false, game_mode: crate::hibernate::GameMode::Off, game_modes: Vec::new(), tray_saves_memory: false, soundcloud_status: true, time_format: None, hour24: false, sidebar_width: crate::ui::SIDEBAR_DEFAULT, call_chat_width: 480.0, dm_call_height: None, theme_color: None, own_colors: Default::default(), own_accent: None, own_parts: Default::default(), own_font: String::new(), background: None,
             spellcheck: true,
             self_mute: false,
             self_deaf: false,

@@ -131,6 +131,8 @@ pub enum UiAction {
     /// The video's volume slider moved (`done`: let go, so it's saved).
     VideoVolume { volume: f32, done: bool },
     VideoFullscreen,
+    /// The video at this address into its small window, or back to chat.
+    VideoPip(String),
     /// Open the provider's player (YouTube, Spotify…) over an embed.
     PlayEmbed { key: crate::embed_view::Key, channel: Id, src: String, bg: Color32 },
     /// The ✕ beside an embed: remove all embeds from the message.
@@ -2899,6 +2901,7 @@ impl RustCord {
                         v.stop();
                     }
                     self.video_channel = self.current_channel;
+                    self.video_pip = None;
                     self.video_player = Some(crate::video_player::VideoPlayer::start(&self.ctx, url, self.prefs.media_muted, self.prefs.media_volume));
                 }
             },
@@ -2936,6 +2939,7 @@ impl RustCord {
                     self.save_prefs();
                 }
             }
+            UiAction::VideoPip(url) => self.toggle_video_pip(url),
             UiAction::VideoFullscreen => {
                 if let Some(p) = &mut self.video_player {
                     p.fullscreen = !p.fullscreen;
@@ -4969,6 +4973,7 @@ impl RustCord {
             let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, w as u32, h as u32);
             let rect = self.video_box(ui, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
             self.video_save_button(ui, rect, &a.url);
+            self.video_pip_button(ui, rect, 36.0, &a.url, actions);
         } else if let (Some(waveform), Some(secs)) = (&a.waveform, a.duration_secs) {
             self.voice_message_card(ui, a, waveform, secs, actions);
         } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
@@ -5074,6 +5079,7 @@ impl RustCord {
                 let mut cell_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 self.video_box(&mut cell_ui, &a.url, Some(&poster), rect.size(), 2.0, actions);
                 self.video_save_button(ui, rect, &a.url);
+                self.video_pip_button(ui, rect, 36.0, &a.url, actions);
             } else {
                 // The copy that covers the cell, cropped to it.
                 let (cw, ch) = cover(iw, ih, rect.size());

@@ -30,6 +30,7 @@ pub(crate) mod context_apps;
 pub mod friend_nickname;
 mod vencord_extras;
 pub mod person_look;
+pub mod picture_in_picture;
 mod picture_text;
 pub mod theme_builder;
 pub mod pin_dms;

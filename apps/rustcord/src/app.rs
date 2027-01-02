@@ -550,6 +550,8 @@ pub struct RustCord {
     pub audio: crate::audio::AudioPlayer,
     /// The inline video that is playing (one at a time), and its channel.
     pub video_player: Option<crate::video_player::VideoPlayer>,
+    /// Its small window (Rencord's PictureInPicture).
+    pub(crate) video_pip: Option<crate::ui::picture_in_picture::VideoPip>,
     pub video_channel: Option<Id>,
     /// A provider's player (YouTube, Spotify…) open over an embed.
     pub embed_view: Option<crate::embed_view::EmbedView>,
@@ -1330,6 +1332,7 @@ impl RustCord {
             pending_dm_call: None,
             audio: crate::audio::AudioPlayer::with_volume(crate::audio::MediaVolume { level: prefs.media_volume, muted: prefs.media_muted }),
             video_player: None,
+            video_pip: None,
             video_channel: None,
             embed_view: None,
             pending_place: None,
@@ -7006,7 +7009,7 @@ impl RustCord {
             self.prefs.skin_tone = tone;
             crate::features::save_prefs(self.config_dir.as_deref(), &self.prefs);
         }
-        if self.video_player.is_some() && self.video_channel != self.current_channel {
+        if self.video_player.is_some() && self.video_pip.is_none() && self.video_channel != self.current_channel {
             self.video_player = None;
         }
         self.play_dev_video();
@@ -7456,6 +7459,7 @@ impl eframe::App for RustCord {
         }
         // (A call's own window stays as it is in Game Mode.)
         self.call_popout_ui(ctx);
+        self.video_pip_ui(ctx);
         self.stream_popout_ui(ctx);
         self.lock_window_ui(ctx);
         // Typing indicators expire on their own; the audio seek bar moves.

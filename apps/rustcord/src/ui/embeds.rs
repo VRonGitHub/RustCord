@@ -676,7 +676,8 @@ impl RustCord {
         // Discord never lets a player get smaller than 150 × 144.
         let size = vec2(w.max(150.0).min(ui.available_width()), h.max(144.0));
         if let Some(file) = v.proxy_url.as_deref().filter(|p| !p.is_empty()) {
-            self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            let rect = self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            self.video_pip_button(ui, rect, 0.0, file, actions);
             return;
         }
         let provider = e.provider.as_ref().map(|p| p.name.as_str());
@@ -798,6 +799,16 @@ impl RustCord {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
+        // In its own window: its place in chat brings it back.
+        if self.popped_out(url) {
+            let c = rect.center();
+            super::picture_in_picture::paint_icon(ui.painter(), c - vec2(0.0, 14.0), 32.0, crate::style::rgba(255, 255, 255, 170));
+            ui.painter_at(rect).text(c + vec2(0.0, 18.0), Align2::CENTER_CENTER, crate::i18n::tr("Playing in Picture in Picture"), crate::style::medium(13.0), crate::style::rgba(255, 255, 255, 170));
+            if resp.on_hover_text(crate::i18n::tr("Back to Chat")).clicked() {
+                actions.push(UiAction::VideoPip(url.to_string()));
+            }
+            return rect;
+        }
         let player = self.video_player.as_ref().filter(|p| p.url == url);
         // Nothing but the black box to show yet?
         let mut bare = true;
@@ -897,10 +908,16 @@ impl RustCord {
             if clicked {
                 actions.push(UiAction::VideoToggle(url.to_string()));
             }
-            let (c, clicked) = button(ui, bar.right() - 32.0, "full", if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
-            fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
+            // (Shown in the small window, there's no full screen but the way back.)
+            let popped_out = self.popped_out(url);
+            let (c, clicked) = button(ui, bar.right() - 32.0, "full", if popped_out { "Back to Chat" } else if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
+            if popped_out {
+                super::picture_in_picture::paint_icon(&painter, c, 20.0, Color32::WHITE);
+            } else {
+                fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
+            }
             if clicked {
-                actions.push(UiAction::VideoFullscreen);
+                actions.push(if popped_out { UiAction::VideoPip(url.to_string()) } else { UiAction::VideoFullscreen });
             }
             let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
             let silent = p.muted || p.volume <= 0.0;

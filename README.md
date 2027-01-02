@@ -735,6 +735,7 @@ native hooks at the same points instead, and popular plugins are ported to them 
 | UserHistory | (none) | Earlier names and cached avatars of friends and DM contacts. Local, opt-in and clearable. |
 | FriendsSince | FriendsSince | When you became friends, in a friend's small profile and beside their DM too. |
 | ImageZoom | ImageZoom | Hold the left mouse button in the image viewer for a magnifier. Scroll to zoom, Shift + scroll to resize. |
+| PictureInPicture | PictureInPicture | A button on videos opens them in a small window that stays on top. |
 | ImageFilename | ImageFilename | A picture's file name (or its whole address) when you hover over it. |
 | RelationshipNotifier | RelationshipNotifier | A notice when a friend, a friend request, a group or a server is gone, also for what went while RustCord was closed. The list it compares with stays on your PC, beside RustCord's other cached account data. |
 | ReplyTimestamp | ReplyTimestamp | When the message someone replied to was sent, in the line above the reply. |

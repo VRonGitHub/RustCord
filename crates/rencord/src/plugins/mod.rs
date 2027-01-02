@@ -28,6 +28,7 @@ mod no_blocked_messages;
 pub mod no_pending_count;
 mod no_reply_mention;
 pub mod open_in_app;
+pub mod picture_in_picture;
 pub mod pin_dms;
 mod platform_indicators;
 mod reverse_image_search;
@@ -159,6 +160,7 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(volume_booster::VolumeBooster),
         Box::new(voice_effects::VoiceEffects),
         Box::new(VoiceMessages),
+        Box::new(picture_in_picture::PictureInPicture),
         Box::new(OpenInApp),
         Box::new(StaffTag),
         Box::new(ServerDetails),
